@@ -74,6 +74,9 @@ and the audio chain did not). The work folder is `build/marketing-motion/v111/`,
    - Decode it to `v111/restore/m2market.y4m`, then run `v7_motion_render m2market.y4m m2market off 1`.
    - On 2.5 Mbit/s x264 the change is real but too small to see in a compressed video. On MPEG-2 the blocking at
      8-pixel edges drops from 2.7 to 1.2 levels in the region shown.
+   - For the GitHub picture, encode the same 4 s at 4 Mbit/s (the middle `mpeg2` rate; `-maxrate 4000k
+     -bufsize 2000k -g 12 -bf 2`), decode it to `m2market4.y4m` and run `v7_motion_render m2market4.y4m m2market4 off 1`.
+     Whole-picture block edges drop from 1.51 to 0.89.
 4. Run `compose_premium_showcase.py build/marketing-motion <out> full` for `V7-Premium-Showcase-1080p60.mp4` (57 s:
    all four features, with sound). Run it with `motion` instead of `full` for `V7-Premium-Motion-Smoothing-1080p60.mp4`
    (21 s, Motion Smoothing only).
@@ -88,5 +91,6 @@ and the audio chain did not). The work folder is `build/marketing-motion/v111/`,
 5. Run `../make_premium_graphics_1_1.py build/marketing-motion <out>` for the pictures:
    - the Motion Smoothing card: ten refreshes, plus the picture's position refresh by refresh;
    - the Patreon product picture, with the holiday price and with the regular price;
-   - the video poster.
+   - the video poster, and the README's version of it with a play button;
+   - the Picture Restoration card, from the 4 Mbit/s clip.
 6. Run `../make_store_logo.py <out>` for the PS4 Homebrew Store cover. It is drawn from the app's brand geometry.

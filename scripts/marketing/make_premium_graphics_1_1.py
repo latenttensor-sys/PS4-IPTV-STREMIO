@@ -11,6 +11,9 @@ Writes:
   patreon-product-holiday.png    1920x1080 with the Holiday Launch Price ($4.99 through December 31, 2026)
   patreon-product.png            1920x1080 with the regular price ($9.99)
   patreon-video-poster.png       1920x1080 poster frame for the showcase video
+  video-premium-showcase.png     1600x900 the same poster with a play button, for the README's video link
+  premium-picture-restoration.png  1600x900: a 4 Mbit/s MPEG-2 stream before / after at 3x, with measured blocking
+                                 (<workdir>/v111/restore/m2market4/full-{off,on}.y4m, see motion-demo/README.md)
 Needs Pillow and NumPy; palette, fonts and icons come from make_launch_graphics.py / make_premium_graphics.py."""
 import os
 import sys
@@ -23,7 +26,7 @@ sys.path.insert(0, os.path.join(HERE, 'motion-demo'))
 import make_launch_graphics as g  # noqa: E402
 import make_premium_graphics as pg  # noqa: E402
 from compose_premium_showcase import y4m_frames  # noqa: E402
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
 GOLD_LINE = pg.GOLD_LINE
 SILVER_LINE = (150, 160, 176)
@@ -216,6 +219,88 @@ def poster(work, out):
            font=g.font('medium', 32), fill=g.MUTED)
     pg.credit(d, w, h, CREDIT_TOS, size=17)
     im.save(os.path.join(out, 'patreon-video-poster.png'), optimize=True)
+    # the README's version: a play button in the middle of the frame and how long the video is
+    r = 120
+    cx, cy = w // 2, 560
+    halo = Image.new('L', (w, h), 0)
+    ImageDraw.Draw(halo).ellipse((cx - r - 30, cy - r - 30, cx + r + 30, cy + r + 30), fill=150)
+    halo = halo.filter(ImageFilter.GaussianBlur(40))
+    im.paste(Image.new('RGB', (w, h), (0, 0, 0)), (0, 0), halo)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(18, 16, 12), outline=g.GOLD[1], width=6)
+    t = r * 0.42
+    d.polygon([(cx - t * 0.8, cy - t), (cx - t * 0.8, cy + t), (cx + t * 1.05, cy)], fill=g.GOLD[0])
+    lab = 'Watch: Premium in one minute'
+    f = g.font('semibold', 40)
+    tw = d.textlength(lab, font=f)
+    d.rounded_rectangle((cx - tw / 2 - 30, cy + r + 34, cx + tw / 2 + 30, cy + r + 104), 35, fill=(18, 16, 12),
+                        outline=(120, 96, 50), width=2)
+    d.text((cx - tw / 2, cy + r + 44), lab, font=f, fill=g.TEXT)
+    im.resize((1600, 900), Image.LANCZOS).save(os.path.join(out, 'video-premium-showcase.png'), optimize=True)
+
+
+def block_edges(y, x0=0):
+    """how much stronger the steps are on the 8-pixel block grid than between it (8-bit code values)"""
+    y = y.astype(np.float32)
+    dx = np.abs(np.diff(y, axis=1))
+    mx = (np.arange(dx.shape[1]) + x0) % 8 == 7
+    dy = np.abs(np.diff(y, axis=0))
+    my = np.arange(dy.shape[0]) % 8 == 7
+    return (dx[:, mx].mean() - dx[:, ~mx].mean() + dy[my].mean() - dy[~my].mean()) / 2
+
+
+def restoration_card(work, out):
+    d0 = os.path.join(work, 'v111', 'restore', 'm2market4')
+    x, y, cw, ch = 736, 680, 234, 150   # dark wood beside lit stakes: the strongest blocking in the clip
+    whole = None
+    pics, score = {}, {}
+    for k in ('off', 'on'):
+        score[k] = []
+        for i, pic in enumerate(y4m_frames(os.path.join(d0, f'full-{k}.y4m'))):
+            if i >= 96:
+                break
+            score[k].append(block_edges(pic[0]))
+            if i == 24:
+                full = rgb(pic)
+                pics[k] = full.crop((x, y, x + cw, y + ch))
+                if k == 'off':
+                    whole = full
+    w, h = 1600, 900
+    im = g.canvas(w, h, (60, 52, 34), (0.8, 0.2), 0.18)
+    d = ImageDraw.Draw(im)
+    pg.feature_head(im, d, 'V7 PLAYER PREMIUM', 'Picture Restoration',
+                    'Blocky, banded streams cleaned up, detail kept')
+    # where the zoom comes from
+    tw, th = 320, 180
+    thumb = whole.resize((tw, th), Image.LANCZOS)
+    td = ImageDraw.Draw(thumb)
+    sx = tw / whole.width
+    td.rectangle((x * sx, y * sx, (x + cw) * sx, (y + ch) * sx), outline=g.GOLD[0], width=2)
+    pg.frame_box(im, thumb, (w - 80 - tw, 34))
+    f = g.font('medium', 17)
+    d.text((w - 80 - tw, 34 + th + 10), 'Gold box: the part zoomed below', font=f, fill=g.MUTED)
+    pw, ph = cw * 3, ch * 3
+    for c, (k, tag) in enumerate([('off', 'Stream as received'), ('on', 'V7 Picture Restoration')]):
+        px = 80 + c * (pw + 36)
+        pg.frame_box(im, pics[k].resize((pw, ph), Image.NEAREST), (px, 262),
+                     (150, 120, 60) if k == 'on' else (60, 63, 70))
+        pg.pill(d, (px + 16, 278), tag, g.font('semibold', 20), gold=(k == 'on'))
+    a, b = float(np.mean(score['off'])), float(np.mean(score['on']))
+    y0 = 742
+    d.text((80, y0), 'Block edges, whole picture', font=g.font('semibold', 26), fill=g.TEXT)
+    d.text((80, y0 + 36), f'{a:.2f}', font=g.font('semibold', 38), fill=(150, 155, 163))
+    d.text((80 + 92, y0 + 40), '→', font=g.font('semibold', 34), fill=g.MUTED)
+    d.text((80 + 136, y0 + 36), f'{b:.2f}', font=g.font('semibold', 38), fill=g.GOLD[0])
+    d.text((80 + 236, y0 + 50), f'{round(100 * (1 - b / a))} % less, measured over 96 frames',
+           font=g.font('medium', 22), fill=g.MUTED)
+    d.text((818, y0 + 4), 'Look at the dark wood on the right: the square', font=g.font('medium', 22), fill=g.TEXT)
+    d.text((818, y0 + 34), 'blocks are smoothed away, while the edges, colour', font=g.font('medium', 22),
+           fill=g.TEXT)
+    d.text((818, y0 + 64), 'and brightness stay as they are.', font=g.font('medium', 22), fill=g.TEXT)
+    d.text((80, 842), '3× zoom (pixels repeated) of Sintel as a 4 Mbit/s MPEG-2 stream, like a crowded DVB / IPTV '
+                      'channel. Restored by V7 Player 1.1.1’s own code on a PC; the PS4 draws the same pixels.',
+           font=g.font('medium', 15), fill=FAINT)
+    pg.credit(d, w, h, pg.CREDIT_SINTEL)
+    im.save(os.path.join(out, 'premium-picture-restoration.png'), optimize=True)
 
 
 def main():
@@ -225,6 +310,7 @@ def main():
     product(work, out, True)
     product(work, out, False)
     poster(work, out)
+    restoration_card(work, out)
     for n in sorted(os.listdir(out)):
         print(n)
 

@@ -10,6 +10,9 @@ without third-party artwork (video_enhancement, appearance, source_types).
 Writes:
   patreon-banner-3200x800.png, patreon-banner-1600x400.png
     The page's cover photo. The words are centred, because Patreon crops the sides on phones.
+  github-banner-holiday.png, github-banner.png
+    2400 x 750, the README's banner (docs/screenshots/1.0.0/banner.png) with and without the Holiday Launch Price;
+    the plain one replaces build/holiday-2026/original/banner.png for January 1.
   patreon-post-1.1.0.png, patreon-post-1.1.1.png
     1920 x 1080 post pictures. What matters sits in the centre 1080 x 1080, because Patreon's thumbnails are square
     crops of the centre.
@@ -179,27 +182,150 @@ def centre_shade(im, x0, x1, strength=235):
     im.paste(Image.new('RGB', (w, h), g.BG), (0, 0), m)
 
 
-def banner(out):
-    w, h = 3200, 800
-    im = g.canvas(w, h)
-    glow(im, (w // 2, h // 2), (1300, 520), (92, 72, 34), 0.55)
-    left = [(art('sintel-sunset.png'), 0.0), (screen('video_enhancement.jpg'), 0.10), (art('bbb-meadow.png'), 0.22)]
-    right = [(art('tos-bridge.png'), 0.0), (screen('appearance.jpg'), 0.10), (art('sintel-hut.png'), 0.15)]
-    wall(im, left, -1, 60, 1060, 700, 440, h // 2, 34)
-    wall(im, right, 1, w - 60, w - 1060, 700, 440, h // 2, 34)
-    centre_shade(im, 1120, 2080, 225)
-    glow(im, (w // 2, 300), (520, 230), (120, 95, 45), 0.22)
-    vignette(im, 0.55)
+def load_monogram(out):
+    import make_store_logo
+    work = os.path.join(out, '.monogram')
+    os.makedirs(work, exist_ok=True)
+    mark, mask = make_store_logo.monogram(work)
+    for n in os.listdir(work):
+        os.remove(os.path.join(work, n))
+    os.rmdir(work)
+    return mark, mask
+
+
+def dark_stage(w, h, warm_x=0.5):
+    im = Image.new('RGB', (w, h), (4, 4, 6))
+    glow(im, (int(w * warm_x), h // 2), (int(w * 0.42), int(h * 0.5)), (24, 20, 13), 0.8)
+    glow(im, (int(w * 0.25), h // 2), (int(w * 0.12), int(h * 0.34)), (60, 63, 70), 0.16)
+    rng = np.random.default_rng(7)
+    a = np.asarray(im).astype(np.float32) + rng.normal(0, 0.8, (h, w, 1))
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+def tracked_text(d, xy, text, fnt, fill, sp, dot=None):
+    x, y = xy
+    for ch in text:
+        d.text((x, y), ch, font=fnt, fill=dot if (dot and ch == '·') else fill)
+        x += d.textlength(ch, font=fnt) + sp
+    return x
+
+
+def tracked_width(d, text, fnt, sp):
+    return sum(d.textlength(ch, font=fnt) + sp for ch in text) - sp
+
+
+def github_banner(out, mark, mask, holiday):
+    """what it is, what it plays, what it costs: one look"""
+    w, h = 3200, 1000
+    im = dark_stage(w, h)
     d = ImageDraw.Draw(im)
-    ic = g.icon(True, 132)
-    im.paste(ic, ((w - 132) // 2, 64), ic)
-    centred_text(im, d, 214, 'V7 Player', g.font('display', 230), 'silver')
-    centred_text(im, d, 432, 'Your PS4’s home cinema', g.font('semibold', 56), g.TEXT)
-    dots_line(d, w, 524, ['Stremio', 'IPTV', '4K HDR', 'Dolby & DTS', 'Torrents'], g.font('medium', 36), g.TEXT,
-              g.GOLD[1])
-    pill_centre(d, w, 610, 'Premium  ·  60 FPS Motion Smoothing  ·  Picture Restoration', g.font('semibold', 34))
-    f = g.font('medium', 20)
-    d.text((w - 40 - d.textlength(CREDIT, font=f), h - 40), CREDIT, font=f, fill=FAINT)
+    kick_f = g.font('semibold', 40)
+    title_f = g.font('display', 230)
+    line_f = g.font('medium', 66)
+    caps_f = g.font('semibold', 40)
+    pill_f = g.font('semibold', 48)
+    kick = 'MEDIA PLAYER FOR JAILBROKEN PS4'
+    line = 'Stremio, IPTV, Jellyfin & Emby and your own files'
+    caps = '4K HDR  ·  DOLBY & DTS  ·  TORRENTS  ·  OFFLINE DOWNLOADS'
+    if holiday:
+        pills = [('Lite: free', False), ('Premium: $4.99 through December 31', True)]
+    else:
+        pills = [('Lite: free', False), ('Premium: 60 FPS Motion Smoothing', True)]
+    pad, ph, pgap = 34, pill_f.size + 34, 22
+    pills_w = sum(d.textlength(t, font=pill_f) + 2 * pad for t, _ in pills) + pgap * (len(pills) - 1)
+    text_w = max(tracked_width(d, kick, kick_f, 7), d.textlength('V7 Player', font=title_f),
+                 d.textlength(line, font=line_f), tracked_width(d, caps, caps_f, 4), pills_w)
+    mh = 300
+    mw = round(mark.width * mh / mark.height)
+    gap = 80
+    total = mw + gap + 3 + gap + text_w
+    x0 = (w - total) / 2
+    cy = h // 2
+    m = mark.resize((mw, mh), Image.LANCZOS)
+    k = mask.resize((mw, mh), Image.LANCZOS)
+    sh = Image.new('L', (w, h), 0)
+    sh.paste(k, (int(x0), cy - mh // 2 + 16))
+    sh = sh.filter(ImageFilter.GaussianBlur(20)).point(lambda v: v // 2)
+    im.paste(Image.new('RGB', (w, h), (0, 0, 0)), (0, 0), sh)
+    im.paste(m, (int(x0), cy - mh // 2), k)
+    rx = int(x0 + mw + gap)
+    for y in range(cy - 290, cy + 290):
+        t = 1 - abs(y - cy) / 290
+        c = tuple(int(8 + (v - 8) * min(1.0, 1.25 * t ** 0.5)) for v in g.GOLD[1])
+        d.line((rx, y, rx + 2, y), fill=c)
+    tx = rx + 3 + gap
+    block = 488 + ph + (66 if holiday else 0)
+    top = cy - block // 2 - 6
+    tracked_text(d, (tx, top), kick, kick_f, g.GOLD[0], 7)
+    g.gradient_text(im, (tx - 8, top + 30), 'V7 Player', title_f, g.SILVER)
+    d.text((tx, top + 288), line, font=line_f, fill=(222, 225, 230))
+    tracked_text(d, (tx, top + 392), caps, caps_f, (176, 181, 189), 4, dot=(120, 100, 60))
+    x, y = tx, top + 488
+    for t, gold in pills:
+        tw = d.textlength(t, font=pill_f)
+        d.rounded_rectangle((x, y, x + tw + 2 * pad, y + ph), ph // 2, fill=(30, 25, 15) if gold else (20, 22, 26),
+                            outline=g.GOLD[1] if gold else (96, 100, 108), width=3)
+        d.text((x + pad, y + 16), t, font=pill_f, fill=g.GOLD[0] if gold else g.TEXT)
+        x += tw + 2 * pad + pgap
+    if holiday:
+        f = g.font('medium', 36)
+        d.text((tx + 4, y + ph + 22), 'Christmas & New Year special · $9.99 from January 1, 2027', font=f,
+               fill=g.MUTED)
+    name = 'github-banner-holiday.png' if holiday else 'github-banner.png'
+    im.resize((2400, 750), Image.LANCZOS).save(os.path.join(out, name), optimize=True)
+
+
+def banner(out):
+    """plain and calm: the monogram, a gold rule, the name, one line of what it does; no photos"""
+    import make_store_logo
+    w, h = 3200, 800
+    work = os.path.join(out, '.monogram')
+    os.makedirs(work, exist_ok=True)
+    mark, mask = make_store_logo.monogram(work)
+    for n in os.listdir(work):
+        os.remove(os.path.join(work, n))
+    os.rmdir(work)
+    im = Image.new('RGB', (w, h), (7, 8, 10))
+    glow(im, (w // 2, h // 2), (1500, 420), (44, 36, 22), 0.9)
+    glow(im, (w // 2 - 560, h // 2), (420, 300), (80, 84, 92), 0.35)
+    # fine grain, so the dark gradients do not band
+    rng = np.random.default_rng(7)
+    a = np.asarray(im).astype(np.float32) + rng.normal(0, 1.1, (h, w, 1))
+    im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+    d = ImageDraw.Draw(im)
+    # the lockup: monogram | rule | words, centred as a whole
+    mh = 250
+    mw = round(mark.width * mh / mark.height)
+    m = mark.resize((mw, mh), Image.LANCZOS)
+    k = mask.resize((mw, mh), Image.LANCZOS)
+    title_f = g.font('display', 190)
+    tag_f = g.font('medium', 44)
+    caps_f = g.font('semibold', 25)
+    caps = 'STREMIO  ·  IPTV  ·  4K HDR  ·  DOLBY & DTS  ·  60 FPS PREMIUM'
+    sp = 5
+    caps_w = sum(d.textlength(ch, font=caps_f) + sp for ch in caps) - sp
+    text_w = max(d.textlength('V7 Player', font=title_f), d.textlength('Your PS4’s home cinema', font=tag_f), caps_w)
+    gap = 90
+    total = mw + gap + 2 + gap + text_w
+    x0 = (w - total) / 2
+    cy = h // 2
+    sh = Image.new('L', (w, h), 0)
+    sh.paste(k, (int(x0), cy - mh // 2 + 14))
+    sh = sh.filter(ImageFilter.GaussianBlur(18)).point(lambda v: v // 2)
+    im.paste(Image.new('RGB', (w, h), (0, 0, 0)), (0, 0), sh)
+    im.paste(m, (int(x0), cy - mh // 2), k)
+    rx = int(x0 + mw + gap)
+    for y in range(cy - 170, cy + 170):
+        t = 1 - abs(y - cy) / 170
+        c = tuple(int(8 + (v - 8) * min(1.0, 1.25 * t ** 0.5)) for v in g.GOLD[1])
+        d.line((rx, y, rx + 2, y), fill=c)
+    tx = rx + 2 + gap
+    g.gradient_text(im, (tx - 6, cy - 178), 'V7 Player', title_f, g.SILVER)
+    d.text((tx, cy + 40), 'Your PS4’s home cinema', font=tag_f, fill=(214, 218, 224))
+    x = tx
+    for ch in caps:
+        d.text((x, cy + 132), ch, font=caps_f, fill=g.GOLD[0] if ch not in '·' else (120, 100, 60))
+        x += d.textlength(ch, font=caps_f) + sp
     im.save(os.path.join(out, 'patreon-banner-3200x800.png'), optimize=True)
     im.resize((1600, 400), Image.LANCZOS).save(os.path.join(out, 'patreon-banner-1600x400.png'), optimize=True)
 
@@ -284,6 +410,9 @@ def main():
     ART, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
     banner(out)
+    mark, mask = load_monogram(out)
+    github_banner(out, mark, mask, True)
+    github_banner(out, mark, mask, False)
     post_110(out)
     post_111(out)
     for n in sorted(os.listdir(out)):

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/1.0.0/banner.png" alt="V7 Player: Live TV, films, series and Stremio for jailbroken PS4" width="100%">
+  <img src="docs/screenshots/1.0.0/banner.png" alt="V7 Player, media player for jailbroken PS4: Stremio, IPTV, Jellyfin and Emby and your own files; 4K HDR, Dolby and DTS, torrents, offline downloads. Lite is free; Premium adds 60 FPS Motion Smoothing" width="100%">
 </p>
 
 <p align="center">
@@ -23,6 +23,30 @@
 > went straight back to the PS4 Home screen at launch ("V7 Player could not start its video output"). 1.1.1 fixes
 > this for Lite and Premium; nothing else changes. If 1.1.0 did not open for you, install 1.1.1 over it.
 > [1.1.1 release notes](docs/releases/v1.1.1.md)
+
+## See it on your PS4
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/1.0.0/home.jpg" alt="V7 Player Home with Continue Watching"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/stremio_catalog.jpg" alt="V7 Player Discover screen with a Stremio catalog"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Home</b>: Continue Watching</sub></td>
+    <td align="center"><sub><b>Discover</b>: your Stremio catalogs</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/1.0.0/movies.jpg" alt="Movies"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/playback_options.jpg" alt="Playback options during a film"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Movies</b>: every source in one library</sub></td>
+    <td align="center"><sub><b>Playback options</b>: audio, subtitles, video</sub></td>
+  </tr>
+</table>
+
+<sub>Taken on a PS4 with V7 Player Premium 1.0.0. Posters and the paused film's picture belong to their owners and are
+blurred; nothing else was changed ([CREDITS.txt](docs/screenshots/1.0.0/CREDITS.txt)).</sub>
 
 ## New in 1.1.0: 4K, HDR and cinema sound on your PS4
 
@@ -57,12 +81,12 @@ in **Premium**.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/1.0.0/home.jpg" alt="V7 Player Home with Continue Watching"></td>
-    <td width="50%"><img src="docs/screenshots/1.0.0/playback_options.jpg" alt="Playback options during a film"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/video_enhancement.jpg" alt="Video settings (Premium)"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/appearance.jpg" alt="Appearance settings"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Home</sub></td>
-    <td align="center"><sub>Playback options</sub></td>
+    <td align="center"><sub><b>Video settings</b> (Premium)</sub></td>
+    <td align="center"><sub><b>Appearance</b>: accent colours</sub></td>
   </tr>
 </table>
 
@@ -71,6 +95,10 @@ in **Premium**.
 Use the DualShock 4 to switch between live TV, films and series. Open the programme guide over a live channel,
 scan a QR code to connect Stremio, stream torrents from your add-ons or download episodes for offline viewing.
 V7 also plays local files, IPTV, Jellyfin and Emby libraries. You can adjust subtitle styling during playback.
+
+<p align="center">
+  <img src="docs/screenshots/1.0.0/source_types.jpg" alt="The five source types in Add Source" width="100%">
+</p>
 
 > V7 Player is a player only. It provides no channels, subscriptions, add-ons, playlists, accounts or content, and is
 > not affiliated with any provider. You add your own lawful sources.
@@ -87,10 +115,22 @@ Lite is free. Premium adds **Motion Smoothing** (50 or 60 fps on compatible sour
 and includes every Premium 1.x update, with no subscription, DRM, account or activation. Both editions are the same
 open-source program, and Premium installs beside Lite with the same sources and settings.
 
+<p align="center">
+  <a href="../../releases/download/v1.1.1/V7-Premium-Showcase-1080p60.mp4"><img src="docs/screenshots/1.0.0/video-premium-showcase.png" alt="Watch: V7 Player Premium in one minute, 24 FPS film against 60 FPS with V7 Premium (video, 57 seconds)" width="100%"></a>
+</p>
+<p align="center">
+  <b><a href="../../releases/download/v1.1.1/V7-Premium-Showcase-1080p60.mp4">▶ Premium in one minute</a></b> (57 s, with sound)
+  &nbsp;·&nbsp;
+  <b><a href="../../releases/download/v1.1.1/V7-Premium-Motion-Smoothing-1080p60.mp4">▶ Motion Smoothing, 24 vs 60 FPS</a></b> (21 s)
+  <br><sub>1080p60. Each shows the difference in real time and at half speed; play it in a video player for all 60
+  frames a second. 1.0.0 demos: <a href="../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4">Motion Smoothing</a>
+  · <a href="../../releases/download/v1.0.0/V7-Premium-Picture-and-Sound-1080p.mp4">Picture &amp; Sound</a></sub>
+</p>
+
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/1.0.0/premium-motion-smoothing.png" alt="Motion Smoothing: ten 60 Hz refreshes of a 24 FPS film; without it the picture jumps and repeats, with it every refresh shows a new picture"></td>
-    <td width="50%"><img src="docs/screenshots/1.0.0/premium-picture-restoration.png" alt="Picture Restoration: a low-bitrate stream before and after, at 3x zoom, with measured blocking and banding"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/premium-picture-restoration.png" alt="Picture Restoration: a 4 Mbit/s MPEG-2 stream before and after, at 3x zoom; the square blocks are smoothed away and block edges drop by 41 percent"></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/1.0.0/premium-dialogue-enhancement.png" alt="Dialogue Enhancement: dialogue 4 to 5 dB further above music and effects in two measured scenes"></td>
@@ -98,45 +138,11 @@ open-source program, and Premium installs beside Lite with the same sources and 
   </tr>
 </table>
 
-**Demo videos:** [Premium in one minute](../../releases/download/v1.1.1/V7-Premium-Showcase-1080p60.mp4)
-(1080p60, 57 s, 65.8 MB, with sound) · [Motion Smoothing, 24 vs 60 FPS](../../releases/download/v1.1.1/V7-Premium-Motion-Smoothing-1080p60.mp4)
-(1080p60, 21 s, 21.0 MB). Each shows the difference in real time and at half speed; play them in a video player for
-all 60 frames a second. 1.0.0 demos: [Motion Smoothing](../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4)
-· [Picture & Sound](../../releases/download/v1.0.0/V7-Premium-Picture-and-Sound-1080p.mp4).
-
-<sub>Demos and Premium pictures were made with V7 Player's own video and audio code (1.1.1 for the Motion Smoothing
-picture and the new videos, 1.0.0 for the rest) on a PC, using open films by
+<sub>Demos and Premium pictures were made with V7 Player's own video and audio code (1.1.1 for the Motion Smoothing and
+Picture Restoration pictures and the new videos, 1.0.0 for the rest) on a PC, using open films by
 the Blender Foundation (Sintel, Tears of Steel, Big Buck Bunny; CC BY 3.0). They are not PS4 recordings; the PS4 draws
 the same frames on its graphics processor. Details: [CREDITS.txt](docs/screenshots/1.0.0/CREDITS.txt),
 [motion-demo](scripts/marketing/motion-demo/README.md).</sub>
-
-## Screenshots from 1.0.0
-
-<p align="center">
-  <img src="docs/screenshots/1.0.0/source_types.jpg" alt="The five source types in Add Source" width="100%">
-</p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/1.0.0/stremio_catalog.jpg" alt="V7 Player Discover screen with a Stremio catalog"></td>
-    <td width="50%"><img src="docs/screenshots/1.0.0/movies.jpg" alt="Movies"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Discover (Stremio catalog)</sub></td>
-    <td align="center"><sub>Movies</sub></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/1.0.0/video_enhancement.jpg" alt="Video settings (Premium)"></td>
-    <td width="50%"><img src="docs/screenshots/1.0.0/appearance.jpg" alt="Appearance settings"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Video settings (Premium)</sub></td>
-    <td align="center"><sub>Appearance</sub></td>
-  </tr>
-</table>
-
-<sub>Taken on a PS4 with V7 Player Premium 1.0.0. Posters and the paused film's picture belong to their owners and are
-blurred; nothing else was changed ([CREDITS.txt](docs/screenshots/1.0.0/CREDITS.txt)).</sub>
 
 ## Install
 
