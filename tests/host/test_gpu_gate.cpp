@@ -3,6 +3,10 @@
 
 #include "check.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -187,6 +191,50 @@ TEST(gpugate_permission_is_1_0_0s_rule_until_the_app_decides) {
     CHECK(!permitted({"12.50", false}, why) && !why.empty());
     resetPermissionForTests();
     CHECK(permitted({"13.02", false}, why));
+}
+
+// 1.1.1 (issue #5): the app's own picture (V7_NATIVE) is never this rule's: before the app decides, on any system
+// software and model, and after a failed check. The processing keeps the rule.
+TEST(gpugate_the_picture_opens_on_every_console_the_processing_keeps_its_rule) {
+    std::string why;
+    const Console consoles[] = {{"9.60", false}, {"12.50", false}, {"13.02", true}, {"11.00", true}, {"unknown", false},
+                                {"", true}, {"13.02", false}};
+    resetPermissionForTests();   // the start: the native screen opens before App decides anything
+    for (const Console &c: consoles) {
+        why.clear();
+        CHECK(permitted(c, Use::Output, why) && why.empty());
+    }
+    CHECK(!permitted({"9.60", false}, Use::Processing, why) && why == "only tested on a base PS4 with firmware 13.02");
+    CHECK(!permitted({"13.02", true}, Use::Processing, why));
+    CHECK(permitted({"13.02", false}, Use::Processing, why));
+    setPermission(false, "graphics processor closed: this console's check failed");
+    for (const Console &c: consoles) {
+        why.clear();
+        CHECK(permitted(c, Use::Output, why) && why.empty());
+        CHECK(!permitted(c, Use::Processing, why) && why.find("check failed") != std::string::npos);
+        CHECK(!permitted(c, why));
+    }
+    setPermission(true, "");
+    CHECK(permitted({"9.60", false}, Use::Processing, why) && permitted({"9.60", false}, Use::Output, why));
+    resetPermissionForTests();
+}
+
+// 1.1.1: the native screen opens the driver for the picture, never through the processing's open() (issue #5)
+TEST(gpugate_native_screen_opens_the_driver_for_its_picture) {
+    const char *dir = std::getenv("PS4IPTV_SOURCE_DIR");
+    if (dir == nullptr || dir[0] == 0) {
+        std::printf("  (skipped: PS4IPTV_SOURCE_DIR not set)\n");
+        return;
+    }
+    std::ifstream f(std::string(dir) + "/native/screen.cpp", std::ios::binary);
+    CHECK(f.good());
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    CHECK(text.find("s.device->openOutput(info, error)") != std::string::npos);
+    CHECK(text.find("s.device->open(") == std::string::npos);
+    std::ifstream d(std::string(dir) + "/player/gpu/device_ps4.cpp", std::ios::binary);
+    const std::string device((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
+    CHECK(device.find("openFor(gpugate::Use::Processing, info, error)") != std::string::npos);
+    CHECK(device.find("openFor(gpugate::Use::Output, info, error)") != std::string::npos);
 }
 
 // the check's marker: written before it starts, read at the next start

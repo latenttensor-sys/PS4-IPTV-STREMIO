@@ -334,6 +334,13 @@ namespace gpugate {
         permissionWhy = open ? std::string() : whyNot;
     }
 
+    bool permitted(const Console &c, Use use, std::string &whyNot) {
+        if (use == Use::Output) {
+            return true;   // 1.1.1: the app's own picture is not this rule's (gpu_gate.h)
+        }
+        return permitted(c, whyNot);
+    }
+
     bool permitted(const Console &c, std::string &whyNot) {
         std::lock_guard<std::mutex> l(permissionMutex);
         if (!permissionSet) {

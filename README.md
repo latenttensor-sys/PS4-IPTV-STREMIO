@@ -19,6 +19,11 @@
 </h3>
 <p align="center">Premium Holiday Launch Price: <strong>$4.99 through December 31, 2026</strong> ($9.99 from January 1, 2027)</p>
 
+> **1.1.1: startup fix.** On consoles with any system software other than 13.02, and on every PS4 Pro, 1.1.0
+> went straight back to the PS4 Home screen at launch ("V7 Player could not start its video output"). 1.1.1 fixes
+> this for Lite and Premium; nothing else changes. If 1.1.0 did not open for you, install 1.1.1 over it.
+> [1.1.1 release notes](docs/releases/v1.1.1.md)
+
 ## New in 1.1.0: 4K, HDR and cinema sound on your PS4
 
 V7 Player 1.1.0 brings a new video engine that sends the picture straight to the PS4's video output. It is the
@@ -135,13 +140,13 @@ blurred; nothing else was changed ([CREDITS.txt](docs/screenshots/1.0.0/CREDITS.
 **Requirements:** a PS4, PS4 Slim or PS4 Pro that can install homebrew packages (for example with GoldHEN), and a
 USB drive formatted exFAT or FAT32.
 
-1. Download `V7-Player-Lite-1.1.0.pkg` from [Releases](../../releases/latest) (checksums in `SHA256SUMS`).
+1. Download `V7-Player-Lite-1.1.1.pkg` from [Releases](../../releases/latest) (checksums in `SHA256SUMS`).
 2. Copy it to the USB drive and install it with your package installer.
 3. Start **V7 Player Lite** and choose **Add Source**, or **Local Media**.
 
-**Updating:** install 1.1.0 over V7 Player 1.0.0, v0.5.0 or V7 IPTV v0.4.0. Your sources, accounts, settings,
+**Updating:** install 1.1.1 over V7 Player 1.1.0, 1.0.0, v0.5.0 or V7 IPTV v0.4.0. Your sources, accounts, settings,
 favorites, history, Continue Watching and downloads are kept. Premium installs the same way as a separate app, and
-Premium 1.1.0 installs over Premium 1.0.0. Both editions share `/data/PS4IPTV/`; if you use both, update both.
+Premium 1.1.1 installs over Premium 1.1.0 or 1.0.0. Both editions share `/data/PS4IPTV/`; if you use both, update both.
 
 **Good to know**
 
@@ -154,7 +159,7 @@ Premium 1.1.0 installs over Premium 1.0.0. Both editions share `/data/PS4IPTV/`;
 ## More
 
 - [User guide](docs/USER-GUIDE.md): sources, Stremio and torrents, controls, every known limitation
-- [Release notes](docs/releases/v1.1.0.md): what's new, test results and details
+- Release notes: [1.1.1](docs/releases/v1.1.1.md) (startup fix) and [1.1.0](docs/releases/v1.1.0.md) (what's new, test results and details)
 - **Bugs:** use the [issue form](../../issues/new/choose) and attach *Settings › Advanced › Export diagnostics*
   (passwords and addresses removed). Never post passwords, MAC addresses or playlist links.
 - **Security problems:** [SECURITY.md](SECURITY.md). **Premium purchases:** Patreon messages.
@@ -162,7 +167,7 @@ Premium 1.1.0 installs over Premium 1.0.0. Both editions share `/data/PS4IPTV/`;
 ## License
 
 Lite and Premium are free software under the GNU GPL version 3 ([LICENSE](LICENSE); third-party credits in
-[NOTICE](NOTICE)). [Project code at v1.1.0](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.0).
+[NOTICE](NOTICE)). [Project code at v1.1.1](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.1).
 The complete source bundle with third-party dependencies is provided on the release page. See
 [building](docs/ng25/BUILDING.md), [library security fixes](docs/release-1.0.0/DEPENDENCY-SECURITY.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).

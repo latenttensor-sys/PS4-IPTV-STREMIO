@@ -2,7 +2,7 @@
 // a base PS4 with firmware 13.02. Unlike the lab it never calls sceGnmSubmitDone and shares the graphics queue with the
 // app's own drawing while it runs.
 //
-// 1.0.1: where it may be opened is gpu_gate.h's rule: by default 1.0.0's (a base PS4 on 13.02 only); the app widens it
+// 1.0.1: where it may be opened for the processing is gpu_gate.h's rule: by default 1.0.0's (a base PS4 on 13.02 only); the app widens it
 // only for a console that passed its own check (gpu/console_check.h), or while that check runs. The rule is asked at
 // every open, also after the driver was found: a check that failed closes it for later opens of this run.
 //
@@ -77,8 +77,18 @@ namespace gpu {
         class Console : public Device {
         public:
             bool open(std::string &info, std::string &error) override {
+                return openFor(gpugate::Use::Processing, info, error);
+            }
+
+            // 1.1.1: the app's own picture on every console (gpu_gate.h Use::Output; issue #5)
+            bool openOutput(std::string &info, std::string &error) override {
+                return openFor(gpugate::Use::Output, info, error);
+            }
+
+            bool openFor(gpugate::Use use, std::string &info, std::string &error) {
                 std::string whyNot;
-                if (!gpugate::permitted({sysinfo::firmwareVersion(), sysinfo::proConsole()}, whyNot)) {
+                // asked first, also when the driver was found already: an open for the picture never opens the processing
+                if (!gpugate::permitted({sysinfo::firmwareVersion(), sysinfo::proConsole()}, use, whyNot)) {
                     error = whyNot;
                     return false;
                 }

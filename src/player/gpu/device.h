@@ -27,8 +27,13 @@ namespace gpu {
 
         virtual ~Device() = default;
 
-        // Finds the driver. Nothing is sent. error: what is missing
+        // Finds the driver for the processing (gpu_gate.h's rule, asked at every call). Nothing is sent. error: what
+        // is missing or why it is not allowed
         virtual bool open(std::string &info, std::string &error) = 0;
+
+        // 1.1.1: finds the driver for the app's own picture (native/screen.cpp): on every console and model, before
+        // and whatever the processing's rule says (gpu_gate.h Use::Output). Opening it so never opens the processing.
+        virtual bool openOutput(std::string &info, std::string &error) { return open(info, error); }
 
         // fast: the graphics processor's own memory, which the processor writes quickly but reads very slowly (about
         // 60 ms for 3 MB on the console): for commands, never for pictures. Otherwise cached memory both see.

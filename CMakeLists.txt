@@ -16,7 +16,7 @@ endif ()
 # Settings, Diagnostics, log), the User-Agent, and the PS4 APP_VER / VERSION of param.sfo ("XX.YY": MAJOR as two
 # digits, then MINOR and PATCH as one digit each: 0.3.0 -> 00.30, 0.4.0 -> 00.40, 1.2.3 -> 01.23). APP_VER must
 # grow with every release (the console refuses to install an older APP_VER over a newer one).
-set(APP_VERSION "1.1.0")
+set(APP_VERSION "1.1.1")
 set(PS4IPTV_CHECKPOINT "" CACHE STRING "Unique identifier of an isolated player checkpoint")
 set(PS4IPTV_CHECKPOINT_VERSION "" CACHE STRING "Application version of the checkpoint")
 if (PS4IPTV_CHECKPOINT)

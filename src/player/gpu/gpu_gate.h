@@ -124,12 +124,21 @@ namespace gpugate {
 
     const char *problemName(Problem p);
 
-    // The rule player/gpu/device_ps4.cpp applies when the driver is opened. Until the app sets one it is 1.0.0's
-    // (tested() only); afterwards the app's decision. Thread-safe.
+    // 1.1.1: what the driver is opened for.
+    //  - Output: the app's own picture (V7_NATIVE, native/screen.cpp). Every console needs it to show anything at all,
+    //    so it is never closed by this rule (1.1.0 closed it, before the app had even decided, on every console but a
+    //    base PS4 on 13.02: the app ended at its start, issue #5). A driver that cannot be opened ends the start as
+    //    any other output failure does (startup report, system notification).
+    //  - Processing: Motion Smoothing, Picture Restoration, GPU colour, the console check: this rule.
+    enum class Use { Output, Processing };
+
+    // The rule player/gpu/device_ps4.cpp applies when the driver is opened for Processing. Until the app sets one it
+    // is 1.0.0's (tested() only); afterwards the app's decision. Thread-safe.
     void setPermission(bool open, const std::string &whyNot);
 
-    // false: `whyNot` says why (English); `c` is used only while the app has set nothing
-    bool permitted(const Console &c, std::string &whyNot);
+    // false: `whyNot` says why (English); `c` is used only while the app has set nothing. Output: always true.
+    bool permitted(const Console &c, Use use, std::string &whyNot);
+    bool permitted(const Console &c, std::string &whyNot);   // Processing
 
     void resetPermissionForTests();
 }

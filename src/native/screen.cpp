@@ -827,7 +827,9 @@ namespace native::screen {
         s.failed = true;
         s.device = gpu::systemDevice();
         std::string info;
-        if (s.device == nullptr || !s.device->open(info, error) || !system::openDriver(error)) {
+        // 1.1.1: the driver for the picture itself, on every console (gpu_gate.h Use::Output); the processing keeps
+        // its own rule. 1.1.0 asked the processing's rule here and ended at its start off 13.02 (issue #5).
+        if (s.device == nullptr || !s.device->openOutput(info, error) || !system::openDriver(error)) {
             error = "graphics processor: " + error;
             return false;
         }

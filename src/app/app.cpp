@@ -152,8 +152,12 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
         st.stage(startup::RENDERER_FAILED);
         failed = true;
         running = false;
+#if V7_NATIVE
+        LOG_E("app", "the video output could not start (graphics driver / video output, see the 'native' lines above)");
+#else
         LOG_E("app", "the video output could not start (SDL / OpenGL ES, see the sdl lines above): %s",
               SDL_GetError());
+#endif
         // i18n-exempt-begin: the language setting is not loaded yet; the system notification is English
         sysinfo::notify("V7 Player could not start its video output. Details: " APP_DATA_DIR "logs/log.txt");
         // i18n-exempt-end
