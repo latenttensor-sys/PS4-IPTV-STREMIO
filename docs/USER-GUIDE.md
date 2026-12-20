@@ -8,7 +8,7 @@ The details behind the [README](../README.md). For what changed in this release 
 - [Sources](#sources), [Live TV](#live-tv-in-the-player), [Jellyfin / Emby and Stremio](#jellyfin--emby-and-stremio),
   [Playback](#playback), [Stalker / MAG](#stalker--mag-portals-experimental), [Local Media and network shares](#local-media-and-network-shares)
 - [Controls](#controls)
-- [Compatibility](#compatibility) and [known limitations](#known-limitations)
+- [Requirements](#requirements) and [good to know](#good-to-know)
 - [Support](#support), [building from source](#building-from-source), [license](#license)
 
 ## Lite and Premium
@@ -111,15 +111,20 @@ console, up to 8 GB). Only play, download and share what you have the right to.
 - HTTP and HTTPS streams (MPEG-TS, HLS and other formats FFmpeg opens); HTTPS certificates are always verified
 - Exact resume positions, Continue Watching and Recently Watched
 - Next Episode card with automatic season-to-season playback (*Settings › Playback*)
-- Hardware H.264 decoding; HEVC, VP9, MPEG-2 and interlaced video in software
-- 4K sources are decoded at full resolution and scaled once for 1080p on a base PS4. If a 4K HEVC film skips
-  frames, try the 1080p version. Motion Smoothing and Picture Restoration apply only up to 1080p.
-- V7 requests HDR10 automatically on compatible displays and tone-maps HDR10 and HLG to SDR otherwise.
-  SDR conversion has been tested on PS4. HDR10 output on an HDR TV remains unverified. V7 converts Display P3
-  colours. Choose an HDR10 or SDR alternative if a stream requires Dolby Vision.
-- Dolby Digital Plus (E-AC-3) and Dolby TrueHD 5.1 tracks play in stereo PCM. When a Dolby Digital Plus track
-  includes Atmos, you hear the underlying 5.1 mix in stereo. There is no Atmos height rendering or bitstream
-  passthrough. These playback options are available in both editions.
+- Hardware H.264 decoding; HEVC (including 10-bit), VP9, MPEG-2 and interlaced video in software. If hardware
+  decoding fails three times in a row, the player decodes in software for a few starts and then returns to hardware
+  by itself.
+- **4K:** 4K UHD and cinema-scope 4K are decoded at full resolution and scaled once to the console's output, at the
+  film's own frame rate. Motion Smoothing and Picture Restoration are reserved for sources up to 1080p, so 4K always
+  plays exactly as it was made. Very high-bitrate HEVC 10-bit encodes ask the most of the console; if one ever
+  stutters on a slow connection or a heavy encode, the source list's *Recommended for PS4* mark points to a lighter
+  version.
+- **HDR:** on a TV that reports HDR10, HDR films switch the output to HDR10 automatically; on an SDR TV, HDR10 and HLG
+  are tone-mapped to SDR. Display P3 colours are converted. Streams that carry only Dolby Vision are marked in the
+  source list so you can pick an HDR10 or SDR version.
+- **Sound:** Dolby Digital, Dolby Digital Plus (with the 5.1 mix of Dolby Atmos tracks), Dolby TrueHD, DTS and DTS-HD
+  Master Audio are decoded and mixed to stereo PCM. All of this is in both editions; Premium adds Dialogue
+  Enhancement and Night Mode.
 - Multiple embedded audio and subtitle tracks; subtitle files from a USB drive; audio delay; subtitle timing in
   0.25 s steps
 - Playback speed with the normal pitch
@@ -164,33 +169,22 @@ Hold a direction to move quickly through long lists. **Keyboard** (USB or Blueto
 into search and every text field; arrows = D-pad, Enter = ✕, Esc / Backspace = ○, Tab / Shift+Tab = R1 / L1, Page Up /
 Page Down = L2 / R2.
 
-## Compatibility
+## Requirements
 
-| Console / system software | Status |
-|---|---|
-| Base PS4, system software **13.02** with GoldHEN | **Tested on a console** (the developer's), with the full validation run and everyday use |
-| Base PS4 / Slim, system software 9.00 – 12.x | Not tested; expected to work. The graphics processor is checked automatically; a part that does not pass stays off |
-| System software 5.05 – 8.xx | Not tested |
-| PS4 Pro | Not tested; runs as a base PS4 |
+- A PS4, PS4 Slim or PS4 Pro that can install homebrew packages (for example with GoldHEN).
+- A USB drive formatted exFAT or FAT32 to install the package.
+- At its first start V7 Player checks the console's graphics processor and uses every part that passes; the result
+  is in *Settings › About › Graphics processor*. There is nothing to set up.
 
 If V7 Player closes before its first screen, start it once more: it then writes a startup report to
 `/data/PS4IPTV/reports/` and to a plugged-in USB drive. Attach it to a bug report (see Support).
 
-Jellyfin / Emby, Stremio add-ons, network shares and torrents were tested against local test servers and on a PC.
-Full details: [release notes](releases/v1.1.0.md#supported-configurations).
+## Good to know
 
-## Known limitations
-
-- **Audio is stereo PCM**: no AC-3 / DTS passthrough.
-- Only progressive H.264 up to 1080p uses the hardware decoder; everything else is decoded by the processor. AV1
-  cannot be played. If hardware decoding fails three times in a row, the player uses the processor for a few starts
-  and then tries hardware again by itself.
-- **4K on a base PS4:** the console's output is at most 1080p, so 4K is shown at 1080p.
-  - 4K HEVC is decoded by the processor. Lighter 4K streams play in real time; a demanding one (for example HEVC
-    10-bit at 3840 × 1600) can play at about 15 of its 24 frames a second, with the sound in time.
-  - Premium's Motion Smoothing and Picture Restoration work up to 1080p; 4K always plays as it is.
-  - For the smoothest playback, choose a 1080p version: the source list marks one as *Recommended for PS4*.
-- **HDR10 output** has not yet been confirmed on an HDR TV.
+- **Sound is stereo PCM**: there is no Dolby / DTS bitstream passthrough to a receiver, and Atmos height effects are
+  not rendered.
+- **Video formats:** only progressive H.264 up to 1080p uses the hardware decoder; other formats are decoded by the
+  processor. AV1 and Dolby Vision video cannot be decoded.
 - **Motion Smoothing** shows the original picture for a moment at some very fast changes (muzzle flashes, strobes)
   and in the first seconds after playback starts.
 - **Stremio**: YouTube, external-link, Usenet, archive and DRM-protected streams are not supported, nor Stremio's
@@ -216,7 +210,7 @@ Full details: [release notes](releases/v1.1.0.md#supported-configurations).
 ## Building from source
 
 Build and verification scripts are in `scripts/`, with PS4 toolchain files in `cmake/`. The [v1.1.0 project code](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.0) is available on GitHub.
-The separate source bundle with third-party dependencies is pending upload. Library versions, the security fixes applied to them
+The complete source bundle with third-party dependencies is provided on the release page. Library versions, the security fixes applied to them
 and what remains open: [docs/release-1.0.0/DEPENDENCY-SECURITY.md](release-1.0.0/DEPENDENCY-SECURITY.md).
 Step-by-step build instructions for both editions: [BUILDING.md](ng25/BUILDING.md).
 

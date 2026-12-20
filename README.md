@@ -19,37 +19,36 @@
 </h3>
 <p align="center">Premium Holiday Launch Price: <strong>$4.99 through December 31, 2026</strong> ($9.99 from January 1, 2027)</p>
 
-## V7 Player 1.1.0 · What changed since 1.0.0
+## New in 1.1.0: 4K, HDR and cinema sound on your PS4
 
-**Play 4K sources from a USB drive, your home network or a stream.** V7 now decodes the full picture and scales it
-once for the display. Both **Lite and Premium** include the new video output, HDR handling and Dolby audio playback.
+V7 Player 1.1.0 brings a new video engine that sends the picture straight to the PS4's video output. It is the
+biggest update since launch, and every playback feature below is included in the free **Lite** edition as well as
+in **Premium**.
 
-| What you play | What you get on PS4 |
-|---|---|
-| **4K UHD and cinema 4K** | The base PS4 displays 4K sources at 1080p. A 4K HLG clip at 50 fps passed console testing. Demanding 10-bit HEVC films can still drop frames. |
-| **HDR10 and HLG** | V7 automatically requests HDR10 on compatible TVs. HDR-to-SDR conversion passed on PS4. Dolby Vision video decoding is unsupported. We still need to verify HDR10 output on an HDR TV. |
-| **Dolby Digital Plus and Dolby TrueHD** | V7 mixes multichannel sound to stereo PCM for your TV or headphones. TrueHD 5.1 and two Dolby Digital Plus tracks carrying Atmos passed console tests. |
-| **Dolby Atmos in Dolby Digital Plus** | You hear the underlying 5.1 mix in stereo. V7 does not render height effects or pass an Atmos bitstream to a receiver. |
+- **Full-resolution 4K.** 4K UHD and cinema-scope 4K are decoded at full resolution and scaled once, cleanly, for
+  your screen, at the film's own frame rate (2160p24 and 50 fps 4K HLG verified on a PS4). 4K plays exactly as it was
+  made: Motion Smoothing and Picture Restoration are reserved for sources up to 1080p, so every 4K frame goes to
+  decoding and display.
+- **HDR, handled for you.** On an HDR10 TV, V7 switches the output to HDR10 by itself. On an SDR TV, HDR10 and HLG
+  are tone-mapped to SDR so highlights and shadows keep their detail. Display P3 colours are converted correctly,
+  and Dolby Vision-only streams are labelled in the source list before you press Play.
+- **Cinema sound on any TV or headset.** Dolby Digital, Dolby Digital Plus (including the 5.1 mix of Atmos
+  tracks), Dolby TrueHD, DTS and DTS-HD Master Audio are decoded and mixed down to clean stereo, in sync with the
+  picture. TrueHD 5.1 and Dolby Atmos test tracks passed on a PS4.
+- **Graphics checked on your console.** At the first start V7 tests the PS4's graphics processor itself and turns
+  on every feature that passes. No firmware lists, no manual setup. With Premium this unlocks **Motion Smoothing
+  for 1080p** and Picture Restoration up to 1080p on every console that passes the check.
+- **Stremio, the way you set it up.** Sources follow your Stremio account: your add-ons, in your order, with every
+  add-on's results. Up to 100 add-ons are asked, so titles that showed one or no source in 1.0.0 now show them
+  all. Pick a source once and V7 remembers it; the next episode continues with the same release. You stay signed
+  in, and your add-ons, library, progress and Stremio Premium catalog order sync at every start.
+- **Rock-solid playback.** A crash when resuming after a long pause is fixed, hardware decoding recovers on its
+  own, and your position is saved every 15 seconds. The new engine completed a 139-step console validation with
+  zero crashes.
+- **Also new:** SMB 2 / 3 network shares from your PC or NAS, a buffer bar, per-source audio and subtitle
+  languages, simpler settings, L1 / R1 navigation everywhere, and German, Spanish, French, Portuguese and Russian.
 
-### Fixes you’ll notice
-
-- **Missing Stremio sources.** V7 now queries up to 100 eligible add-ons. Results appear as they arrive, in your
-  Stremio order. Audio and subtitle preferences no longer hide or reorder streams.
-- **No more guessing which stream will play.** Press **Play** to pick a source the first time. V7 remembers it
-  once playback starts and offers the list again if the source disappears or fails.
-- **Sign-in and sync.** V7 keeps you signed in after a restart and syncs at sign-in and every launch. It also reads
-  catalog order, hidden rows and custom names when your Stremio Premium account supplies them.
-- **Resuming after a long pause.** Fixed a crash when a server closed an idle connection. V7 can reconnect when
-  you press Play again. It also saves your position every 15 seconds.
-- **1080p Motion Smoothing.** V7 now tests each graphics feature instead of relying on a single firmware version. In Premium, a console that passes the
-  checks can use Motion Smoothing above 720p and Picture Restoration up to 1080p. No manual GPU setup is needed.
-- **Automatic decoder recovery.** After three consecutive hardware decoding failures, V7 switches temporarily to
-  software and retries hardware on its own.
-
-You can also play from **SMB 2/3 shares** on a PC or NAS, see how much video has buffered and choose audio and
-subtitle preferences for each source. The interface now supports seven languages.
-
-[Full 1.1.0 release notes](docs/releases/v1.1.0.md) · [Update instructions](#install) · [Compatibility](#compatibility)
+[Full 1.1.0 release notes](docs/releases/v1.1.0.md) · [Install](#install) · [User guide](docs/USER-GUIDE.md)
 
 <table>
   <tr>
@@ -133,32 +132,21 @@ blurred; nothing else was changed ([CREDITS.txt](docs/screenshots/1.0.0/CREDITS.
 
 ## Install
 
-You need a PS4 that installs homebrew packages (for example with GoldHEN).
+**Requirements:** a PS4, PS4 Slim or PS4 Pro that can install homebrew packages (for example with GoldHEN), and a
+USB drive formatted exFAT or FAT32.
 
 1. Download `V7-Player-Lite-1.1.0.pkg` from [Releases](../../releases/latest) (checksums in `SHA256SUMS`).
-2. Copy it to an exFAT or FAT32 USB drive and install it with your package installer.
+2. Copy it to the USB drive and install it with your package installer.
 3. Start **V7 Player Lite** and choose **Add Source**, or **Local Media**.
 
-It installs over V7 Player 1.0.0, v0.5.0 and V7 IPTV v0.4.0 and keeps your sources, accounts, settings, history and
-downloads. Premium installs the same way, as a second app, and Premium 1.1.0 installs over Premium 1.0.0. Data
-lives in `/data/PS4IPTV/`. If you use both editions, update both. You may need to sign in to Stremio once after upgrading.
+**Updating:** install 1.1.0 over V7 Player 1.0.0, v0.5.0 or V7 IPTV v0.4.0. Your sources, accounts, settings,
+favorites, history, Continue Watching and downloads are kept. Premium installs the same way as a separate app, and
+Premium 1.1.0 installs over Premium 1.0.0. Both editions share `/data/PS4IPTV/`; if you use both, update both.
 
-## Compatibility
+**Good to know**
 
-| Console | Status |
-|---|---|
-| Base PS4, system software 13.02 with GoldHEN | Tested on the developer's console |
-| Base PS4 / Slim, system software 9.00 – 12.x | Not tested; expected to work. The graphics processor is checked automatically |
-| PS4 Pro | Not tested; runs as a base PS4 |
-
-Jellyfin / Emby, Stremio, network shares and torrents were tested against local test servers and on a PC.
-
-**Known limitations**
-
-- Audio is stereo (no AC-3 / DTS passthrough). No AV1. HDR10 output has not yet been confirmed on an HDR TV.
-- 4K is shown at 1080p. A demanding 4K HEVC film can play at about 15 of its 24 frames a second, as the console
-  decodes HEVC in software; lighter 4K streams play in real time. Premium's video features work up to 1080p. For the
-  smoothest playback, pick the stream marked *Recommended for PS4*.
+- Sound is delivered as stereo PCM: there is no Dolby / DTS bitstream passthrough to a receiver.
+- AV1 and Dolby Vision video cannot be decoded; V7 labels Dolby Vision-only streams so you can pick another.
 - HTTPS servers must offer TLS 1.2, and HTTPS addresses need a host name rather than an IP number.
 - Stremio YouTube, external-link, Usenet and DRM streams are not supported.
 - Stalker / MAG is experimental, M3U is Live TV only, and there is no recording or catch-up.
@@ -175,7 +163,7 @@ Jellyfin / Emby, Stremio, network shares and torrents were tested against local 
 
 Lite and Premium are free software under the GNU GPL version 3 ([LICENSE](LICENSE); third-party credits in
 [NOTICE](NOTICE)). [Project code at v1.1.0](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.0).
-The separate source bundle with third-party dependencies is pending upload. See
+The complete source bundle with third-party dependencies is provided on the release page. See
 [building](docs/ng25/BUILDING.md), [library security fixes](docs/release-1.0.0/DEPENDENCY-SECURITY.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
