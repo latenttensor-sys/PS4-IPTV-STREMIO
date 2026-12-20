@@ -7,6 +7,10 @@
 #include "check.h"
 #include "../../src/iptv/stream_quality.h"
 
+// Every test is written for the player above (Engine::Classic) whatever the build; the native path's rules have their own
+// (test_ng21.cpp, test_addons.cpp).
+static const bool classicEngine = (quality::setEngine(quality::Engine::Classic), true);
+
 using quality::Advertised;
 using quality::Fit;
 

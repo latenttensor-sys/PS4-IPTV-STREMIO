@@ -17,6 +17,8 @@
 
 #ifdef V7_LAB_AUDIO
 #include "../../src/platform/audio_probe.h"
+#include "../../src/platform/audio_walk.h"
+#include "../../src/player/tp_limiter.h"
 #include <atomic>
 #include <pthread.h>
 #endif
@@ -123,21 +125,11 @@ namespace {
 #ifdef V7_LAB_AUDIO
     const char *const audioRequest = "V7-NG4-AUDIO-FORMAT.txt";
 
-    std::string runAudio(std::string selection) {
-        const auto end = selection.find_last_not_of(" \t\r\n");
-        if (end != std::string::npos) selection.resize(end + 1);
-        const unsigned id = selection.size() == 1 && selection[0] >= '0' && selection[0] <= '9' ? selection[0] - '0' : 0;
-        if (!audioprobe::validFormat(id)) return "Audio request must contain one format number: 1, 2, 4, 5, 6 or 7";
-        const std::string path = platform::dataDir() + "audio-" LAB_BUILD "-" + std::to_string(id) + "-journal.txt";
+    // one format in this process: its journal says begun before the port opens, and how it ended after
+    std::string probeFormat(unsigned id, consoletest::Journal &journal) {
         using consoletest::State;
-        consoletest::Journal journal(path, LAB_BUILD, {"audio"});
-        if (fs::exists(path) || fs::exists(path + ".bak")) {
-            if (!journal.load(true)) return "Previous audio status unreadable";
-            platform::trace("Audio recovery: format %u, %s: %s. No port opened on this launch", id,
-                            consoletest::stateName(journal.state("audio")), journal.detail("audio").c_str());
-            return "Exporting previous audio probe";
-        }
-        if (!journal.begin("audio") || !platform::trace("BEFORE isolated AudioOut format=%u, 8 s watchdog", id)) {
+        if (!journal.begin("audio") || !platform::trace("BEFORE isolated AudioOut format=%u (%s)", id,
+                                                        audioprobe::formatName(id))) {
             return "Could not persist the audio start marker";
         }
         struct Work {
@@ -149,7 +141,8 @@ namespace {
         if (pthread_create(&thread, nullptr, [](void *raw) -> void * {
             auto &w = *static_cast<Work *>(raw);
             try {
-                w.result = audioprobe::run(w.id, [](const std::string &line) { return platform::trace("%s", line.c_str()); });
+                w.result = audioprobe::run(w.id, [](const std::string &line) { return platform::trace("%s", line.c_str()); },
+                                           true);
             } catch (...) {
                 w.result = {false, "exception in audio worker"};
             }
@@ -159,13 +152,17 @@ namespace {
             journal.finish("audio", State::Failed, "failed to create audio worker");
             return "Failed to create audio worker";
         }
-        const double deadline = platform::seconds() + 8;
+        // NEXT3: the channel walk takes up to about 15 s: the watchdog allows it and 8 s more
+        const double limit = 8 + audiowalk::Plan(audioprobe::channelsOf(id)).seconds() + 4;
+        const double deadline = platform::seconds() + limit;
         while (!work.done.load(std::memory_order_acquire) && platform::seconds() < deadline) {
             platform::sleep(10000);
         }
         if (!work.done.load(std::memory_order_acquire)) {
-            platform::trace("AUDIO TIMED OUT. Last unmatched BEFORE identifies the operation. Exiting the lab process.");
-            journal.finish("audio", State::TimedOut, "eight-second watchdog expired");
+            platform::trace("AUDIO TIMED OUT after %.0f s. Last unmatched BEFORE identifies the operation. Exiting the "
+                            "lab process; the next launch goes on with the next format.", limit);
+            journal.finish("audio", State::TimedOut, "watchdog expired");
+            exportLastLog();
             // Do not join, cancel, close the port again, or run teardown while the SDK might still own it.
             _exit(124);
         }
@@ -173,10 +170,99 @@ namespace {
         const int joined = pthread_join(thread, nullptr);
         platform::trace("AFTER join audio worker rc=%d", joined);
         const bool passed = joined == 0 && work.result.passed;
-        const std::string detail = work.result.detail;
-        platform::trace("AUDIO %s %s", passed ? "PASS" : "FAILED", detail.c_str());
-        if (!journal.finish("audio", passed ? State::Passed : State::Failed, detail)) return "Audio result could not be saved";
-        return passed ? "Isolated audio probe completed" : "Isolated audio probe failed";
+        platform::trace("AUDIO %s %s", passed ? "PASS" : "FAILED", work.result.detail.c_str());
+        if (!journal.finish("audio", passed ? State::Passed : State::Failed, work.result.detail)) {
+            return "Audio result could not be saved";
+        }
+        return {};
+    }
+
+    // NEXT3 §7: the true-peak limiter (src/player/tp_limiter.h, not in the player yet) on this console's processor: 30 s
+    // of a loud generated stereo passage (tones and noise bursts, about +5 dBTP), timed with the process's real time
+    // on this thread (nothing else of the lab runs meanwhile). Pure computation: no new system call. Its share of one
+    // core decides whether it may go into the player (NEXT3 docs/v7-next3/AUDIO-LIMITER.md).
+    void limiterBench() {
+        const int rate = 48000, seconds = 30;
+        const size_t frames = (size_t) rate * seconds, block = 1024;
+        std::vector<float> in(block * 2), out(block * 2);
+        tplimit::Limiter l;
+        uint32_t seed = 12345;
+        double busy = 0, worstBlock = 0;
+        float outPeak = 0;
+        for (size_t f = 0; f < frames; f += block) {
+            for (size_t n = 0; n < block; n++) {
+                seed = seed * 1664525u + 1013904223u;
+                const double noise = ((double) (seed >> 8) / (1 << 24) - 0.5) * 2;
+                const double t = (double) (f + n) / rate;
+                const double burst = ((f + n) / (rate / 4)) % 2 == 1 ? 0.6 * noise : 0.05 * noise;
+                const double tones = 0.45 * std::sin(2 * tplimit::PI * 997 * t) + 0.35 * std::sin(2 * tplimit::PI * 11025.3 * t + 1);
+                in[n * 2] = (float) (tones + burst);
+                in[n * 2 + 1] = (float) (0.8 * tones - burst);
+            }
+            const double t0 = platform::seconds();
+            l.process(in.data(), out.data(), block);
+            const double dt = platform::seconds() - t0;
+            busy += dt;
+            worstBlock = std::max(worstBlock, dt);
+            for (float v: out) outPeak = std::max(outPeak, std::fabs(v));
+        }
+        platform::trace("LIMITER BENCH: %d s of stereo in %.3f s = %.2f %% of one core (worst %zu-frame block %.2f ms of "
+                        "%.2f ms); %d taps a phase, latency %.2f ms, deepest %.2f dB, %.1f %% of frames reduced, output "
+                        "sample peak %.2f dBFS (ceiling %.2f dBTP)", seconds, busy, 100 * busy / seconds, block,
+                        worstBlock * 1000, 1000.0 * block / rate, tplimit::TAPS, l.latencyMs(), l.deepestDb(),
+                        100 * l.reducedShare(), tplimit::dB(outPeak), tplimit::dB(l.settings().ceiling));
+    }
+
+    std::string runAudio(std::string selection) {
+        using consoletest::State;
+        const auto end = selection.find_last_not_of(" \t\r\n");
+        if (end != std::string::npos) selection.resize(end + 1);
+        // NEXT3 §8: ONE launch probes every listed format in turn ("457261"). Each format has its own journal, begun
+        // before its port opens: a launch that ended inside a format (crash, watchdog) leaves it "running"; the next
+        // launch records that as crashed and goes on with the rest. Nothing is probed twice.
+        bool every = !selection.empty();
+        for (char c: selection) every = every && c >= '0' && c <= '9' && audioprobe::validFormat((unsigned) (c - '0'));
+        if (!every) return "Audio request must contain format numbers only: 1, 2, 4, 5, 6 or 7 (for example 457261)";
+        int probed = 0;
+        for (char c: selection) {
+            const unsigned id = (unsigned) (c - '0');
+            const std::string path = platform::dataDir() + "audio-" LAB_BUILD "-" + std::to_string(id) + "-journal.txt";
+            consoletest::Journal journal(path, LAB_BUILD, {"audio"});
+            if (fs::exists(path) || fs::exists(path + ".bak")) {
+                if (!journal.load(true)) {
+                    platform::trace("Audio format %u: its journal is unreadable; not probed again", id);
+                    continue;
+                }
+                // load(true) has recorded a format begun and never finished as Crashed (an earlier launch ended in it)
+                platform::trace("Audio format %u (%s): %s on an earlier launch, not probed again", id,
+                                audioprobe::formatName(id), consoletest::stateName(journal.state("audio")));
+                continue;
+            }
+            if (probed > 0) platform::sleep(500000);   // the previous port is closed: give the mixer a moment
+            const std::string failure = probeFormat(id, journal);
+            if (!failure.empty()) return failure;
+            probed++;
+            exportLastLog();   // every format's result reaches the stick as soon as it is known
+        }
+        // the summary: every listed format, how it ended (this launch or an earlier one)
+        int passed = 0, failed = 0, other = 0;
+        platform::trace("AUDIO SUMMARY (%s), %d probed on this launch:", selection.c_str(), probed);
+        for (char c: selection) {
+            const unsigned id = (unsigned) (c - '0');
+            const std::string path = platform::dataDir() + "audio-" LAB_BUILD "-" + std::to_string(id) + "-journal.txt";
+            consoletest::Journal journal(path, LAB_BUILD, {"audio"});
+            const bool loaded = (fs::exists(path) || fs::exists(path + ".bak")) && journal.load(true);
+            const State st = loaded ? journal.state("audio") : State::Waiting;
+            (st == State::Passed ? passed : st == State::Failed ? failed : other)++;
+            platform::trace("  format %u (%s): %s%s%s", id, audioprobe::formatName(id),
+                            loaded ? consoletest::stateName(st) : "no result", loaded ? " - " : "",
+                            loaded ? journal.detail("audio").c_str() : "");
+        }
+        platform::trace("AUDIO COMPLETE: %d accepted, %d refused or failed, %d crashed / timed out / missing. "
+                        "Accepted is not proof of surround output: report the beeps heard from each speaker.",
+                        passed, failed, other);
+        limiterBench();
+        return "Every listed audio format was probed";
     }
 #endif
 
@@ -273,7 +359,7 @@ namespace {
 }
 
 bool platform::trace(const char *format, ...) {
-    char line[384];
+    char line[1024];   // NEXT3: 384 cut the audio result line
     const int prefix = snprintf(line, sizeof(line), "%9.3f  ", seconds());
     va_list args;
     va_start(args, format);

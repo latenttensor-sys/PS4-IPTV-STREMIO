@@ -1,0 +1,102 @@
+cmake_minimum_required(VERSION 3.22)
+# NATIVE cycle: V7 Native Lab (tests/native-lab/README.txt). One program, three packages (scripts/build-native-lab.sh):
+#   main    VNAT00005  everything in one run: video output, GPU compositor, refresh rates, HDR, 4K HEVC, system probes
+#   seven   VNAT00006  4K only, with the "7 CPU" package attribute (bit 16)
+#   nohdr   VNAT00007  without the HDR package attribute and without 4K (only when VNAT00005 does not start)
+# NATIVE1's VNAT00001-4 died in their first malloc (src/native/heap_ps4.c); these ids are new, their journals fresh.
+# All: V7's PAID 0x3800000000000035 + authinfo, category gd (4608 MiB of direct memory).
+project(v7nativelab C CXX)
+if(NOT PS4)
+    message(FATAL_ERROR "Use cmake/ps4-linux.cmake (scripts/build-native-lab.sh)")
+endif()
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+set(CMAKE_CXX_STANDARD 17)
+set(LAB_VARIANT "main" CACHE STRING "main, seven or nohdr")
+if (NOT LAB_BUILD MATCHES "^[A-Za-z0-9][A-Za-z0-9._-]+$")
+    message(FATAL_ERROR "LAB_BUILD must be a filename-safe build identifier")
+endif ()
+if (NOT EXISTS "${LAB_GENERATED}/kernels_gen.h" OR NOT EXISTS "${LAB_GENERATED}/font_gen.h")
+    message(FATAL_ERROR "LAB_GENERATED must hold kernels_gen.h and font_gen.h (scripts/build-native-lab.sh)")
+endif ()
+set(HDR_ATTRIBUTE 536870912)          # 0x20000000: param.sfo ATTRIBUTE bit 29, "supports HDR"
+set(SEVEN_CPU_ATTRIBUTE 65536)        # 0x00010000: bit 16, "7 CPU mode"
+set(LAB_SEVEN OFF)
+if (LAB_VARIANT STREQUAL "main")
+    set(LAB_TITLE_ID VNAT00005)
+    set(LAB_ATTRIBUTE ${HDR_ATTRIBUTE})
+    set(LAB_MEDIA ON)
+    set(LAB_NAME "V7 Native Lab 2")
+elseif (LAB_VARIANT STREQUAL "seven")
+    set(LAB_TITLE_ID VNAT00006)
+    math(EXPR LAB_ATTRIBUTE "${HDR_ATTRIBUTE} + ${SEVEN_CPU_ATTRIBUTE}")
+    set(LAB_MEDIA ON)
+    set(LAB_SEVEN ON)
+    set(LAB_NAME "V7 Native Lab 2 7-CPU")
+elseif (LAB_VARIANT STREQUAL "nohdr")
+    set(LAB_TITLE_ID VNAT00007)
+    set(LAB_ATTRIBUTE 0)
+    set(LAB_MEDIA OFF)
+    set(LAB_NAME "V7 Native Lab 2 no-HDR-flag")
+else ()
+    message(FATAL_ERROR "LAB_VARIANT must be main, seven or nohdr")
+endif ()
+set(LAB_VERSION "01.00")
+set(LAB_PAID 0x3800000000000035)
+set(V7_AUTH_INFO "000000000000000000000000001C004000FF000000000080000000000000000000000000000000000000008000400040000000000000008000000000000000080040FFFF000000F000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+
+# boot.cpp first: its constructor runs before every other one
+add_executable(v7native boot.cpp main.cpp lab_io.cpp display.cpp probes.cpp platform_native.cpp
+        ../gpu-lab/gpu.cpp "${REPO_ROOT}/src/native/heap_ps4.c"
+        "${REPO_ROOT}/src/native/video_out.cpp" "${REPO_ROOT}/src/native/compose_tables.cpp")
+target_include_directories(v7native PRIVATE "${LAB_GENERATED}" "${CMAKE_CURRENT_LIST_DIR}/../gpu-lab")
+target_compile_definitions(v7native PRIVATE V7_GPU_RECOVERY=1 LAB_BUILD="${LAB_BUILD}" LAB_TITLE="${LAB_TITLE_ID}")
+target_compile_options(v7native PRIVATE -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter)
+target_link_options(v7native PRIVATE "-Map=${CMAKE_BINARY_DIR}/v7native.map")
+target_link_libraries(v7native SceSysmodule)
+if (LAB_SEVEN)
+    target_compile_definitions(v7native PRIVATE LAB_SEVEN=1)
+endif ()
+if (LAB_MEDIA)
+    set(FF "${LAB_FFMPEG}")
+    if (NOT EXISTS "${FF}/lib/libavcodec.a")
+        message(FATAL_ERROR "LAB_FFMPEG: FFmpeg 5.0 for the PS4 (toolchain/ffmpeg-5.0-tls)")
+    endif ()
+    target_sources(v7native PRIVATE media.cpp)
+    target_compile_definitions(v7native PRIVATE LAB_MEDIA=1)
+    target_include_directories(v7native SYSTEM PRIVATE "${FF}/include")
+    target_link_libraries(v7native "${FF}/lib/libavformat.a" "${FF}/lib/libavcodec.a" "${FF}/lib/libswresample.a"
+            "${FF}/lib/libavutil.a" mbedtls mbedx509 mbedcrypto z bz2 SceNet)
+endif ()
+
+set(PKG_ROMFS "${CMAKE_BINARY_DIR}/pkg_romfs")
+file(MAKE_DIRECTORY "${PKG_ROMFS}/sce_sys/about" "${PKG_ROMFS}/sce_module")
+foreach(f libc.prx libSceFios2.prx)
+    configure_file("${REPO_ROOT}/external/pplay-reference/data/ps4/romfs/sce_module/${f}" "${PKG_ROMFS}/sce_module/${f}" COPYONLY)
+endforeach()
+configure_file("${REPO_ROOT}/external/pplay-reference/data/ps4/romfs/sce_sys/about/right.sprx" "${PKG_ROMFS}/sce_sys/about/right.sprx" COPYONLY)
+configure_file("${REPO_ROOT}/assets/icon0.png" "${PKG_ROMFS}/sce_sys/icon0.png" COPYONLY)
+configure_file(README.txt "${PKG_ROMFS}/README.txt" COPYONLY)
+configure_file(NOTICE.txt "${PKG_ROMFS}/NOTICE.txt" COPYONLY)
+configure_file("${REPO_ROOT}/LICENSE" "${PKG_ROMFS}/LICENSE.txt" COPYONLY)
+configure_file("${REPO_ROOT}/third_party/fonts-fallback/LICENSE-DejaVu.txt" "${PKG_ROMFS}/LICENSE-DejaVu.txt" COPYONLY)
+if (LAB_MEDIA)
+    if (NOT IS_DIRECTORY "${LAB_MEDIA_DIR}")
+        message(FATAL_ERROR "LAB_MEDIA_DIR: the cut 4K clips (scripts/build-native-lab.sh)")
+    endif ()
+    file(MAKE_DIRECTORY "${PKG_ROMFS}/media")
+    foreach(f hdr10-3840x1600-23976.mkv sdr10-3840x2160-24.mkv dci-hdr10-4096x2160-24.mkv hlg-3840x2160-50.mkv
+            MEDIA-NOTICE.txt)
+        configure_file("${LAB_MEDIA_DIR}/${f}" "${PKG_ROMFS}/media/${f}" COPYONLY)
+    endforeach()
+endif ()
+
+# create-fself with V7's PAID and authinfo (cmake/ps4-linux.cmake's add_self, spelled out as tests/hwlab-mem does)
+set_property(TARGET v7native APPEND PROPERTY LINK_DEPENDS "${PS4_LINK_SCRIPT}")
+add_custom_command(
+        OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin" "${CMAKE_CURRENT_BINARY_DIR}/v7native.oelf"
+        COMMAND ${CMAKE_COMMAND} -E env "OO_PS4_TOOLCHAIN=${OPENORBIS}" "${PS4_HOST_BIN}/create-fself" "-in=v7native"
+                "-out=v7native.oelf" "--eboot" "eboot.bin" "--paid" "${LAB_PAID}" "--authinfo" "${V7_AUTH_INFO}"
+        VERBATIM
+        DEPENDS v7native "${PS4_HOST_BIN}/create-fself")
+add_custom_target(v7native_self ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/eboot.bin")
+add_pkg(v7native "${PKG_ROMFS}" "${LAB_TITLE_ID}" "${LAB_NAME}" "${LAB_VERSION}" ${LAB_ATTRIBUTE} gd)

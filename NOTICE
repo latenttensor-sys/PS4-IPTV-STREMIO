@@ -77,6 +77,17 @@ libtorrent-rasterbar 2.0.16 Arvid Norberg and contributors              BSD-3-Cl
 Boost 1.86.0 (headers: Asio, System, Multiprecision, Pool, CRC ...)       Boost Software License 1.0
   https://www.boost.org
 
+Network shares (1.1.0), built from source by scripts/build-libsmb2.sh with the PS4 settings in scripts/libsmb2-ps4/
+(config.h, ps4_compat.h); the library itself is unchanged and has no SMB1:
+
+libsmb2 6.3                 Ronnie Sahlberg and contributors             LGPL-2.1-or-later
+  https://github.com/sahlberg/libsmb2 (tag libsmb2-6.3; its COPYING and LICENCE-LGPL-2.1.txt are in the source
+  archive's third-party/ copy)
+
+Native video output (1.1.0), src/native/ and scripts/mpv-ps4/vo_v7native.c: this project's own code, GPL-3.0-only.
+  The VideoOut structures and numbers follow shadPS4's model of the library (src/core/libraries/videoout/,
+  GPL-2.0-or-later; facts only, no code taken) and the OpenOrbis headers.
+
 Stremio sign-in by phone (NG27-FIX1): the QR code is drawn by the console itself, no service is asked to make it:
 
 QR Code generator 1.8.0     Project Nayuki                               MIT
@@ -98,8 +109,10 @@ mpv 0.34.1 + PS4 patch      mpv developers, Cpasjuste                    GPL-2.0
   text-style layers, src/player/subtitle_layers.cpp), common/msg.c as mpv ships it (NG20: without PacBrew's
   msg-pacbrew.patch, so messages reach the client), sub/sd_ass.c with scripts/mpv-ps4/sd_ass-v7.patch (NG22: lines
   with no time on screen, Windows code pages) and demux/demux.c with scripts/mpv-ps4/demux-v7.patch (NG23: subtitle
-  packets as keyframes). scripts/mpv-ps4/build-libmpv-v7.sh checks that every other member is PacBrew's byte for
-  byte; the patches and the script are the corresponding source.
+  packets as keyframes). Since 1.1.0 also: sd_ass.c with sd_ass-next1.patch (more Windows code pages), demux.c with
+  demux-native5.patch (Dolby Vision recognised, not decoded) and video/out/vo_libmpv.c with vo_libmpv-native.patch
+  plus vo_v7native.c (the native video output). scripts/mpv-ps4/build-libmpv-v7.sh checks that every other member
+  is PacBrew's byte for byte; the patches and the script are the corresponding source.
 FFmpeg 5.0                  FFmpeg developers                            LGPL-3.0-or-later
   Rebuilt from the PacBrew recipe with the https / tls protocols over Mbed TLS (scripts/build-ffmpeg-tls.sh,
   --enable-version3 as FFmpeg requires for Mbed TLS); otherwise the same configuration as the PacBrew package.
@@ -111,6 +124,9 @@ FFmpeg 5.0                  FFmpeg developers                            LGPL-3.
   Also since 1.0.0, cve-backports-5.0.sh: twelve upstream security fixes, unchanged (scripts/ffmpeg-patches/cve-5.0/),
   and hevc-speed-5.0.sh (build-ffmpeg-tls.sh --hevc-speed): two upstream speed-ups of the HEVC decoder, backported
   (FFmpeg commits 4ff36f83 and 05c6ee22, libavcodec/hevc_cabac.c and hevc_filter.c; scripts/ffmpeg-patches/hevc-speed-5.0/).
+  Since 1.1.0, hevc-v7-5.0.sh (build-ffmpeg-tls.sh --hevc-v7): this project's own bit-exact 10-bit HEVC motion
+  compensation for the console's processor (hevc_mc_v7.c, LGPL-2.1-or-later like FFmpeg) and a compiler profile for the HEVC
+  files (hevc-5.0.profdata); scripts/ffmpeg-patches/hevc-v7-5.0/.
 SDL 2.0.18 PS4 port         Sam Lantinga, PacBrew                         zlib
 libass 0.14.0               libass developers                            ISC
 FreeType 2.10.1             The FreeType Project                         FreeType License (FTL)

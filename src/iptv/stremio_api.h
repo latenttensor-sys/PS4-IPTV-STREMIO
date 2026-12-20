@@ -88,6 +88,8 @@ namespace stremio_api {
     bool parseAuth(const json::Value &result, std::string &authKey, std::string &email);
 
     bool parseUser(const json::Value &result, std::string &email);
+    // NATIVE6: and the account's own id ("_id"; never logged): the saved data's account is told from another one
+    bool parseUser(const json::Value &result, std::string &email, std::string &accountId);
 
     struct Descriptor {
         std::string transportUrl;   // manifest address (may carry a configuration: a secret)
@@ -128,6 +130,9 @@ namespace stremio_api {
         int64_t flaggedWatched = 0;
         int64_t duration = 0;        // ms
         std::string videoId;         // the episode (or movie video) the offset belongs to ("" = none)
+        // NATIVE6: a series' watched episodes as the account keeps them (iptv/stremio_watched.h), "" = none; written
+        // back as read unless V7 marked an episode (StremioAccount)
+        std::string watched;
     };
 
     struct LibraryItem {

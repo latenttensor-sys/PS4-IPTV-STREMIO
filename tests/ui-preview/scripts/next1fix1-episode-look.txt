@@ -1,0 +1,20 @@
+# look: a Stremio series' details with the episode list focused
+wait 7
+press up 1
+press right 3
+wait 0.5
+press x 1
+wait 5
+press right 1
+wait 0.5
+press x 1
+wait 5
+where details
+shot series-details
+press down 2
+wait 1
+shot episode-focus
+press triangle 1
+wait 1
+shot episode-more
+quit

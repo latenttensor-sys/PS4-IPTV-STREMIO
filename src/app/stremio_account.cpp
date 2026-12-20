@@ -1,5 +1,7 @@
 #include "stremio_account.h"
 
+#include "../iptv/stremio_watched.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <set>
@@ -133,6 +135,9 @@ void StremioAccount::open(const std::string &profileId) {
     }
     std::string text;
     std::string err;
+    if (fs::restoreInterruptedSave(pathOf(profileId))) {
+        LOG_W("stremio", "the Stremio source's data: the save before was interrupted (V7 was closed): the previous one is used");
+    }
     if (fs::exists(pathOf(profileId)) && fs::readFile(pathOf(profileId), text, 64u << 20, &err)) {
         if (!hubData.deserialize(text, &err)) {
             LOG_W("stremio", "the Stremio source's data could not be read (%s): starting again", err.c_str());
@@ -323,38 +328,74 @@ CancelToken StremioAccount::sync(const std::string &key, std::function<void(cons
     auto out = std::make_shared<SyncOutcome>();
     stremio_api::Endpoints e = ends;
     std::vector<stremio_api::LibraryItem> pendingItems = hubData.pendingItems();
-    return jobs.submit(JobPriority::High, "stremio sync", [out, e, key, pendingItems](const CancelToken &token) {
+    const std::string savedAccount = hubData.accountId;
+    return jobs.submit(JobPriority::High, "stremio sync", [out, e, key, pendingItems, savedAccount](const CancelToken &token) {
         double started = clockx::monotonic();
         auto fail = [&out](const Answer &a, const char *step) {
             out->signedOut = a.kind == Answer::Kind::ApiError && stremio_api::sessionGone(a.error);
             out->message = a.kind == Answer::Kind::Ok ? i18n::tr("stremio.account_unreadable") : userMessage(a);
             LOG_W("stremio", "sync: %s failed (%s)", step, kindName(a));
         };
-        // 1. what changed here first (the pull below then already has it)
-        if (!pendingItems.empty()) {
-            std::string body = stremio_api::datastorePutBody(key, pendingItems);
-            Answer a = call(stremio_api::methodUrl(e, "datastorePut"), &body, token, 30000);
-            if (token.canceled()) {
-                return;
-            }
-            if (a.kind == Answer::Kind::Ok) {
-                for (const auto &i: pendingItems) {
-                    out->pushed.push_back(i.id);
-                }
-            } else if (a.kind == Answer::Kind::ApiError && stremio_api::sessionGone(a.error)) {
-                fail(a, "datastorePut");
-                return;
-            }   // otherwise they stay pending: sent next time
-        }
-        // 2. the account
+        // 1. who the account is (NATIVE6: before anything is sent to it)
         std::string body = stremio_api::keyBody("GetUser", key);
         Answer user = call(stremio_api::methodUrl(e, "getUser"), &body, token, 20000);
         if (token.canceled()) {
             return;
         }
-        if (user.kind != Answer::Kind::Ok || !stremio_api::parseUser(user.result, out->email)) {
+        if (user.kind != Answer::Kind::Ok || !stremio_api::parseUser(user.result, out->email, out->accountId)) {
             fail(user, "getUser");
             return;
+        }
+        out->otherAccount = !savedAccount.empty() && savedAccount != out->accountId;
+        // 1.1.0: the account's catalog order on the board, as Stremio's apps read it at sign-in (read only)
+        stremio_order::fromUser(user.result, clockx::unixNow() * 1000, out->board);
+        if (out->otherAccount) {
+            LOG_W("stremio", "sync: the account is another one than the saved data's: %zu changes saved here are not "
+                             "sent to it, its own library replaces the saved one", pendingItems.size());
+        }
+        // 2. what changed here (the pull below then already has it). NATIVE6: never over a newer copy in the account
+        // (another device changed the title after this console did): the account's copies of those items first
+        std::vector<stremio_api::LibraryItem> sending;
+        if (!pendingItems.empty() && !out->otherAccount) {
+            std::vector<std::string> ids;
+            for (const auto &i: pendingItems) {
+                ids.push_back(i.id);
+            }
+            body = stremio_api::datastoreGetBody(key, ids, false);
+            Answer theirs = call(stremio_api::methodUrl(e, "datastoreGet"), &body, token, 30000);
+            if (token.canceled()) {
+                return;
+            }
+            std::vector<stremio_api::LibraryItem> copies;
+            if (theirs.kind == Answer::Kind::Ok && stremio_api::parseLibrary(theirs.result, copies)) {
+                sending = hub::stillNewer(pendingItems, copies);
+                if (sending.size() < pendingItems.size()) {
+                    LOG_I("stremio", "sync: %zu change(s) made here are older than the account's copy: not sent, "
+                                     "the account's taken", pendingItems.size() - sending.size());
+                }
+            } else if (theirs.kind == Answer::Kind::ApiError && stremio_api::sessionGone(theirs.error)) {
+                fail(theirs, "datastoreGet");
+                return;
+            } else {
+                LOG_W("stremio", "sync: the account's copies could not be read (%s): changes stay saved here, sent "
+                                 "next time", kindName(theirs));
+            }
+        }
+        if (!sending.empty()) {
+            body = stremio_api::datastorePutBody(key, sending);
+            Answer a = call(stremio_api::methodUrl(e, "datastorePut"), &body, token, 30000);
+            if (token.canceled()) {
+                return;
+            }
+            if (a.kind == Answer::Kind::Ok) {
+                for (const auto &i: sending) {
+                    out->pushed.push_back(i.id);
+                    out->pushedMtimeMs.push_back(i.mtimeMs);
+                }
+            } else if (a.kind == Answer::Kind::ApiError && stremio_api::sessionGone(a.error)) {
+                fail(a, "datastorePut");
+                return;
+            }   // otherwise they stay pending: sent next time
         }
         // 3. its add-ons
         body = stremio_api::collectionGetBody(key);
@@ -380,19 +421,40 @@ CancelToken StremioAccount::sync(const std::string &key, std::function<void(cons
             redact::addUrl(d.transportUrl);
         }
         out->ok = true;
-        LOG_I("stremio", "sync: %zu add-ons, %zu library items, %zu changes sent, %.2f s", out->addons.size(),
-              out->library.size(), out->pushed.size(), clockx::monotonic() - started);
+        size_t hidden = 0, named = 0;
+        for (const auto &w: out->board.board) {
+            hidden += w.id < 0 ? 1 : 0;
+            named += w.titled ? 1 : 0;
+        }
+        LOG_I("stremio", "sync: %zu add-ons, %zu library items, %zu changes sent, catalog order %s (%zu entries, %zu "
+                         "hidden, %zu renamed), %.2f s", out->addons.size(), out->library.size(), out->pushed.size(),
+              out->board.board.empty() ? "the add-ons'" : "the account's", out->board.board.size(), hidden, named,
+              clockx::monotonic() - started);
     }, [out, callback]() {
         callback(*out);
     });
 }
 
 void StremioAccount::applySync(const SyncOutcome &o, int64_t now, int *added, int *removed) {
-    hubData.markPushed(o.pushed);
+    // NATIVE6: only what was sent: an item changed again while the request was on its way (a pause during the
+    // sync) stays pending, and its newer copy is kept over the account's by mergeLibrary
+    std::vector<std::string> done;
+    for (size_t k = 0; k < o.pushed.size(); k++) {
+        const stremio_api::LibraryItem *now = hubData.item(o.pushed[k]);
+        if (now != nullptr && k < o.pushedMtimeMs.size() && now->mtimeMs == o.pushedMtimeMs[k]) {
+            done.push_back(o.pushed[k]);
+        }
+    }
+    hubData.markPushed(done);
     if (!o.ok) {
         save();
         return;
     }
+    if (o.otherAccount) {
+        hubData.dropAccount();   // NATIVE6: another account's library and unsent changes never mix with this one's
+    }
+    hubData.accountId = o.accountId;
+    hubData.boardWeights = o.board;   // 1.1.0: none (or no longer allowed): the add-ons' own order again
     hubData.mergeAccount(o.addons, added, removed);
     hubData.mergeLibrary(o.library);
     hubData.syncedAt = now;
@@ -427,8 +489,10 @@ void StremioAccount::applyLibrary(LibraryStore &store) {
         }
     }
     int taken = hub::importProgress(hubData.library, store);
-    LOG_I("stremio", "library: %zu films and %zu series in the library, %d positions taken from the account",
-          hubData.libraryTitles("movie").size(), hubData.libraryTitles("series").size(), taken);
+    int ended = hub::importEnded(hubData.library, store);   // NATIVE6: watched / rewound / removed elsewhere
+    LOG_I("stremio", "library: %zu films and %zu series in the library, %d positions taken from the account, %d ended "
+                     "on another device", hubData.libraryTitles("movie").size(), hubData.libraryTitles("series").size(),
+          taken, ended);
     save();
 }
 
@@ -518,6 +582,7 @@ void StremioAccount::progress(const Title &title, Moment moment, double position
         lastPush = now;   // stremio-core: the first push 3 minutes after playback began
     }
     bool sendNow = false;
+    const int64_t flaggedBefore = item.state.flaggedWatched;
     switch (moment) {
         case Moment::Seek:
             stremio_api::seeked(item, title.videoId, pos, dur, tms);
@@ -543,6 +608,25 @@ void StremioAccount::progress(const Title &title, Moment moment, double position
             playingId.clear();
             break;
     }
+    // NATIVE6: an episode that counts as watched now (stremio-core's player: past WATCHED_THRESHOLD of it, or its
+    // end) is marked in the series' watched episodes, read against the series' videos (unknown: left as it was)
+    if (title.type == "series" && (item.state.flaggedWatched > flaggedBefore || moment == Moment::Finished)) {
+        const auto videos = seriesVideos.find(title.id);
+        if (videos != seriesVideos.end()) {
+            stremiowatched::Bitfield bits;
+            const bool readable = item.state.watched.empty()
+                                  || stremiowatched::Bitfield::read(item.state.watched, videos->second, bits);
+            if (item.state.watched.empty()) {
+                bits = stremiowatched::Bitfield(videos->second);
+            }
+            if (readable && bits.set(title.videoId, true)) {
+                const std::string text = bits.text();
+                if (!text.empty()) {
+                    item.state.watched = text;
+                }
+            }
+        }
+    }
     if (before != nullptr && stremio_api::sameExceptMtime(item, *before)) {
         return;   // nothing changed (stremio-core pushes only a change)
     }
@@ -553,6 +637,36 @@ void StremioAccount::progress(const Title &title, Moment moment, double position
         save();
         flush();
     }
+}
+
+void StremioAccount::setSeriesVideos(const std::string &seriesId, std::vector<std::string> orderedIds) {
+    if (seriesId.empty() || orderedIds.empty()) {
+        return;
+    }
+    if (seriesVideos.size() >= 64 && seriesVideos.find(seriesId) == seriesVideos.end()) {
+        seriesVideos.erase(seriesVideos.begin());   // a run's few series: bounded all the same
+    }
+    seriesVideos[seriesId] = std::move(orderedIds);
+}
+
+std::vector<std::string> StremioAccount::watchedEpisodes(const std::string &seriesId) const {
+    std::vector<std::string> out;
+    const stremio_api::LibraryItem *item = hubData.item(seriesId);
+    const auto videos = seriesVideos.find(seriesId);
+    if (item == nullptr || item->state.watched.empty() || videos == seriesVideos.end()) {
+        return out;
+    }
+    stremiowatched::Bitfield bits;
+    if (!stremiowatched::Bitfield::read(item->state.watched, videos->second, bits)) {
+        LOG_W("stremio", "a series' watched episodes in the account could not be read (left as they are)");
+        return out;
+    }
+    for (const std::string &id: videos->second) {
+        if (bits.watched(id)) {
+            out.push_back(id);
+        }
+    }
+    return out;
 }
 
 void StremioAccount::favorite(const Title &title, bool inFavorites) {

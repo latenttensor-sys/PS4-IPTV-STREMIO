@@ -192,6 +192,46 @@ TEST(ng21_console_fit_follows_measured_decoding) {
     CHECK(fit("1080p DV HEVC") == Fit::Unlikely);
     CHECK(fit("1080p DV HDR10 HEVC") == Fit::Demanding);
     CHECK(fit("1080p") == Fit::Good && fit("") == Fit::Good);
+
+    // the NATIVE path's player (NATIVE3's console Validation, stream_quality.h: Engine)
+    const quality::Engine before = quality::engine();
+    quality::setEngine(quality::Engine::Native);
+    CHECK(fit("2160p HEVC 10bit HDR10") == Fit::Demanding && fit("4K HEVC HLG 25fps") == Fit::Demanding);
+    CHECK(fit("2160p x264") == Fit::Demanding);
+    CHECK(fit("2160p HEVC 50fps") == Fit::Uncertain && fit("2160p HEVC 60fps") == Fit::Uncertain);   // 1.0, 0.86 x real time
+    CHECK(quality::ps4Fit(quality::parse("2160p HEVC HDR", "", ""), 45) == Fit::Demanding);
+    CHECK(quality::ps4Fit(quality::parse("2160p HEVC HDR", "", ""), 70) == Fit::Uncertain);
+    CHECK(fit("1080p HEVC 10bit 60fps") == Fit::Demanding && fit("1440p HEVC 60fps") == Fit::Demanding);
+    CHECK(fit("2160p VP9") == Fit::Uncertain && fit("2160p AV1") == Fit::Unsupported);
+    CHECK(fit("2160p DV HEVC") == Fit::Unlikely && fit("2160p DV HDR10 HEVC") == Fit::Demanding);
+    CHECK(fit("1080p x264") == Fit::Good);
+    {
+        quality::RankOptions o;
+        auto best = [&o](std::vector<const char *> names, std::vector<double> mbps) {
+            std::vector<quality::Advertised> list;
+            for (const char *n: names) list.push_back(quality::parse(n, "", ""));
+            o.mbps = mbps;
+            return quality::rank(list, o)[0];
+        };
+        CHECK_EQ(best({"1080p x264", "2160p HEVC HDR10"}, {8, 18}), (size_t) 1);      // no blanket 4K penalty
+        CHECK_EQ(best({"2160p HEVC HDR10", "1080p x264"}, {75, 10}), (size_t) 1);     // not what was never shown to play
+        CHECK_EQ(best({"2160p HEVC", "1080p x264"}, {2.3, 10}), (size_t) 1);          // 4K by name only
+        CHECK_EQ(best({"2160p HEVC 60fps", "1080p HEVC 60fps"}, {20, 10}), (size_t) 1);
+        CHECK_EQ(best({"2160p DV HEVC", "1080p x264"}, {15, 10}), (size_t) 1);
+        o.limitMbps = 10;
+        CHECK_EQ(best({"2160p HEVC", "1080p x264"}, {18, 8}), (size_t) 1);            // the network could not keep up
+    }
+    {
+        streamfacts::HlsVariant w;
+        w.width = 3840, w.height = 2160, w.fps = 24, w.codecs = "hvc1.2.4.L150.B0", w.range = "PQ";
+        CHECK_EQ(streamfacts::variantFit(w), 1);
+        w.fps = 50;
+        CHECK_EQ(streamfacts::variantFit(w), 0);
+        w.width = 1920, w.height = 1080;
+        CHECK_EQ(streamfacts::variantFit(w), 1);
+    }
+    quality::setEngine(before);
+    CHECK(quality::engine() == before);
     CHECK(quality::softwareHeadroom(quality::parse("1080p x264", "", "")) == 0);
     // HLS variants: HDR / Main 10 up to 1080p30 now play; above 30 a second and Dolby Vision do not
     streamfacts::HlsVariant v;
@@ -255,7 +295,7 @@ TEST(ng21_status_clip_and_not_cached_in_the_order_and_the_list) {
     checks[options[0].url] = clip;
     streamchoice::Context ctx;
     ctx.checks = &checks;
-    std::vector<size_t> order = streamchoice::order(options, ctx);
+    std::vector<size_t> order = streamchoice::rank(options, ctx);
     CHECK(order[0] == 1 && order[1] == 2 && order[2] == 0);
     sourceinfo::Info a = sourceinfo::describe(options[0], ctx, nullptr, false);
     CHECK(a.problem && contains(a.status, "status clip"));

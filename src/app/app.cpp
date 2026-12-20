@@ -4,7 +4,14 @@
 #include <thread>
 
 #include "app.h"
+#if V7_NATIVE
+#include "../native/screen.h"
+#endif
+#if V7_SMART_AUDIO
+#include "../player/smart_audio.h"
+#endif
 #include "edition.h"
+#include "home_nav.h"
 #include "shutdown_screens.h"
 #include "build_info.h"
 #include "screens.h"
@@ -24,9 +31,11 @@
 #include "../platform/startup_state.h"
 #include "../platform/system_info.h"
 #include "../player/hwdec/broker.h"
+#include "../player/tp_output.h"
 #include "../player/hwdec/crash_steps.h"
 #include "../player/loop_watch.h"
 #include "../player/hwdec/depth.h"
+#include "../player/gpu/console_check.h"
 #ifdef PS4IPTV_HWDEC_VALIDATED
 #include "../player/hwdec/validated/runtime.h"
 #endif
@@ -62,6 +71,7 @@ namespace {
     const double CLOCK_CHECK_AT = 10.0;    // seconds after startup: one clock comparison in the log
     const int SPLASH_LAYER = 100;          // the loading screen stays above the screens and the toast
     const double SPLASH_FADE = 0.3;        // s: the loading screen's fade over the first screen
+    const double GPU_AUTO_CHECK_AFTER = 4.0;   // NATIVE6: s after the start: this console's automatic check (if any)
 }
 
 Session::Session() {
@@ -92,6 +102,16 @@ static std::string gpuMarker() {
     return fs::join(APP_DATA_DIR, "gpu_drawing.txt");   // i18n-exempt: a file name
 }
 
+// 1.0.1: this console's check of the graphics processor (player/gpu/gpu_gate.h): its result, and its marker while it
+// runs (the record of a check during which the app ended)
+std::string App::gpuCheckFile() {
+    return fs::join(APP_DATA_DIR, "gpu_check.txt");   // i18n-exempt: a file name
+}
+
+std::string App::gpuCheckMarker() {
+    return fs::join(APP_DATA_DIR, "gpu_check_running.txt");   // i18n-exempt: a file name
+}
+
 // Motion smoothing on the graphics processor. One for the whole run and never destroyed: the processing's threads may
 // still use it while the app ends.
 static gpu::Painter *gpuPainter() {
@@ -113,7 +133,7 @@ std::string App::depthFile() {
 }
 
 App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
-             profileStore(APP_DATA_DIR), settingsStore(APP_DATA_DIR), xtreamService(jobSystem),
+             profileStore(APP_DATA_DIR), smbStore(APP_DATA_DIR), settingsStore(APP_DATA_DIR), xtreamService(jobSystem),
              stalkerService(jobSystem, APP_DATA_DIR), xmltvService(jobSystem, APP_DATA_DIR),
              mediaService(jobSystem, APP_VERSION), stremioService(jobSystem),
              sourceService(xtreamService, stalkerService, xmltvService, mediaService, stremioService),
@@ -121,7 +141,11 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
              vodLibrary(sourceService, APP_DATA_DIR),
              libraryStore(APP_DATA_DIR), imageLoader(jobSystem, APP_DATA_DIR "cache/images") {
     startup::Tracker &st = startup::tracker();
+#if V7_NATIVE
+    LOG_I("app", "renderer: %s", available ? "OK (V7's own: graphics processor + video output, no OpenGL)" : "FAILED");
+#else
     LOG_I("app", "renderer: %s", available ? "OK (SDL2 + OpenGL ES 2 / Piglet)" : "FAILED");
+#endif
     if (!available) {
         // without a GL context every texture, shader and mpv render context would call into nothing: stop here,
         // tell the user through the system (it needs no renderer) and leave the details in the log
@@ -131,7 +155,7 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
         LOG_E("app", "the video output could not start (SDL / OpenGL ES, see the sdl lines above): %s",
               SDL_GetError());
         // i18n-exempt-begin: the language setting is not loaded yet; the system notification is English
-        sysinfo::notify("V7 Player could not start its video output. Details: /data/PS4IPTV/logs/log.txt");
+        sysinfo::notify("V7 Player could not start its video output. Details: " APP_DATA_DIR "logs/log.txt");
         // i18n-exempt-end
         return;
     }
@@ -162,6 +186,14 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
     i18n::setLanguage(i18n::fromCode(settingsStore.get().language));
     LOG_I("app", "UI language: %s", i18n::code(i18n::language()));
     applyAccent(false);   // before any screen exists: every shape is built with the saved accent
+    {
+        std::string shareWarning;
+        smbStore.load(&shareWarning);
+        if (!shareWarning.empty()) {
+            LOG_W("storage", "%s", shareWarning.c_str());
+        }
+        LOG_I("storage", "%d network share(s) saved", (int) smbStore.servers().size());
+    }
     LOG_I("storage", "%d profile(s), active '%s'", (int) profileStore.profiles().size(),
           profileStore.activeId().c_str());
 
@@ -288,6 +320,7 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
                   ? "closed" : previous.end == crashguard::End::Crashed ? "crashed" : "ended without a record",
                   previous.context);
         }
+        set.hwGuard.off = set.extGuard.off = false;   // NATIVE6: hardware decoding is never off for good
         bool hwOn = crashguard::beginStart(set.hwGuard);
         bool extOn = crashguard::beginStart(set.extGuard);
         bool gpuOn = crashguard::beginStart(set.gpuGuard);
@@ -346,12 +379,12 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
             const crashguard::Work work = crashguard::workOf(step, HWDEC_STEP_LOG_START, "HW3 active");   // i18n-exempt: marker text
             const crashguard::Bits bits{exitflow::HardwareSession, exitflow::HardwareSteady, exitflow::HardwareStopped};
             LOG_W("app", "the previous run ended during hardware decoder work, at: %s", hwdecCrashStep.c_str());
-            const crashguard::Judgement j = crashguard::judge(set.hwGuard, previous, work, bits);
+            const crashguard::Judgement j = crashguard::judgeHardware(set.hwGuard, previous, work, bits);   // NATIVE6
             report("hardware decoding", j, set.hwGuard);   // i18n-exempt: log text
             hwdecVerdict = j.verdict;
             hwOn = hwOn && j.verdict != crashguard::Verdict::Paused && j.verdict != crashguard::Verdict::OffForBuild;
             if (extendedWasOpen) {
-                const crashguard::Judgement x = crashguard::judge(
+                const crashguard::Judgement x = crashguard::judgeHardware(
                         set.extGuard, previous, work,
                         {exitflow::ExtendedSession, exitflow::HardwareSteady, exitflow::HardwareStopped});
                 report("extended hardware decoding", x, set.extGuard);   // i18n-exempt: log text
@@ -362,6 +395,38 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
         set.hwDecode = hwOn;
         set.hwDecodeExtended = extOn;
         set.gpuDrawing = gpuOn;
+        // 1.0.1: where the graphics processor may be opened (player/gpu/gpu_gate.h). A marker of this console's check
+        // means the previous run ended while it ran (a crash, or the console was switched off): that is its result.
+        // NATIVE6: unless that run was closing or closed from the system menu (its lifecycle trace): then the marker
+        // means nothing and the check runs again by itself; an ended check is run once more at most (AUTO_ATTEMPTS)
+        {
+            const gpugate::Console console = gpuConsole();
+            std::string text;
+            if (fs::readFile(gpuCheckFile(), text, gpugate::Record::FILE_MAX, nullptr)) {
+                gpuRecord = gpugate::Record::parse(text);
+            }
+            if (fs::exists(gpuCheckMarker())) {
+                std::string was;
+                fs::readFile(gpuCheckMarker(), was, gpugate::Record::FILE_MAX, nullptr);
+                const bool closing = previous.end == crashguard::End::Exited
+                                     || (previous.end == crashguard::End::Silent && previous.labelled
+                                         && (previous.context & crashguard::SYSTEM_UI) != 0);
+                if (closing) {
+                    LOG_W("gpu", "NATIVE6: the check's marker of a run that was closing (or closed from the system menu): "
+                                 "not this console's result");
+                } else if (gpugate::adoptMarker(was, console, build, gpuRecord)) {
+                    gpuCheckEndedAtStart = true;
+                    std::string err;
+                    if (!fs::writeFileAtomic(gpuCheckFile(), gpuRecord.text(), &err)) {
+                        LOG_E("gpu", "the check's result not saved: %s", err.c_str());
+                    }
+                }
+                LOG_W("gpu", "1.0.1: the previous run ended during this console's graphics processor check (%s)",
+                      gpuCheckEndedAtStart ? "kept as its result: off" : "another build or console: ignored");
+                fs::removeFile(gpuCheckMarker());
+            }
+            applyGpuGate();
+        }
         if (set.hwGuard != hwBefore || set.extGuard != extBefore || set.gpuGuard != gpuBefore
             || set.fxGuard != fxBefore) {
             std::string err;
@@ -385,8 +450,8 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
                                                                            : "from the console test, or it is not valid",
               hwdec::MIN_EXTENDED_DEPTH);
         hw.setEnabled(set.hwDecode);
-        screens::setHardwareGuardNote(set.hwDecode ? nullptr : set.hwGuard.off ? "hwdec.reason.off_for_version"
-                                                                                : "hwdec.reason.paused");
+        screens::setHardwareGuardNote(set.hwDecode ? nullptr : "hwdec.reason.paused");   // NATIVE6: never off for good
+        screens::setGpuNote([this] { return gpuOffNote(); });   // 1.0.1
         player.setHardwareDecoding(hw.usable());
         auto state = [](const crashguard::Feature &f, bool on) {
             return on ? "on" : f.off ? "off for this build (crash guard)" : "paused (crash guard)";   // i18n-exempt: log text
@@ -398,6 +463,8 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
     }
     // the Stremio add-ons work together: every saved one is asked (app/stremio_service.h)
     stremioService.setCollection([this]() { return profileStore.profiles(); });
+    // NEXT4 §9: a title's sources: the account's add-ons pulled again when the last pull is old (App::syncStremio)
+    stremioService.setOnTitleStreams([this]() { syncStremio(stremiosync::Reason::TitleOpened); });
     // NG27-FIX1: the Stremio source's add-ons, its account's library, the manifests it reads (app/stremio_account.h)
     stremioService.setSource([this](const iptv::Profile &source) {
         stremioAccount.open(source.id);
@@ -419,6 +486,11 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
         if (stremioAccount.data().setManifest(url, manifestJson)) {
             stremioAccount.save();
         }
+    });
+    // 1.1.0: Movies / Series in the account's catalog order, without the catalogs it hides, under its names for them
+    stremioService.setBoardOrder([this](const iptv::Profile &source) {
+        stremioAccount.open(source.id);
+        return stremioAccount.data().boardLooks();
     });
     imageLoader.setEnabled(settingsStore.get().loadImages);
     ui::setSmoothScrolling(settingsStore.get().smoothScrolling);
@@ -561,6 +633,10 @@ App::App() : C2DRenderer({theme::SCREEN_W, theme::SCREEN_H}),
     tell(fxVerdict, "enhance.paused_after_stop", "enhance.off_for_version");
     tell(gpuVerdict, "gpu.paused_after_stop", "gpu.off_for_version");
     tell(hwdecVerdict, "hwdec.paused_after_stop", "hwdec.off_for_version");   // last: the one shown if several
+    if (gpuCheckEndedAtStart) {   // 1.0.1; NATIVE6: checked once more by itself, or off in this version
+        toast(i18n::tr(gpuGateDecision.autoCheck ? "settings.gpu.check_ended" : "settings.gpu.check_ended_final"),
+              ToastKind::Error);
+    }
     // the first screen exists: the loading screen fades out over it (App::run), never held back for its own sake
     splash->fadeOut(now(), SPLASH_FADE);
     LOG_I("app", "startup took %.2f s after the settings (%s accent)", now() - splashShownAt,
@@ -655,9 +731,9 @@ void App::saveLibrary() {
     }
 }
 
-void App::saveLibraryInBackground() {
+void App::saveLibraryInBackground(bool localOnly) {
     auto snap = std::make_shared<LibraryStore::Snapshot>();
-    if (!libraryStore.snapshot(*snap)) {
+    if (!libraryStore.snapshot(*snap, localOnly)) {
         return;   // nothing changed
     }
     auto failed = std::make_shared<std::string>();
@@ -819,9 +895,24 @@ void App::syncDownloadProfiles() {
 void App::setPlaybackActive(bool active, bool live) {
     livePlayback = active && live;
     downloadManager->setPlaybackActive(active);
+#if V7_NATIVE
+    applyHdrOutput();
+#endif
     applyEnhancement();
     applyAudio();
 }
+
+#if V7_NATIVE
+// NATIVE5: no setting; HDR pictures switch the output to HDR10 when the screen reports that it takes it (no report or
+// a refusal: tone mapped to SDR by the compositor)
+void App::applyHdrOutput() { setHdrOutput(1); }
+
+void App::setHdrOutput(int mode) {
+    native::screen::setHdr(mode == 2 ? native::HdrMode::On : mode == 1 ? native::HdrMode::Automatic : native::HdrMode::Off);
+    hdrWanted = native::screen::hdrWanted();
+    player.outputChanged();
+}
+#endif
 
 void App::applyAudio() {
     const Settings &s = settingsStore.get();
@@ -832,6 +923,12 @@ void App::applyAudio() {
     o.dialogue = ed.dialogue;
     o.night = ed.night;
     player.setAudioOptions(o, s.audioDelayMs);
+    // NEXT4 §5 EXPERIMENTAL: the true-peak stage at the sound output (off: the old path, untouched)
+    tpout::global().setEnabled(s.truePeakLimiter);
+#if V7_SMART_AUDIO
+    smartaudio::Matcher::get().init(std::string(APP_DATA_DIR) + "smart_audio.txt");   // i18n-exempt: file name
+    player.setSmartAudio(s.smartAudioMatching);
+#endif
 }
 
 void App::setDiagnosticPlayback(bool active, int picture, int smooth, bool live, bool gpu, bool gpuMotion,
@@ -845,18 +942,33 @@ void App::setDiagnosticPlayback(bool active, int picture, int smooth, bool live,
         wanted.live = live;
         wanted.sports = broadcast;   // NG18: Validation steps measured with NG17's Picture Sports
         enhance::Control::get().setSettings(wanted);
+        enhance::Control::get().setLargeSmoothing(diagLargeSmoothing);   // NATIVE5-FIX4: as the step asks
         applyGpuDrawing(false);   // every test starts anew: compared first, with its own numbers
         gpuMotionWanted = gpuMotion;
-        // only what is tested, never the setting (NG18: restoration needs it as well)
-        applyGpuDrawing(gpu && (wanted.smooth != enhance::Smooth::Off || wanted.restore));
+        // only what is tested, never the setting (NG18: restoration needs it as well). NATIVE6: not for a video larger
+        // than 1080p that plays as it is (the main loop follows the picture size once it is known)
+        diagnosticActive = true;
+        diagnosticGpu = gpu && (wanted.smooth != enhance::Smooth::Off || wanted.restore);
+        largeOriginalApplied = enhance::Control::get().largeOriginalNow();
+        sizePendingApplied = !enhance::Control::get().sourceSizeChecked();
+        applyGpuDrawing(diagnosticGpu && !largeOriginalApplied && !sizePendingApplied);
         // NG18-FIX2: a capture step with both off still goes through the processing (each picture passed on as
         // decoded), or there is nothing to capture ("0 pictures")
-        player.setEnhancement(wanted.any() || capture);
+        player.setEnhancement(wanted.any() || capture, false, wanted.restoreAlways || capture);
         // NG21: no audio option of the user's in a test (its NG21 steps set their own); every other step plays its
         // sound as NG20-FIX2 did, apart from V7's limiter on a surround mixdown (the default for everyone)
         player.setAudioMeter(false);
         player.setAudioOptions(audiofx::Options(), 0);
+        tpout::global().setEnabled(false);   // NEXT4: tests measure the sound path they were made for
+#if V7_NATIVE
+        setHdrOutput(0);   // only the steps that ask for it
+#endif
     } else {
+        diagnosticActive = false;   // NATIVE6
+        diagnosticGpu = false;
+#if V7_NATIVE
+        applyHdrOutput();
+#endif
         gpuMotionWanted = true;   // from the next open (applyEnhancement() closes the drawing: no playback now)
         applyEnhancement();
         player.setAudioMeter(false);
@@ -872,9 +984,24 @@ void App::applyEnhancement() {
     enhance::Settings e = enhance::make(enhance::clampPicture(ed.picture), enhance::clampSmooth(ed.smooth));
     e.live = livePlayback;
     enhance::Control::get().setSettings(e);
+#if V7_NATIVE
+    // NATIVE6 (owner's product decision 2026-12-19): a source larger than 1080p is never smoothed or restored; it plays
+    // at its own rate (a 4K50/60 source at its 50/60). NATIVE5-FIX4's setting is gone, and an old saved "on" means
+    // nothing. Only Validation's engineering steps allow it (setDiagnosticPlayback)
+    enhance::Control::get().setLargeSmoothing(false);
+#else
+    enhance::Control::get().setLargeSmoothing(true);   // the classic configuration: as before
+#endif
+    // NATIVE6: the video playing is larger than 1080p and plays as it is: no processing at all, so neither the
+    // graphics processor's drawing (its warm-up and comparisons cost the 4K decoder: NATIVE5-FIX6's play-4k-film-default
+    // ran 11 made-up pairs and 81 submissions while playing Original) nor the processing's crash marker. Known once the
+    // file's picture size is (Playback); the main loop applies this again when it changes (largeOriginalApplied)
+    largeOriginalApplied = enhance::Control::get().largeOriginalNow();
+    sizePendingApplied = !enhance::Control::get().sourceSizeChecked();
     // A marker left by a run that did not end normally turns the processing off at the next start. If it cannot be
     // written there is no such guard, so nothing is processed.
-    bool wanted = e.any() && downloadManager->playbackActive() && fxAllowed;   // fxAllowed: NG16-FIX1 crash guard
+    bool wanted = e.any() && downloadManager->playbackActive() && fxAllowed   // fxAllowed: NG16-FIX1 crash guard
+                  && !largeOriginalApplied;
     if (wanted && !enhanceMarked) {
         std::string what = diag::format("restoration %d, smoothing %d\n", ed.picture, ed.smooth);   // i18n-exempt: diagnostic text
         enhanceMarked = fs::writeFileReplace(enhanceMarker(), what, nullptr);
@@ -884,14 +1011,218 @@ void App::applyEnhancement() {
         }
     }
     // NG18: Picture Restoration runs on the graphics processor too: it opens the painter without motion smoothing
-    applyGpuDrawing(wanted && enhanceMarked && s.gpuDrawing && (e.smooth != enhance::Smooth::Off || e.restore));
-    player.setEnhancement(wanted && enhanceMarked);
+    // NATIVE6: not opened anew before the opening video's size is known (one open stays: the next episode keeps it)
+    applyGpuDrawing(wanted && enhanceMarked && s.gpuDrawing && (e.smooth != enhance::Smooth::Off || e.restore)
+                    && (!sizePendingApplied || gpuMarked));
+    // NATIVE5: when only Picture Restoration Auto asks for processing, a source it leaves alone (4K, deep, HDR) gets none
+    player.setEnhancement(wanted && enhanceMarked, e.restore && !e.restoreAlways && e.smooth == enhance::Smooth::Off,
+                          e.restoreAlways);
     if (!wanted && enhanceMarked) {
         fs::removeFile(enhanceMarker());
         enhanceMarked = false;
         if (now() - enhanceMarkedAt >= 10) {
             guardSucceeded(settingsStore.get().fxGuard, "video processing");   // i18n-exempt: log text
         }
+    }
+}
+
+// ---- 1.0.1: the graphics processor on this console
+
+gpugate::Console App::gpuConsole() const {
+    return {sysinfo::firmwareVersion(), sysinfo::proConsole()};
+}
+
+void App::applyGpuGate() {
+    const gpugate::Console console = gpuConsole();
+    gpuGateDecision = gpugate::decide(console, gpuRecord, settingsStore.currentBuild(), gpuChecking);
+    const std::string line = gpugate::describe(console, gpuGateDecision);
+    gpugate::setPermission(gpuGateDecision.open, "graphics processor " + line);   // i18n-exempt: diagnostic text
+    gpuGateGen++;
+    LOG_I("gpu", "1.0.1 graphics processor %s", line.c_str());
+}
+
+void App::tickGpuAutoCheck(double t) {
+    // NATIVE6: once per start at most, a few seconds after the first screen, while nothing plays
+    if (gpuAutoTried || !gpuGateDecision.autoCheck || gpuChecking || gpuAutoAt <= 0 || t < gpuAutoAt
+        || downloadManager->playbackActive() || gpuMarked) {
+        return;
+    }
+    gpuAutoTried = true;
+    startGpuCheck();
+}
+
+bool App::startGpuCheck() {
+    if (gpuChecking || !gpuGateDecision.canCheck || downloadManager->playbackActive() || gpuMarked) {
+        return false;
+    }
+    gpu::Painter *painter = gpuPainter();
+    const gpugate::Console console = gpuConsole();
+    // what stays when the app ends while it runs (read at the next start); NATIVE6: the how-manyth attempt
+    const std::string buildId = settingsStore.currentBuild();
+    const gpugate::Record ended = gpugate::endedRecord(console, buildId, gpugate::nextAttempt(gpuRecord, console, buildId));
+    std::string err;
+    if (painter == nullptr || !gpugate::matches(ended, console, ended.build)
+        || !fs::writeFileAtomic(gpuCheckMarker(), ended.text(), &err)) {
+        LOG_E("gpu", "1.0.1 console check not started: %s", painter == nullptr ? "no graphics processor in this build"
+                                                                               : err.c_str());
+        return false;   // NATIVE6: nothing for the viewer to do; the graphics processor stays off
+    }
+    gpuChecking = true;
+    applyGpuGate();
+    LOG_W("gpu", "NATIVE6 console check started by the app (attempt %d of at most %d)", ended.attempts,
+          gpugate::AUTO_ATTEMPTS);
+    const std::string build = ended.build, file = gpuCheckFile(), marker = gpuCheckMarker();
+    auto result = std::make_shared<gpugate::Record>();
+    jobSystem.submit(JobPriority::High, "gpu-check", [painter, console, build, file, marker, result](const CancelToken &t) {   // i18n-exempt: a job name
+        const std::shared_ptr<std::atomic<bool>> stop = t.shared();   // the app ending cancels it (JobSystem::stop)
+        const gpu::consolecheck::Outcome o = gpu::consolecheck::run(*painter, *stop);
+        LOG_W("gpu", "1.0.1 console check %s", gpu::consolecheck::describe(o).c_str());
+        if (!o.passed && o.problem == gpugate::Problem::Incomplete && stop->load()) {
+            gpugate::setPermission(false, "graphics processor closed: the check was stopped");   // i18n-exempt: diagnostic text
+            fs::removeFile(marker);   // the app ends normally: no result
+            return;
+        }
+        *result = gpu::consolecheck::record(o, build, console);
+        if (!o.passed) {   // closed at once, before the main thread hears of it
+            gpugate::setPermission(false, "graphics processor closed: this console's check failed");   // i18n-exempt: diagnostic text
+        }
+        std::string error;
+        if (!fs::writeFileAtomic(file, result->text(), &error)) {
+            LOG_E("gpu", "the check's result not saved: %s", error.c_str());
+        }
+        fs::removeFile(marker);
+    }, [this, result] { finishGpuCheck(*result); });
+    return true;
+}
+
+// NATIVE6: the parts that run on the processor although the drawing passed ("motion search, Picture Restoration")
+std::string App::gpuPartsText() const {
+    std::string parts;
+    if (!gpuGateDecision.motion) {
+        parts = i18n::tr("settings.gpu.part.motion");
+    }
+    if (!gpuGateDecision.restoration) {
+        parts += (parts.empty() ? "" : ", ") + i18n::tr("settings.gpu.part.restoration");
+    }
+    return parts;
+}
+
+static std::string gpuProblemText(gpugate::Problem p) {
+    using gpugate::Problem;
+    switch (p) {
+        case Problem::Start: return i18n::tr("settings.gpu.problem.start");
+        case Problem::Memory: return i18n::tr("settings.gpu.problem.memory");
+        case Problem::Wrong: return i18n::tr("settings.gpu.problem.wrong");
+        case Problem::Hang: return i18n::tr("settings.gpu.problem.hang");
+        case Problem::Refused: return i18n::tr("settings.gpu.problem.refused");
+        case Problem::Incomplete: return i18n::tr("settings.gpu.problem.incomplete");
+        case Problem::Ended: return i18n::tr("settings.gpu.problem.ended");
+        case Problem::None:
+        case Problem::Other: break;
+    }
+    return i18n::tr("settings.gpu.problem.unexpected");
+}
+
+void App::finishGpuCheck(const gpugate::Record &record) {
+    gpuChecking = false;
+    if (record.valid()) {
+        gpuRecord = record;
+    }
+    applyGpuGate();
+    // NATIVE6: the result said once (and in Settings > About > Graphics processor)
+    // NATIVE6: Lite has neither motion smoothing nor Picture Restoration: their parts are not its business
+    const bool lite = !edition::has(edition::Feature::MotionSmoothing);
+    if (gpuGateDecision.open && (lite || (gpuGateDecision.motion && gpuGateDecision.restoration))) {
+        toast(i18n::tr("settings.gpu.check_passed"), ToastKind::Success);
+    } else if (gpuGateDecision.open) {
+        toast(i18n::tr("settings.gpu.check_partial", {gpuPartsText()}), ToastKind::Info);
+    } else if (record.valid()) {
+        toast(i18n::tr("settings.gpu.check_failed", {gpuProblemText(gpuGateDecision.problem)}), ToastKind::Error);
+    }
+    requestRedraw();
+}
+
+std::string App::gpuOffNote() const {
+    using gpugate::Why;
+    if (gpuChecking) {
+        return i18n::tr("enhance.gpu_off.checking");
+    }
+    const gpugate::Decision &d = gpuGateDecision;
+    if (!d.open) {
+        switch (d.why) {
+            case Why::Firmware: return i18n::tr("enhance.gpu_off.firmware", {gpuConsole().firmware});
+            case Why::Pro: return i18n::tr("enhance.gpu_off.pro");
+            case Why::CheckFailed:
+            case Why::CheckEnded: return i18n::tr("enhance.gpu_off.failed");
+            default: return i18n::tr("enhance.gpu_off.unknown");
+        }
+    }
+    const Settings &s = settingsStore.get();
+    if (!s.gpuDrawing) {
+        return i18n::tr(s.gpuGuard.off ? "enhance.gpu_off.guard_off" : "enhance.gpu_off.guard");
+    }
+    if (!gpuOpenError.empty()) {
+        return i18n::tr("enhance.gpu_off.start", {gpuOpenError});
+    }
+    const gpu::PainterStats p = gpuDrawing();
+    if (p.state == gpu::PainterState::Broken) {
+        return i18n::tr("enhance.gpu_off.stopped", {p.reason});
+    }
+    if (p.state == gpu::PainterState::Slow) {
+        return i18n::tr("enhance.gpu_off.slow");
+    }
+    return std::string();
+}
+
+std::string App::gpuStatusText() const {
+    if (gpuChecking) {
+        return i18n::tr("settings.gpu.checking");
+    }
+    const gpugate::Decision &d = gpuGateDecision;
+    if (d.open) {
+        if (!settingsStore.get().gpuDrawing) {
+            return i18n::tr("settings.gpu.paused");
+        }
+        if (d.basis == gpugate::Basis::OwnCheck && (!d.motion || !d.restoration)) {
+            return i18n::tr("settings.gpu.on_partial");   // NATIVE6
+        }
+        return i18n::tr(d.basis == gpugate::Basis::OwnCheck ? "settings.gpu.on_checked" : "settings.gpu.on");
+    }
+    return i18n::tr(d.autoCheck ? "settings.gpu.pending" : "settings.gpu.off");   // NATIVE6: checked by itself
+}
+
+std::string App::gpuStatusDescription() const {
+    using gpugate::Why;
+    const gpugate::Decision &d = gpuGateDecision;
+    const std::string firmware = gpuConsole().firmware;
+    // NATIVE6: Lite uses the graphics processor for the HDR and P3 colour conversion only: no text of Premium's
+    // motion smoothing or Picture Restoration there (and no part of the check that only they use)
+    const bool lite = !edition::has(edition::Feature::MotionSmoothing);
+    std::string text = i18n::tr(lite ? "settings.gpu.desc.lite" : "settings.gpu.desc") + "\n\n";
+    if (gpuChecking) {
+        return text + i18n::tr("settings.gpu.desc.checking");
+    }
+    if (d.open) {
+        text += i18n::tr(d.basis == gpugate::Basis::OwnCheck ? "settings.gpu.desc.checked" : "settings.gpu.desc.tested",
+                         {firmware});
+        if (!lite && d.basis == gpugate::Basis::OwnCheck && (!d.motion || !d.restoration)) {   // NATIVE6
+            text += "\n\n" + i18n::tr("settings.gpu.desc.partial", {gpuPartsText(), d.detail.empty() ? "-" : d.detail});
+        }
+        const Settings &s = settingsStore.get();
+        if (!s.gpuDrawing) {
+            text += "\n\n" + i18n::tr(s.gpuGuard.off ? "gpu.off_for_version" : "gpu.paused_after_stop");
+        }
+        return text;
+    }
+    switch (d.why) {
+        case Why::Firmware:
+            return text + i18n::tr(lite ? "settings.gpu.desc.firmware.lite" : "settings.gpu.desc.firmware", {firmware});
+        case Why::Pro: return text + i18n::tr(lite ? "settings.gpu.desc.pro.lite" : "settings.gpu.desc.pro");
+        case Why::CheckFailed:
+            return text + i18n::tr("settings.gpu.desc.failed", {gpuProblemText(d.problem), d.detail.empty() ? "-" : d.detail});
+        case Why::CheckEnded:
+            return text + i18n::tr(d.autoCheck ? "settings.gpu.desc.ended" : "settings.gpu.desc.ended_final");
+        default: return text + i18n::tr("settings.gpu.desc.unknown");
     }
 }
 
@@ -917,6 +1248,10 @@ void App::applyGpuDrawing(bool wanted) {
         return;
     }
     enhance::Control &control = enhance::Control::get();
+    if (wanted && gpuChecking) {   // 1.0.1: the console check has the painter (a video meanwhile plays without it)
+        LOG_W("gpu", "not used: this console's check runs");
+        return;
+    }
     if (wanted) {
         // the marker first: without it nothing is sent
         if (!fs::writeFileAtomic(gpuMarker(), "the graphics processor draws pictures\n", nullptr)) {   // i18n-exempt: diagnostic text
@@ -924,16 +1259,22 @@ void App::applyGpuDrawing(bool wanted) {
             return;
         }
         std::string error;
-        painter->setMotionSearch(gpuMotionWanted);
+        painter->setMotionSearch(gpuMotionWanted && gpuGateDecision.motion);   // NATIVE6: its own part of the check
+#if V7_NATIVE
+        painter->setSelection(true);   // NATIVE5: the graphics processor makes the choice of motion smoothing too
+#endif
         if (!painter->open(error)) {
             LOG_W("gpu", "not used: %s", error.c_str());
             fs::removeFile(gpuMarker());
+            gpuOpenError = error;   // 1.0.1: the technical details say it
             return;
         }
+        gpuOpenError.clear();
         gpuMarked = true;
+        gpuOpens++;
         gpuMarkedAt = now();
         control.setMaker(painter);
-        control.setRestorer(painter);   // NG18
+        control.setRestorer(gpuGateDecision.restoration ? painter : nullptr);   // NG18; NATIVE6: its own part of the check
         gpu::warmup::start(*painter);   // NG17-FIX2: its first comparisons while the file opens
         return;
     }
@@ -947,13 +1288,14 @@ void App::applyGpuDrawing(bool wanted) {
     };
     LOG_I("gpu", "drawing ended (%s%s%s): %llu shown, %llu compared, %llu left to the processor, %llu not possible, "
                  "%llu stopped; sources %llu copied, %llu reused; ms: whole %s; work %s; copy in %s; copy out %s; "
-                 "NG17-FIX1 ends seen late %s, %llu waited for a place %s; NG18-FIX4 the GPU's own clock %s",
+                 "NG17-FIX1 ends seen late %s, %llu waited for a place %s; NG18-FIX4 the GPU's own clock %s; "
+                 "NATIVE5-FIX1 %s",
           closed ? "closed" : "memory kept", s.reason.empty() ? "" : ": ", s.reason.c_str(),
           (unsigned long long) s.drawn, (unsigned long long) s.compared, (unsigned long long) s.busy,
           (unsigned long long) s.unsupported, (unsigned long long) s.stopped, (unsigned long long) s.copied,
           (unsigned long long) s.reused, times(s.whole).c_str(), times(s.work).c_str(), times(s.upload).c_str(),
           times(s.download).c_str(), times(s.notice).c_str(), (unsigned long long) s.queued.count(),
-          times(s.queued).c_str(), times(s.gpu).c_str());
+          times(s.queued).c_str(), times(s.gpu).c_str(), gpu::drawingPrograms(s).c_str());
     const gpu::RestoreStats r = painter->restoreStats();
     if (r.restored > 0 || r.state == gpu::RestoreState::Broken) {
         LOG_I("gpu", "restoration ended (%s%s%s): %llu restored, %llu compared; sources %llu in place, %llu copied; "
@@ -985,6 +1327,19 @@ void App::applyGpuDrawing(bool wanted) {
 void App::guardSucceeded(crashguard::Feature &f, const char *what) {
     if (crashguard::succeeded(f)) {
         LOG_I("app", "crash guard, %s: ended normally, its points are cleared", what);
+        std::string err;
+        if (!settingsStore.save(&err)) {
+            LOG_E("storage", "settings not saved: %s", err.c_str());
+        }
+    }
+}
+
+void App::hardwareSucceeded(crashguard::Feature &f, uint64_t pictures, const char *what) {
+    if (crashguard::hardwareSucceeded(f, pictures)) {
+        LOG_I("app", "crash guard, %s: a session of %llu pictures closed normally (%s)", what,
+              (unsigned long long) pictures,
+              pictures >= (uint64_t) crashguard::HW_STEADY_PICTURES ? "steady: its failures in a row are cleared"
+                                                                   : "short: only its quiet ends are cleared");
         std::string err;
         if (!settingsStore.save(&err)) {
             LOG_E("storage", "settings not saved: %s", err.c_str());
@@ -1155,10 +1510,18 @@ void App::logic() {
         LOG_I("clock", "after %.0f s: %s", CLOCK_CHECK_AT, clockx::clockReport().c_str());
     }
     input.update(joystick, t);
+    if (shoulderWalk.walking() && !input.held(shoulderButton)) {
+        finishShoulderWalk();   // NEXT1-FIX1: the held L1 / R1 was let go: the highlighted destination opens
+    }
     actions::DeviceTracker &device = actions::tracker();
     const unsigned deviceGen = device.generation();
     for (const auto &e: input.events()) {
         device.controllerInput();   // a real press / repeat: the hints follow the controller
+        if ((e.button == PadButton::L1 || e.button == PadButton::R1) && switchSection(e.button == PadButton::L1 ? -1 : 1,
+                                                                                         e.repeat)) {
+            requestRedraw();
+            continue;   // §15: the tab row's L1 / R1, before the page
+        }
         if (top()) {
             top()->handleInput(e);
         }
@@ -1235,6 +1598,118 @@ void App::logic() {
     loopwatch::mark(loopwatch::SCREENS);
 }
 
+bool App::switchSection(int dir, bool repeat) {
+    Screen *s = top();
+    if (repeat) {
+        // NEXT1-FIX1: a held L1 / R1 walks the navigation's highlight (homenav::ShoulderWalk), whatever page the
+        // press opened (an icon page's own L1 / R1 never sees the repeats of a walk); opened when let go
+        if (!shoulderWalk.walking()) {
+            return s != nullptr && !s->isModal() && s->navSection() != 0;   // taken: never the page's own L1 / R1
+        }
+        const std::vector<screens::Section> dest = screens::destinations();
+        if (s == nullptr || s->isModal() || !pendingOps.empty() || dest.empty()) {
+            finishShoulderWalk();
+            return false;
+        }
+        if (shoulderWalk.step(dir, (int) dest.size())) {
+            const int at = shoulderWalk.highlighted();
+            const screens::Section d = dest[(size_t) at];
+            // the icons' caption, as Home names them
+            const char *caption = d == screens::Section::Search ? "home.search" : d == screens::Section::Favorites
+                                  ? "home.favorites" : d == screens::Section::Downloads ? "home.downloads"
+                                  : d == screens::Section::Settings ? "home.settings"
+                                  : d == screens::Section::Source ? "home.switch_source" : nullptr;
+            ui::TopNav::setWalkFocus(at, caption != nullptr ? i18n::tr(caption) : std::string());
+        }
+        return true;
+    }
+    // NEXT2 §5 (owner): L1 / R1 are the global navigation on every top-level page, the icon pages too (Search,
+    // Favorites, Downloads, Settings), whatever has the focus; their own tabs / filters / categories are L2 / R2
+    if (s == nullptr || s->isModal() || s->navSection() == 0 || !pendingOps.empty()) {
+        return false;
+    }
+    stepDestination(dir);   // false at the first / last destination: nothing further (taken: never the page's own)
+    return true;
+}
+
+bool App::stepDestination(int dir) {
+    Screen *s = top();
+    if (s == nullptr || s->isModal() || s->navSection() == 0 || !pendingOps.empty()) {
+        return false;
+    }
+    const std::vector<screens::Section> dest = screens::destinations();
+    const int to = homenav::sectionStep(dest, (screens::Section) s->navSection(), dir);
+    if (to < 0) {
+        return false;   // -1: the first / last destination; -2: not one
+    }
+    const int from = s->navSection();
+    if (!openDestination(to)) {
+        return false;
+    }
+    LOG_I("nav", "%s: destination %d -> %d", dir < 0 ? "L1" : "R1", from, (int) dest[(size_t) to]);   // i18n-exempt
+    // the press opened the neighbour; held, the repeats walk on from it (App::switchSection)
+    const PadButton b = dir < 0 ? PadButton::L1 : PadButton::R1;
+    if (input.held(b)) {
+        shoulderWalk.start(to, dir);
+        shoulderButton = b;
+    }
+    return true;
+}
+
+bool App::openDestination(int index) {
+    const std::vector<screens::Section> dest = screens::destinations();
+    if (index < 0 || index >= (int) dest.size()) {
+        return false;
+    }
+    int home = -1;
+    for (int k = (int) stack.size() - 1; k >= 0; k--) {
+        if (stack[(size_t) k]->topSection() == (int) screens::Section::Home) {
+            home = k;
+            break;
+        }
+    }
+    if (home < 0) {
+        return false;
+    }
+    const screens::Section target = dest[(size_t) index];
+    // NEXT3 §11: the source chip is no page: back to Home, which focuses it (the active source stays)
+    const bool chip = target == screens::Section::Source;
+    Screen *page = target == screens::Section::Home || chip ? nullptr : screens::destinationPage(*this, target);
+    if (page == nullptr && target != screens::Section::Home && !chip) {
+        return false;
+    }
+    for (int k = (int) stack.size() - 1; k > home; k--) {
+        pop();
+    }
+    if (page != nullptr) {
+        push(page);
+    }
+    if (chip && !stack[(size_t) home]->focusSourceChip()) {
+        return false;
+    }
+    if (!chip && target == screens::Section::Home) {
+        stack[(size_t) home]->leaveSourceChip();
+    }
+    return true;
+}
+
+void App::finishShoulderWalk() {
+    if (!shoulderWalk.walking()) {
+        return;
+    }
+    const int to = shoulderWalk.release();
+    ui::TopNav::setWalkFocus(-1);
+    Screen *s = top();
+    if (to >= 0 && s != nullptr && !s->isModal() && pendingOps.empty()) {
+        const int from = s->navSection();
+        if (openDestination(to)) {
+            LOG_I("nav", "%s held: destination %d -> %d", shoulderButton == PadButton::L1 ? "L1" : "R1", from,   // i18n-exempt
+                  (int) screens::destinations()[(size_t) to]);
+        }
+    }
+    requestRedraw();
+}
+
 void App::onKey(const kbd::Event &k) {
     Screen *s = top();
     if (s == nullptr || s->handleKey(k)) {
@@ -1244,6 +1719,9 @@ void App::onKey(const kbd::Event &k) {
     // or a shortcut of an action this screen offers (its hint bars), never a hidden one (platform/input_actions.h)
     InputEvent e;
     if (actions::route(k, ui::HintBar::declared(s), e)) {
+        if ((e.button == PadButton::L1 || e.button == PadButton::R1) && switchSection(e.button == PadButton::L1 ? -1 : 1)) {
+            return;   // §15: Tab / Shift+Tab on a section's page, as L1 / R1
+        }
         s->handleInput(e);
     }
 }
@@ -1260,8 +1738,25 @@ bool App::systemUiNow(double t) {
         LOG_I("lifecycle", "system interface: %s (status rc 0x%08x, overlaid %d, background %d, events %d) at %.1f s",
               !ui.known ? "unknown" : on ? "over V7" : "V7 in front", (unsigned) ui.rc, ui.overlaid, ui.background,
               ui.events, t);
+        const bool changed = on != systemUiOn;
         systemUiKnown = ui.known;
         systemUiOn = on;
+        if (changed) {
+            // the next change can be the end of the process (a close, "Turn off PS4"): the open screens write what
+            // must survive (the film's exact position) and pause their work; the log is on disk before going on
+            for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+                (*it)->onSystemUi(on);
+            }
+            diag::flush();
+            // NEXT4 §9: V7 in front again: what changed in the account meanwhile (stremio-web: window focus).
+            // NATIVE6: whichever source is open (a signed-in account only: syncStremio)
+            if (!on) {
+                const iptv::Profile *source = StremioAccount::findSource(profileStore);
+                if (source != nullptr && source->stremioSignedIn()) {
+                    syncStremio(stremiosync::Reason::Foreground);
+                }
+            }
+        }
     }
     return on;
 }
@@ -1288,9 +1783,10 @@ void App::run() {
             const bool stopped = hs.lastReason == hwdec::Reason::Disabled && settingsStore.get().hwDecode;
             const bool session = hs.active && !stopped;
             if (hwSessionSeen && !hs.active && !stopped && hs.sessionPictures > 0) {
-                guardSucceeded(settingsStore.get().hwGuard, "hardware decoding");   // i18n-exempt: log text
+                // NATIVE6: a steady session (300 pictures) clears hardware decoding's failures in a row
+                hardwareSucceeded(settingsStore.get().hwGuard, hs.sessionPictures, "hardware decoding");   // i18n-exempt: log text
                 if (hwSessionExtended) {
-                    guardSucceeded(settingsStore.get().extGuard, "extended hardware decoding");   // i18n-exempt: log text
+                    hardwareSucceeded(settingsStore.get().extGuard, hs.sessionPictures, "extended hardware decoding");   // i18n-exempt: log text
                 }
             }
             hwSessionSeen = session;
@@ -1314,6 +1810,30 @@ void App::run() {
                 delete splash;   // leaves the renderer's children
                 splash = nullptr;
                 requestRedraw();
+                gpuAutoAt = t + GPU_AUTO_CHECK_AFTER;   // NATIVE6
+                stremioStartAt = t + STREMIO_START_SYNC_AFTER;   // NATIVE6
+            }
+        }
+        tickGpuAutoCheck(t);   // NATIVE6: this console's graphics processor check, by itself
+        // NATIVE6: the video turned out larger than 1080p (or went back to Original): the processing and the drawing go
+        // (Validation's steps as the product: only those that allow 4K smoothing keep the drawing for it)
+        if (enhance::Control::get().largeOriginalNow() != largeOriginalApplied
+            || enhance::Control::get().sourceSizeChecked() == sizePendingApplied) {
+            if (diagnosticActive) {
+                largeOriginalApplied = enhance::Control::get().largeOriginalNow();
+                sizePendingApplied = !enhance::Control::get().sourceSizeChecked();
+                applyGpuDrawing(diagnosticGpu && !largeOriginalApplied && (!sizePendingApplied || gpuMarked));
+            } else {
+                applyEnhancement();
+            }
+        }
+        // NATIVE6: a signed-in Stremio account is synced at every start, whichever source opens (the Stremio
+        // source's own opening asks it already: then this one joins or is skipped by stremiosync::decide)
+        if (!stremioStartAsked && stremioStartAt > 0 && t >= stremioStartAt) {
+            stremioStartAsked = true;
+            const iptv::Profile *source = StremioAccount::findSource(profileStore);
+            if (source != nullptr && source->stremioSignedIn()) {
+                syncStremio(stremiosync::Reason::Startup);
             }
         }
         bool timed = redrawAt > 0 && t >= redrawAt;
@@ -1334,13 +1854,29 @@ void App::run() {
 #ifdef PS4IPTV_HWDEC_VALIDATED
             v7hw::afterSwap();
 #endif
+#if V7_NATIVE
+            // the output counts its own vertical blanks; the app's passes are no longer one for each of them
+            if (const double hz = native::screen::refreshHz(); hz > 0 && hz != nativeHz) {
+                nativeHz = hz;
+#else
             if (refreshMeter.swapped(now())) {
-                LOG_I("app", "screen refresh rate (measured): %.2f Hz", refreshMeter.hz());
-                enhance::Control::get().setScreenHz(refreshMeter.hz());
+                const double hz = refreshMeter.hz();
+#endif
+                LOG_I("app", "screen refresh rate (measured): %.2f Hz", hz);
+                enhance::Control::get().setScreenHz(hz);
 #ifdef PS4IPTV_HWDEC_VALIDATED
-                v7hw::setRefreshHz(refreshMeter.hz());
+                v7hw::setRefreshHz(hz);
 #endif
             }
+#if V7_NATIVE
+            if (native::screen::drawAgain()) {
+                requestRedraw();
+            }
+            if (const bool wanted = native::screen::hdrWanted(); wanted != hdrWanted) {   // the output refused HDR10
+                hdrWanted = wanted;
+                player.outputChanged();
+            }
+#endif
             inDrawPass = false;
             loopwatch::endPass();
             lastDraw = t;
@@ -1380,4 +1916,104 @@ void App::favoriteChanged(iptv::ContentType type, const std::string &id, bool on
         }
     }
     stremioAccount.favorite(t, on);
+}
+
+// ------------------------------------------------------------------ NEXT4 §9: the Stremio account, asked in one place
+void App::syncStremio(stremiosync::Reason reason, std::function<void(const StremioSyncResult &)> done) {
+    const iptv::Profile *source = StremioAccount::findSource(profileStore);
+    if (source == nullptr || !source->stremioSignedIn()) {
+        if (source != nullptr && !stremioUnsignedLogged) {
+            stremioUnsignedLogged = true;   // once a run: the add-ons saved here are all V7 has
+            LOG_I("stremio", "account: the Stremio source is not signed in: add-ons installed, removed or reconfigured "
+                             "on another device cannot reach V7 (sign in under Stremio account)");
+        }
+        if (done) {
+            StremioSyncResult r;
+            r.ok = false;
+            done(r);
+        }
+        return;
+    }
+    const double t = clockx::monotonic();
+    const stremiosync::Decision d = stremiosync::decide(stremioSyncState, reason, t);
+    if (d == stremiosync::Decision::Skip) {
+        if (done) {
+            StremioSyncResult r;
+            r.signedIn = true;
+            r.ok = stremioSyncState.failures == 0;
+            done(r);
+        }
+        return;
+    }
+    if (done) {
+        stremioSyncWaiters.push_back(std::move(done));
+    }
+    if (d == stremiosync::Decision::Join) {
+        LOG_I("stremio", "account: %s: waits for the request on its way", stremiosync::reasonName(reason));
+        return;
+    }
+    stremiosync::started(stremioSyncState, t);
+    LOG_I("stremio", "account: asked (%s; last success %s)", stremiosync::reasonName(reason),
+          stremioSyncState.lastSuccess < 0 ? "none in this run"
+                                           : diag::format("%.0f s ago", t - stremioSyncState.lastSuccess).c_str());
+    stremioAccount.open(source->id);
+    const std::string sourceId = source->id;
+    stremioSyncToken = stremioAccount.sync(source->password, [this, sourceId, reason](const StremioAccount::SyncOutcome &o) {
+        finishStremioSync(sourceId, reason, o);
+    });
+}
+
+void App::finishStremioSync(const std::string &sourceId, stremiosync::Reason reason,
+                            const StremioAccount::SyncOutcome &o) {
+    stremiosync::finished(stremioSyncState, o.ok, clockx::monotonic());
+    StremioSyncResult r;
+    r.asked = true;
+    r.signedIn = true;
+    r.ok = o.ok;
+    r.signedOut = o.signedOut;
+    r.message = o.message;
+    r.addons = o.addons.size();
+    r.library = o.library.size();
+    const iptv::Profile *found = profileStore.find(sourceId);
+    if (found != nullptr) {
+        iptv::Profile profile = *found;
+        stremioAccount.open(sourceId);
+        stremioAccount.applySync(o, clockx::unixNow(), &r.added, &r.removed);
+        if (o.signedOut) {
+            // the session ended elsewhere: the add-ons added on this console still work
+            stremioAccount.signOut(profile);
+            profileStore.upsert(profile, clockx::unixNow());
+            profileStore.save();
+        } else {
+            stremioAccount.setSession(profile.password);   // failed: the saved data, changes are sent next time
+            if (o.ok && !o.email.empty() && o.email != profile.username) {
+                profile.username = o.email;
+                profileStore.upsert(profile, clockx::unixNow());
+                profileStore.save();
+            }
+            if (o.ok && currentSession.profile.id == sourceId && libraryStore.profileId() == iptv::ADDON_LIBRARY_ID) {
+                stremioAccount.applyLibrary(libraryStore);
+            }
+        }
+    }
+    LOG_I("stremio", "account (%s): %s; %d add-ons added, %d removed; %s", stremiosync::reasonName(reason),
+          o.ok ? "answered" : o.signedOut ? "session ended" : "no answer, the saved add-ons are used",
+          r.added, r.removed,
+          o.ok ? "fresh" : diag::format("next automatic try in %.0f s or more",
+                                         stremiosync::backoff(stremioSyncState.failures)).c_str());
+    // a change in the background (not the source's opening, not the user's sync, which say it themselves)
+    if (o.ok && (r.added > 0 || r.removed > 0) && reason != stremiosync::Reason::Startup
+        && reason != stremiosync::Reason::Manual && reason != stremiosync::Reason::SignedIn
+        && currentSession.profile.id == sourceId) {
+        toast(i18n::tr("stremio.addons_changed", {std::to_string(r.added), std::to_string(r.removed)}), ToastKind::Info);
+    }
+    std::vector<std::function<void(const StremioSyncResult &)>> waiters;
+    waiters.swap(stremioSyncWaiters);
+    for (auto &w: waiters) {
+        w(r);
+    }
+}
+
+stremiosync::Freshness App::stremioFreshness() const {
+    return stremiosync::freshness(stremioSyncState, stremioAccount.data().syncedAt, clockx::unixNow());
 }

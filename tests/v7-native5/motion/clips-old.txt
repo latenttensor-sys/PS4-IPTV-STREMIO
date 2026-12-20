@@ -1,0 +1,8 @@
+# the scenes of NG17 to NG22 (validation media)
+neon50 1920 1080 2 0
+neonb 1920 1080 2 0
+pitch50 1920 1080 2 0
+pitchb 1920 1080 2 0
+rain50 1280 720 2 0
+motion60 1920 1080 2 0
+water30 1920 1080 2 0

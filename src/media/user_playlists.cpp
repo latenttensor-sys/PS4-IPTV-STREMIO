@@ -3,6 +3,7 @@
 #include "user_playlists.h"
 #include "../iptv/m3u.h"
 #include "../platform/fs.h"
+#include "../platform/log.h"
 
 namespace userpl {
 
@@ -209,6 +210,15 @@ namespace userpl {
 
     std::vector<Summary> list(const std::string &dir) {
         std::vector<Summary> out;
+        // a save interrupted between its two renames (fs::restoreInterruptedSave) left only <name>.bak: put it back
+        const std::string BAK = ".bak";
+        for (const auto &f: fs::listDir(dir)) {
+            if (!f.dir && f.name.size() > BAK.size() && f.name.compare(f.name.size() - BAK.size(), BAK.size(), BAK) == 0
+                && playlistFile(f.name.substr(0, f.name.size() - BAK.size()))
+                && fs::restoreInterruptedSave(fs::join(dir, f.name.substr(0, f.name.size() - BAK.size())))) {
+                LOG_W("playlists", "a playlist's save was interrupted (V7 was closed): its previous version is used");
+            }
+        }
         for (const auto &f: fs::listDir(dir)) {
             if (f.dir || !playlistFile(f.name) || f.name[0] == '.' || out.size() >= MAX_PLAYLISTS) {
                 continue;
@@ -241,6 +251,7 @@ namespace userpl {
 
     bool load(const std::string &path, Playlist &out, std::string &error) {
         std::string text;
+        fs::restoreInterruptedSave(path);
         if (!fs::readFile(path, text, MAX_FILE_BYTES, &error)) {
             return false;
         }

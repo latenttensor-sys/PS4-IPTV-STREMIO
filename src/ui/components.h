@@ -112,10 +112,15 @@ namespace ui {
         // small accent badge with a number (0 hides it), e.g. downloads in progress
         void setBadge(int count);
 
+        // NATIVE5-FIX3 (owner): an icon of the top navigation looks like its section tabs: focused a soft round tint
+        // without a ring, the page it opens an accent icon and the tabs' accent underline (at underlineY of the icon)
+        void setNavLook(float underlineY);
+
     private:
         void refresh();
 
         Pictogram *glyph;
+        c2d::RectangleShape *underline = nullptr;   // NATIVE5-FIX3: setNavLook() only
         c2d::CircleShape *badge;
         Label *badgeText;
         bool focused = false;
@@ -156,6 +161,9 @@ namespace ui {
         // every navigation built from now on shows this source (empty name: none); texts already short
         static void setSource(const std::string &name, const std::string &initials);
 
+        // NEXT3 §11: whether the navigations built now show a source chip (screens::destinations)
+        static bool sourceShown();
+
         // the item the page belongs to (drawn as selected while the focus is elsewhere; -1: none)
         void setCurrent(int item);
 
@@ -174,6 +182,10 @@ namespace ui {
         // every navigation on screen shows this time (the app calls it about once a second)
         static void setClocks(const std::string &text);
 
+        // NEXT1-FIX1: a held L1 / R1 (App, homenav::ShoulderWalk): every navigation highlights this item (-1: each
+        // goes back to its own focus); the icons' caption follows (setIconCaption with `caption`)
+        static void setWalkFocus(int item, const std::string &caption = "");
+
     private:
         std::vector<NavTab *> pills;
         NavTab *search;
@@ -183,6 +195,7 @@ namespace ui {
         Label *iconCaption;
         int focus = -1;
         int current = 0;
+        int walkSaved = -2;   // NEXT1-FIX1: the focus before a walk (-2: no walk)
     };
 
     // The edge of a fade that carries the full colour; the alpha eases to 0 towards the opposite edge.

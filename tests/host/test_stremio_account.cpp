@@ -366,6 +366,65 @@ TEST(stremio_hub_import_progress) {
     CHECK_EQ(store.progressOf(iptv::ContentType::Movie, "tt1")->position, 2400.0);
 }
 
+// NATIVE6: what another device took out of Continue Watching (stremio-core: time_offset 0 by LibraryItemMarkAsWatched /
+// RewindLibraryItem, or RemoveFromLibrary) leaves the console's Continue Watching too; a title played here after
+// the account's change keeps the console's entry
+TEST(stremio_hub_import_ended_elsewhere) {
+    const int64_t T0 = 1765000000000LL;
+    LibraryStore store("/nonexistent-v7-test-dir");
+    store.setProfile(iptv::ADDON_LIBRARY_ID);
+    auto played = [&store](iptv::ContentType type, const std::string &id, const std::string &series, double pos,
+                           int64_t at) {
+        HistoryEntry e;
+        e.type = type;
+        e.id = id;
+        e.seriesId = series;
+        e.position = pos;
+        e.duration = 6000;
+        e.watchedAt = at;
+        store.updateProgress(e);
+    };
+    played(iptv::ContentType::Movie, "tt1", "", 1800, T0 / 1000);        // watched on the phone afterwards
+    played(iptv::ContentType::Movie, "tt2", "", 1200, T0 / 1000);        // rewound on the phone afterwards
+    played(iptv::ContentType::Movie, "tt3", "", 900, T0 / 1000);         // removed from the library afterwards
+    played(iptv::ContentType::Movie, "tt4", "", 600, T0 / 1000 + 900);   // played here after the phone's change
+    played(iptv::ContentType::Series, "tt9:1:2", "tt9", 300, T0 / 1000); // the series rewound on the phone
+    CHECK_EQ(store.continueWatching(10).size(), (size_t) 5);
+    std::vector<stremio_api::LibraryItem> lib;
+    auto item = [&lib](const std::string &id, const std::string &type, int64_t mtime) -> stremio_api::LibraryItem & {
+        lib.push_back(stremio_api::newItem(id, type, id, "", mtime));
+        lib.back().removed = false;
+        lib.back().temp = false;
+        lib.back().state.duration = 6000000;
+        return lib.back();
+    };
+    stremio_api::LibraryItem &w = item("tt1", "movie", T0 + 600000);   // LibraryItemMarkAsWatched(true)
+    w.state.timesWatched = 1;
+    w.state.lastWatchedMs = T0 + 600000;
+    w.state.timeOffset = 0;
+    item("tt2", "movie", T0 + 600000).state.timeOffset = 0;            // RewindLibraryItem
+    stremio_api::LibraryItem &r = item("tt3", "movie", T0 + 600000);   // RemoveFromLibrary: removed, not temp
+    r.removed = true;
+    r.state.timeOffset = 900000;
+    item("tt4", "movie", T0 + 600000).state.timeOffset = 0;            // older than the console's playback
+    item("tt9", "series", T0 + 600000).state.timeOffset = 0;
+    stremio_api::LibraryItem &cw = item("tt8", "movie", T0 + 600000);  // still in Continue Watching: importProgress's
+    cw.state.timeOffset = 100000;
+    CHECK_EQ(hub::importEnded(lib, store), 4);
+    const HistoryEntry *watched = store.progressOf(iptv::ContentType::Movie, "tt1");
+    CHECK(watched != nullptr && watched->watched && !progress::inProgress(*watched));
+    CHECK(store.isDismissed(iptv::ContentType::Movie, "tt2"));
+    CHECK_EQ(store.progressOf(iptv::ContentType::Movie, "tt2")->position, 1200.0);   // Resume still works
+    CHECK(store.isDismissed(iptv::ContentType::Movie, "tt3"));
+    CHECK(!store.isDismissed(iptv::ContentType::Movie, "tt4"));
+    CHECK(store.isDismissed(iptv::ContentType::Series, "tt9:1:2"));
+    auto row = store.continueWatching(10);
+    CHECK(row.size() == 1 && row[0]->id == "tt4");
+    CHECK_EQ(hub::importEnded(lib, store), 0);   // nothing more the second time
+    store.setProfile("p1");
+    CHECK_EQ(hub::importEnded(lib, store), 0);   // only the Stremio source's own store
+}
+
 // the sign-in QR code drawn on the console: a valid code of the link (version 3: 29 bytes are more than version 2 holds
 // at error correction M, 26), every module
 // whole pixels on white with its quiet zone; a text too long for any QR code is refused, never thrown out
@@ -415,4 +474,54 @@ TEST(stremio_library_category) {
     CHECK_EQ(c.inCategory("addon/top").size(), (size_t) 4);   // tt2 stays in its add-on's category
     c.shareCategory({"none", "None", ""}, {"tt-unknown"});
     CHECK_EQ(c.categories().size(), (size_t) 2);              // no title: no category
+}
+
+TEST(stremio_hub_never_sends_over_a_newer_account_copy_native6) {
+    const int64_t T0 = 1765000000000LL;
+    stremio_api::LibraryItem mine = stremio_api::newItem("tt1", "movie", "A", "", T0);
+    mine.mtimeMs = T0 + 60000;
+    stremio_api::LibraryItem brandNew = stremio_api::newItem("tt2", "movie", "B", "", T0 + 1000);
+    stremio_api::LibraryItem same = stremio_api::newItem("tt3", "series", "C", "", T0);
+    same.mtimeMs = T0 + 5400;
+    // the account: tt1 changed on the phone after this console did, tt3 in the same second, tt2 unknown there
+    stremio_api::LibraryItem phone = mine;
+    phone.mtimeMs = T0 + 120000;
+    stremio_api::LibraryItem sameSecond = same;
+    sameSecond.mtimeMs = T0 + 5900;
+    std::vector<stremio_api::LibraryItem> out = hub::stillNewer({mine, brandNew, same}, {phone, sameSecond});
+    CHECK_EQ(out.size(), (size_t) 2);
+    CHECK(out[0].id == "tt2" && out[1].id == "tt3");   // equal seconds: this console's copy goes (it is as new)
+    CHECK_EQ(hub::stillNewer({mine}, {}).size(), (size_t) 1);
+    CHECK_EQ(hub::stillNewer({}, {phone}).size(), (size_t) 0);
+    // an older account copy than this console's: sent
+    stremio_api::LibraryItem old = mine;
+    old.mtimeMs = T0;
+    CHECK_EQ(hub::stillNewer({mine}, {old}).size(), (size_t) 1);
+}
+
+TEST(stremio_hub_remembers_its_account_native6) {
+    const int64_t T0 = 1765000000000LL;
+    hub::HubData d;
+    d.accountId = "acc-1";
+    d.syncedAt = 1765000000;
+    stremio_api::LibraryItem a = stremio_api::newItem("tt1", "movie", "A", "", T0);
+    a.state.watched = "";
+    d.putItem(a);
+    hub::HubData back;
+    CHECK(back.deserialize(d.serialize()));
+    CHECK_EQ(back.accountId, std::string("acc-1"));
+    CHECK(back.pending.count("tt1") == 1);
+    // saved before NATIVE6: no account (the next sync notes it, nothing is dropped)
+    hub::HubData none;
+    CHECK(back.deserialize(none.serialize()));
+    CHECK_EQ(back.accountId, std::string());
+    CHECK(back.serialize().find("\"account\"") == std::string::npos);
+    // signing out forgets the account with its library and changes
+    d.dropAccount();
+    CHECK(d.accountId.empty() && d.library.empty() && d.pending.empty());
+    // the user answer: the account's id read, an answer without one refused
+    std::string email, id;
+    json::Value u = parsed(R"({"_id":"5f00aa","email":"viewer@example.invalid"})");
+    CHECK(stremio_api::parseUser(u, email, id) && id == "5f00aa");
+    CHECK(!stremio_api::parseUser(parsed(R"({"email":"x@example.invalid"})"), email, id));
 }

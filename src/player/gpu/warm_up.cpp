@@ -34,7 +34,7 @@ namespace gpu::warmup {
         // after every pair of a video (their order is the pair's number)
         constexpr uint64_t ORDER = std::numeric_limits<uint64_t>::max();
         // the same pixels at every start; a video's keys count from 1
-        constexpr uint64_t KEY = uint64_t(1) << 63;
+        constexpr uint64_t KEY = MADE_UP_KEY;
         constexpr int PAIRS[6][2] = {{0, 1}, {1, 2}, {0, 2}, {1, 0}, {2, 1}, {2, 0}};
 
         std::atomic<bool> on{true};
@@ -79,8 +79,9 @@ namespace gpu::warmup {
 
         // A scene in motion, cut from one texture: the whole picture pans 5, 2 pixels a picture, a rectangle of
         // another part of it moves -7, 4 over it, a box (a channel's logo) stays where it is.
-        void make(State &st) {
-            const int w = st.width, h = st.height, bw = w + 64, bh = h + 64;
+        // 1.0.1: also the console check's pictures (scene() below); `pictures` and `small` are sized already.
+        void makeScene(Buffer *pictures, Pyramid *small, int w, int h) {
+            const int bw = w + 64, bh = h + 64;
             std::vector<uint8_t> base((size_t) bw * (size_t) bh);
             for (int y = 0; y < bh; y++) {
                 for (int x = 0; x < bw; x++) {
@@ -91,7 +92,7 @@ namespace gpu::warmup {
             const int ox0 = w * 5 / 16, ox1 = w / 2, oy0 = h * 5 / 18, oy1 = h * 5 / 9;
             const int lx0 = w / 24, lx1 = w * 5 / 24, ly0 = h / 18, ly1 = h * 7 / 54;
             for (int k = 0; k < PICTURES; k++) {
-                const Image &img = st.pictures[k].image();
+                const Image &img = pictures[k].image();
                 const Plane &luma = img.p[0];
                 for (int row = 0; row < h; row++) {
                     uint8_t *out = luma.row(row);
@@ -117,9 +118,11 @@ namespace gpu::warmup {
                     }
                 }
                 const_cast<Image &>(img).key = KEY + (uint64_t) k;
-                st.small[k].build(luma);
+                small[k].build(luma);
             }
         }
+
+        void make(State &st) { makeScene(st.pictures, st.small, st.width, st.height); }
 
         const char *drawingName(PainterState s) {
             switch (s) {
@@ -249,6 +252,21 @@ namespace gpu::warmup {
         }
     }
 
+    bool scene(int width, int height, enhance::Buffer pictures[SCENE_PICTURES], enhance::Pyramid small[SCENE_PICTURES]) {
+        static_assert(SCENE_PICTURES == PICTURES, "one scene");
+        try {
+            for (int k = 0; k < PICTURES; k++) {
+                if (!pictures[k].resize(width, height) || !small[k].resize(width, height)) {
+                    return false;
+                }
+            }
+            makeScene(pictures, small, width, height);
+        } catch (const std::bad_alloc &) {
+            return false;
+        }
+        return true;
+    }
+
     void start(Painter &painter, int width, int height) {
         if (!on.load() || !painter.checking() || TaskPool::shared().threads() < 2) {
             return;   // with no threads, post() would do it all here
@@ -292,6 +310,15 @@ namespace gpu::warmup {
         st->stopping = true;
         // jobs still queued see `stopping` and touch nothing; the running ones end soon (they check `stop`)
         st->changed.wait(l, [&] { return st->running == 0; });
+    }
+
+    bool busy() {
+        std::lock_guard<std::mutex> g(current);
+        if (active == nullptr) {
+            return false;
+        }
+        std::lock_guard<std::mutex> l(active->mutex);
+        return active->chains > 0 && !active->stopping && active->painter != nullptr && active->painter->checking();
     }
 
     std::string lastReport() {

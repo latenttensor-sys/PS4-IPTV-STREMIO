@@ -92,6 +92,14 @@ namespace colourgpu {
         // not larger, or too large even halved (why)
         static bool fitSize(int width, int height, int &outWidth, int &outHeight, std::string &why);
 
+        // NEXT2 §3 EXPERIMENTAL (the Validation's play-4k-dci-gpu only, off otherwise): a halved picture may be up to
+        // WIDE_FIT_WIDTH wide, so that a 4096 wide DCI picture is halved here (2048x1080) instead of scaled on the
+        // processor (colour_plan.h "cpu fit", beside the software decoder on the same cores). Its output is wider than
+        // V7's processing takes (1920): only for playback without processing; the renderer scales it to the screen
+        static constexpr int WIDE_FIT_WIDTH = 2048;
+        static void setWideFit(bool on);
+        static bool wideFit();
+
         // A file's pictures: tables for its description, its size. false: not usable (why), nothing is kept.
         // fit (NG28): halved on the way (fitSize; width x height are the source's)
         bool begin(const colourmap::Tables &tables, int width, int height, std::string &why, bool fit = false);

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <strong>Xtream Codes · M3U / M3U8 · Stalker / MAG · Jellyfin / Emby · Stremio add-ons · Torrents · Live TV · Movies · Series · Local Media · Offline Downloads</strong>
+  <strong>Xtream Codes · M3U / M3U8 · Stalker / MAG · Jellyfin / Emby · Stremio add-ons · Torrents · Live TV · Movies · Series · Local Media · Network Shares · Offline Downloads</strong>
 </p>
 
 <h3 align="center">
@@ -35,14 +35,16 @@ DualShock 4.
 
 - **All your sources in one app.** Xtream Codes, M3U, Stalker / MAG, Jellyfin / Emby and Stremio side by side;
   switch between them from Home.
-- **Stremio without typing.** Scan a code with your phone to sign in. Your add-ons, library and progress come along,
-  and what you watch on the PS4 syncs back.
+- **Stremio without typing.** Scan a code with your phone to sign in. Your add-ons, library, progress and catalog
+  order come along, and what you watch on the PS4 syncs back.
 - **Torrents built in.** Torrents from Stremio add-ons play while they download, with no paid service.
 - **Live TV over the picture.** Channel lists and the programme guide open while the channel keeps playing.
-- **The right stream first.** Long stream lists keep every resolution and mark the one recommended for the PS4.
-- **Offline and local.** Download films and episodes, or play files from USB drives and internal storage.
-- **Wide format support.** Hardware H.264, HEVC 10-bit in software, HDR10 / HLG shown as SDR, subtitles with a live
-  style editor, surround mixed to stereo. English and Turkish.
+- **Your sources, your order.** Stream lists keep your Stremio order, mark the one recommended for the PS4, and the
+  stream you pick is remembered for next time.
+- **Offline and local.** Download films and episodes, or play files from USB drives, internal storage and network
+  shares on a PC or NAS (SMB 2 / 3).
+- **Wide format support.** Hardware H.264, HEVC 10-bit in software, HDR10 output (or tone-mapped SDR), subtitles with
+  a live style editor, surround mixed to stereo. English, Turkish, German, Spanish, French, Portuguese and Russian.
 
 > V7 Player is a player only. It provides no channels, subscriptions, add-ons, playlists, accounts or content, and is
 > not affiliated with any provider. You add your own lawful sources.
@@ -111,30 +113,30 @@ blurred; nothing else was changed ([CREDITS.txt](docs/screenshots/1.0.0/CREDITS.
 
 You need a PS4 that installs homebrew packages (for example with GoldHEN).
 
-1. Download `V7-Player-Lite-1.0.0.pkg` from [Releases](../../releases/latest) (checksums in `SHA256SUMS`).
+1. Download `V7-Player-Lite-1.1.0.pkg` from [Releases](../../releases/latest) (checksums in `SHA256SUMS`).
 2. Copy it to an exFAT or FAT32 USB drive and install it with your package installer.
 3. Start **V7 Player Lite** and choose **Add Source**, or **Local Media**.
 
-It installs over V7 IPTV / V7 Player v0.4.0 and v0.5.0 and keeps your sources, settings, history and downloads.
-Premium installs the same way, as a second app. Data lives in `/data/PS4IPTV/`; source details stay on the console.
+It installs over V7 Player 1.0.0, v0.5.0 and V7 IPTV v0.4.0 and keeps your sources, accounts, settings, history and
+downloads. Premium installs the same way, as a second app, and Premium 1.1.0 installs over Premium 1.0.0. Data
+lives in `/data/PS4IPTV/`; source details stay on the console.
 
 ## Compatibility
 
 | Console | Status |
 |---|---|
 | Base PS4, system software 13.02 with GoldHEN | Tested on the developer's console |
-| Base PS4, other system software | Not tested; expected to work, with some graphics-processor features off |
-| PS4 Pro | Not tested; graphics-processor features stay off |
-| System software 13.52 | Known issue: a close before the first screen was reported; cause unknown |
+| Base PS4 / Slim, system software 9.00 – 12.x | Not tested; expected to work. The graphics processor is checked automatically |
+| PS4 Pro | Not tested; runs as a base PS4 |
 
-Jellyfin / Emby, Stremio and torrents were tested against local test servers and on a PC; Stremio sign-in, add-ons,
-library and progress were also confirmed on the developer's console.
+Jellyfin / Emby, Stremio, network shares and torrents were tested against local test servers and on a PC.
 
 **Known limitations**
 
-- Audio is stereo (no AC-3 / DTS passthrough). HDR is shown as SDR. No AV1.
-- 4K plays scaled to 1080p and may drop frames, especially with Premium's video features on; 4K at 50 / 60 FPS is
-  beyond a base PS4. For the smoothest playback, pick the stream marked *Recommended for PS4*.
+- Audio is stereo (no AC-3 / DTS passthrough). No AV1. HDR10 output has not yet been confirmed on an HDR TV.
+- 4K is shown at 1080p. A demanding 4K HEVC film can play at about 15 of its 24 frames a second, as the console
+  decodes HEVC in software; lighter 4K streams play in real time. Premium's video features work up to 1080p. For the
+  smoothest playback, pick the stream marked *Recommended for PS4*.
 - HTTPS servers must offer TLS 1.2, and HTTPS addresses need a host name rather than an IP number.
 - Stremio YouTube, external-link, Usenet and DRM streams are not supported.
 - Stalker / MAG is experimental, M3U is Live TV only, and there is no recording or catch-up.
@@ -142,7 +144,7 @@ library and progress were also confirmed on the developer's console.
 ## More
 
 - [User guide](docs/USER-GUIDE.md): sources, Stremio and torrents, controls, every known limitation
-- [Release notes](docs/releases/v1.0.0.md): what's new, test results and details
+- [Release notes](docs/releases/v1.1.0.md): what's new, test results and details
 - **Bugs:** use the [issue form](../../issues/new/choose) and attach *Settings › Advanced › Export diagnostics*
   (passwords and addresses removed). Never post passwords, MAC addresses or playlist links.
 - **Security problems:** [SECURITY.md](SECURITY.md). **Premium purchases:** Patreon messages.
@@ -151,7 +153,7 @@ library and progress were also confirmed on the developer's console.
 
 Lite and Premium are free software under the GNU GPL version 3 ([LICENSE](LICENSE); third-party credits in
 [NOTICE](NOTICE)). Each release publishes its complete source next to the package
-(`V7-Player-1.0.0-source.tar.xz`): this repository, pPlay, every linked library and the build recipes. See
+(`V7-Player-1.1.0-source.tar.xz`): this repository, pPlay, every linked library and the build recipes. See
 [building](docs/ng25/BUILDING.md), [library security fixes](docs/release-1.0.0/DEPENDENCY-SECURITY.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 

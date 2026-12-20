@@ -3,7 +3,6 @@
 #ifndef PS4IPTV_IPTV_MODELS_H
 #define PS4IPTV_IPTV_MODELS_H
 
-#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -249,6 +248,10 @@ namespace iptv {
         std::string cmd;
         int linkSeries = 0;
         double resumeSeconds = 0;  // media servers: the server's saved position (0 = none)
+        // NATIVE6, Stremio: the video's place in stremio-core's order (iptv/stremio_watched.h): whether it had both
+        // "season" and "episode" as numbers (else both sort first), and its "released" text as it came ("" = none)
+        bool stremioNumbered = false;
+        std::string released;
     };
 
     struct Season {

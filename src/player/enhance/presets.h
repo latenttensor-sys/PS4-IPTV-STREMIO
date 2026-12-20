@@ -12,12 +12,18 @@ namespace enhance {
 
     // NG18: one picture choice, Picture Restoration Off / On (restoration.h, restore.cl). NG7-NG17's Cinema, TV clean-up,
     // Crisp and Sports (processor filters) are gone; settings that held them are migrated (settings_store.cpp).
+    // NATIVE5: three. The stored numbers stay (1 was NG18-NATIVE4's On, already measured and automatic: it is Auto now)
     enum class Picture {
         Original,      // nothing at all
-        Restoration    // measured, automatic restoration on the graphics processor
+        Restoration,   // Auto: measured restoration on the graphics processor, of the sources it suits (restorable()),
+                       // giving way first when the console cannot keep up
+        Always         // the same on every source, as NATIVE4's On (a 4K / HDR picture made 1080p 8-bit for it)
     };
 
-    constexpr int PICTURES = 2, SMOOTHS = 3;
+    constexpr int PICTURES = 3, SMOOTHS = 3;
+
+    // NATIVE5: the setting's options in the order shown: Off, Auto, Always
+    constexpr Picture PICTURE_ORDER[PICTURES] = {Picture::Original, Picture::Restoration, Picture::Always};
 
     inline Picture clampPicture(int v) { return v < 0 || v >= PICTURES ? Picture::Original : (Picture) v; }
 
@@ -26,17 +32,35 @@ namespace enhance {
     inline Settings make(Picture picture, Smooth smooth) {
         Settings s;
         s.smooth = smooth;
-        s.restore = picture == Picture::Restoration;
+        s.restore = picture != Picture::Original;
+        s.restoreAlways = picture == Picture::Always;
         return s;
     }
 
     // localization keys: the setting's values Off / On
     inline const char *pictureKey(Picture p) {
-        return p == Picture::Restoration ? "enhance.picture.on" : "enhance.picture.off";
+        return p == Picture::Always ? "enhance.picture.always" : p == Picture::Restoration ? "enhance.picture.auto"
+                                                                                          : "enhance.picture.off";
     }
 
     inline const char *pictureDescKey(Picture p) {
-        return p == Picture::Restoration ? "enhance.picture.on_desc" : "enhance.picture.off_desc";
+        return p == Picture::Always ? "enhance.picture.always_desc"
+             : p == Picture::Restoration ? "enhance.picture.auto_desc" : "enhance.picture.off_desc";
+    }
+
+    // NATIVE5: settings.json's "pictureMode"
+    inline const char *pictureId(Picture p) {
+        return p == Picture::Always ? "always" : p == Picture::Restoration ? "auto" : "off";
+    }
+
+    inline bool pictureFromId(const std::string &id, Picture &out) {
+        for (Picture p: {Picture::Original, Picture::Restoration, Picture::Always}) {
+            if (id == pictureId(p)) {
+                out = p;
+                return true;
+            }
+        }
+        return false;
     }
 
     inline const char *smoothKey(Smooth s) {

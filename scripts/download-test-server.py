@@ -67,6 +67,12 @@ addonCollectionGet, datastoreGet, datastorePut, datastoreMeta) with the account 
 GET /stremiolink/api/v2/create and /stremiolink/api/v2/read (the phone sign-in: code 101 until
 /_stremiolink_approve?code=<code> plays the phone). Its add-on collection: /addonmeta, /addonstreams, /addonsubs, an
 add-on on 127.0.0.1:11470 (Stremio's local server), one that needs configuration and a damaged entry (no manifest). /_stremiodown makes the account service answer 503; /_stremioexpire ends every session.
+NEXT4: /addonmany answers 750 torrents and 50 direct streams for any "tt" title (V7 cut every add-on at 60);
+/_stremioreorder (NATIVE6) reverses the account's add-on order (a reorder made on another device).
+/_stremioboard (1.1.0) makes the account a Stremio Premium one with its board arranged (premiumPrefs.catalogWeights).
+/_stremiochange plays a change made on another device: the catalog add-on's manifest becomes version 1.1.0 under the
+same address, the streams add-on is replaced by /addonmany/cfg=hevc|sort=size/ (a configured add-on: its settings are
+in its address) and the subtitles add-on is removed.
 Control: /_log (JSON list of requests), /_reset (also ends the states above). Listens on 127.0.0.1, port written
 to the file in argv[1].
 """
@@ -84,7 +90,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOG = []
 SEEN = set()
 LOCK = threading.Lock()
-STATE = {'jf_expired': False, 'jf_down': False, 'addon_down': False, 'stremio_down': False, 'stremio_expired': False}
+STATE = {'jf_expired': False, 'jf_down': False, 'addon_down': False, 'stremio_down': False, 'stremio_expired': False,
+         'stremio_changed': False, 'stremio_discovery': False, 'stremio_reordered': False, 'stremio_board': False,
+         'stremio_discovery_big': False}
 STREMIO_USER = {'_id': 'u-example-1', 'email': 'viewer@example.invalid', 'password': 'correct-horse-battery'}
 STREMIO = {'sessions': set(), 'links': {}, 'library': {}, 'puts': 0}
 STREMIO_LIBRARY = [
@@ -120,7 +128,63 @@ STREMIO_LIBRARY = [
 ]
 JF_VARIANTS = ('jf', 'jfmoved', 'jfempty', 'jfodd')
 ADDON_VARIANTS = ('addon', 'addonbig', 'addonplay', 'addoncfg', 'addonbad', 'addonnotjson', 'addonempty', 'addonfail', 'addontorrent',
-                  'addonyt', 'addonmulti', 'addonsubs', 'addonstreams', 'addonmeta')
+                  'addonyt', 'addonmulti', 'addonsubs', 'addonstreams', 'addonmeta', 'addonmany', 'addondisc')
+
+# NATIVE6 source discovery (tests/host/stremio_discovery_it.cpp): an account of 41 add-ons, the stream add-ons after a
+# dozen catalog-only ones (a production report: torrent add-ons after many catalogs gave one source or none). Each
+# entry: (name, manifest, stream behaviour). Every torrent hash and address is synthetic.
+DISC_SHARED = 'aa' * 20          # the same torrent from two add-ons (fileIdx 0), and another file of it (fileIdx 1)
+DISC_U1, DISC_U2, DISC_U3, DISC_U4 = 'b1' * 20, 'b2' * 20, 'b3' * 20, 'b4' * 20
+
+
+def disc_catalog_manifest(i):
+    return {'id': 'org.example.disc.cat%d' % i, 'version': '1.0.0', 'name': 'Catalog %d' % i,
+            'resources': ['catalog', 'meta'], 'types': ['movie', 'series'], 'idPrefixes': ['tt'],
+            'catalogs': [{'type': 'movie', 'id': 'c%d' % i, 'name': 'C%d' % i}]}
+
+
+def disc_stream_manifest(name, extra=None):
+    m = {'id': 'org.example.disc.' + name, 'version': '1.0.0', 'name': 'Disc ' + name, 'catalogs': [],
+         'resources': ['stream'], 'types': ['movie', 'series'], 'idPrefixes': ['tt', 'kitsu']}
+    m.update(extra or {})
+    return m
+
+
+def disc_addon(origin, path, manifest):
+    return {'transportUrl': origin + '/addondisc/' + path + '/manifest.json', 'transportName': 'http',
+            'manifest': manifest, 'flags': {'official': False, 'protected': False}}
+
+
+DISC_CATALOG_DELAY = 0.05   # NATIVE6: a catalog page answers after 50 ms (a near server; the console's are further)
+
+
+def disc_addons(origin):
+    def d(path, manifest):
+        return disc_addon(origin, path, manifest)
+    out = [d('cat%d' % i, disc_catalog_manifest(i)) for i in range(1, 13)]
+    out += [d('tor1', disc_stream_manifest('tor1')),
+            # a configured torrent add-on whose saved manifest still says configurationRequired (as several do):
+            # stremio-core asks it all the same
+            d('cfg=abc/tor2', disc_stream_manifest('tor2', {'behaviorHints': {'configurable': True,
+                                                                              'configurationRequired': True}})),
+            d('slow', disc_stream_manifest('slow')),
+            d('fail', disc_stream_manifest('fail')),
+            d('html', disc_stream_manifest('html')),
+            d('reset', disc_stream_manifest('reset')),
+            d('kitsu', disc_stream_manifest('kitsu', {'idPrefixes': ['kitsu']})),
+            d('subs', {'id': 'org.example.disc.subs', 'version': '1.0.0', 'name': 'Disc subs', 'catalogs': [],
+                       'resources': ['subtitles'], 'types': ['movie', 'series'], 'idPrefixes': ['tt']}),
+            # 40 id prefixes, "tt" the last; the full form of the resource
+            d('prefixes', disc_stream_manifest('prefixes', {
+                'resources': [{'name': 'stream', 'types': ['movie', 'series'],
+                               'idPrefixes': ['p%d:' % k for k in range(39)] + ['tt']}], 'idPrefixes': None})),
+            d('ytonly', disc_stream_manifest('ytonly'))]
+    out += [d('cat%d' % i, disc_catalog_manifest(i)) for i in range(13, 31)]   # 40 add-ons so far
+    out += [d('late', disc_stream_manifest('late'))]                            # the 41st
+    return out
+
+
+DISC_DELAY = {'tor1': 0.4, 'slow': 1.5, 'late': 0.0, 'cfg=abc': 0.1}
 
 # subtitle files (external subtitles test): a Turkish file in Windows-1254 (as most Turkish .srt files are) and an
 # English one in UTF-8
@@ -226,7 +290,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path in ('/_reset', '/_jfexpire', '/_jfdown', '/_addondown', '/_stremiodown', '/_stremioexpire'):
+        if path in ('/_reset', '/_jfexpire', '/_jfdown', '/_addondown', '/_stremiodown', '/_stremioexpire',
+                    '/_stremiochange', '/_stremiodiscovery', '/_stremioreorder',
+                    '/_stremiodiscoverybig', '/_stremioboard'):
             with LOCK:
                 if path == '/_reset':
                     LOG.clear()
@@ -238,7 +304,11 @@ class Handler(BaseHTTPRequestHandler):
                     STREMIO['sessions'].clear()
                 else:
                     STATE[{'/_jfexpire': 'jf_expired', '/_jfdown': 'jf_down', '/_addondown': 'addon_down',
-                           '/_stremiodown': 'stremio_down'}[path]] = True
+                           '/_stremiodown': 'stremio_down', '/_stremiochange': 'stremio_changed',
+                           '/_stremiodiscovery': 'stremio_discovery',
+                           '/_stremioreorder': 'stremio_reordered',
+                           '/_stremiodiscoverybig': 'stremio_discovery_big',
+                           '/_stremioboard': 'stremio_board'}[path]] = True
             self.send_response(204)
             self.send_header('Content-Length', '0')
             self.end_headers()
@@ -481,8 +551,14 @@ class Handler(BaseHTTPRequestHandler):
         if not valid:
             return error(1, 'Session does not exist')
         if method == 'getUser':
-            return self.reply_json(200, {'result': {'_id': STREMIO_USER['_id'], 'email': STREMIO_USER['email'],
-                                                    'avatar': None, 'trakt': None}})
+            user = {'_id': STREMIO_USER['_id'], 'email': STREMIO_USER['email'], 'avatar': None, 'trakt': None}
+            if STATE['stremio_board']:
+                # 1.1.0: a Stremio Premium account whose board was arranged in Stremio (stremio-core's
+                # premiumPrefs.catalogWeights): the catalog add-on's series list (weight id 2) hidden and first, its
+                # movie list (1) renamed
+                user['premium_expire'] = '2099-01-01T00:00:00.000Z'
+                user['premiumPrefs'] = {'catalogWeights': {'board': [-2, [1, 'My films']], 'search': [], 'streams': []}}
+            return self.reply_json(200, {'result': user})
         if method == 'logout':
             with LOCK:
                 STREMIO['sessions'].discard(req.get('authKey'))
@@ -518,6 +594,24 @@ class Handler(BaseHTTPRequestHandler):
                             'behaviorHints': {'configurable': True, 'configurationRequired': True}}),
                 {'transportUrl': origin + '/addonmulti/manifest.json', 'manifest': None},   # damaged: skipped
             ]
+            if STATE['stremio_changed']:
+                # NEXT4 §9: the account changed on another device: the catalog add-on updated under the same address
+                # (version 1.1.0), the streams add-on replaced by a reconfigured one (its configuration is in its
+                # address, as Torrentio's), the subtitles add-on removed
+                addons[0]['manifest'] = dict(meta_manifest, version='1.1.0')
+                addons[1] = descriptor(origin + '/addonmany/cfg=hevc|sort=size/manifest.json',
+                                       {'id': 'org.example.many', 'version': '2.0.0', 'name': 'Many streams',
+                                        'catalogs': [], 'resources': ['stream'], 'types': ['movie', 'series'],
+                                        'idPrefixes': ['tt']})
+                del addons[2]
+            if STATE['stremio_reordered']:
+                addons = list(reversed(addons))   # NATIVE6: the add-ons reordered on another device
+            if STATE['stremio_discovery']:
+                addons = disc_addons(origin)
+            if STATE['stremio_discovery_big']:
+                # NATIVE6: V7's bound, 100 add-ons (the discovery account and 59 more catalog add-ons)
+                addons = disc_addons(origin) + [disc_addon(origin, 'cat%d' % i, disc_catalog_manifest(i))
+                                                for i in range(31, 90)]
             if os.environ.get('STREMIO_STANDIN_ADDONS'):
                 with open(os.environ['STREMIO_STANDIN_ADDONS'], encoding='utf-8') as f:
                     addons = json.load(f)
@@ -718,6 +812,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         variant = parts[0]
         rest = parts[1:]
+        if variant == 'addondisc':
+            self.serve_discovery(rest)
+            return
         if rest == ['manifest.json'] and variant == 'addonbad':
             self.reply_json(200, {'name': 'Broken', 'catalogs': 'none'})
             return
@@ -855,6 +952,31 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.reply_status(404)
             return
+        if variant == 'addonmany':
+            # NEXT4 §8: an add-on answering 750 torrents and 50 direct streams (more than V7's old cap of 60);
+            # its configuration segment (cfg=...) is part of the address, as a configured Torrentio's
+            if rest and rest[0].startswith('cfg='):
+                rest = rest[1:]
+            if rest == ['manifest.json']:
+                self.reply_json(200, {'id': 'org.example.many', 'version': '2.0.0', 'name': 'Many streams',
+                                      'catalogs': [], 'resources': ['stream'], 'types': ['movie', 'series'],
+                                      'idPrefixes': ['tt']})
+            elif len(rest) == 3 and rest[0] == 'stream':
+                resolutions = ('2160p', '1080p', '720p', '480p', '')
+                streams = []
+                for i in range(800):
+                    r = resolutions[i % 5]
+                    if i < 750:
+                        streams.append({'name': 'Many\n' + r, 'title': 'Film.2001.%s.WEB-DL-GRP%d' % (r, i),
+                                        'infoHash': '%040x' % (i + 1), 'fileIdx': 0,
+                                        'behaviorHints': {'bingeGroup': 'many|' + r}})
+                    else:
+                        streams.append({'name': 'Many direct ' + r, 'title': 'Film.2001.%s.mkv' % r,
+                                        'url': 'https://cdn.example.invalid/many/%d.mkv' % i})
+                self.reply_json(200, {'streams': streams})
+            else:
+                self.reply_status(404)
+            return
         if variant == 'addonstreams':
             origin = 'http://%s:%d' % self.server.server_address
             if rest == ['manifest.json']:
@@ -887,6 +1009,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if variant == 'addonmeta' and rest and rest[0] == 'stream':
             self.reply_status(404)
+            return
+        if variant == 'addoncfg' and len(rest) == 3 and rest[0] == 'stream':
+            # NATIVE6: asked although its manifest says configurationRequired (stremio-core asks it): not configured,
+            # it answers with nothing
+            self.reply_json(200, {'streams': []})
             return
         if rest == ['manifest.json'] and variant == 'addonmeta':
             self.reply_json(200, {'id': 'org.example.meta', 'version': '1.0.0', 'name': 'Test catalog',
@@ -952,6 +1079,78 @@ class Handler(BaseHTTPRequestHandler):
                  'subtitles': [{'id': 's1', 'url': origin + '/addonsubs/file/tr.srt', 'lang': 'tur'}]}]})
             return
         self.reply_status(404)
+
+    def serve_discovery(self, rest):
+        origin = 'http://%s:%d' % self.server.server_address
+        name = rest[0] if rest else ''
+        rest = rest[1:]
+        if name == 'cfg=abc':
+            name, rest = (rest[0], rest[1:]) if rest else ('', [])
+        if rest == ['manifest.json']:
+            if name.startswith('cat'):
+                self.reply_json(200, disc_catalog_manifest(int(name[3:])))
+            else:
+                self.reply_json(200, disc_stream_manifest(name))
+            return
+        if len(rest) == 3 and rest[0] == 'meta' and name == 'cat1':
+            item = rest[2][:-5]
+            if rest[1] == 'movie':
+                meta = {'id': item, 'type': 'movie', 'name': 'Film', 'runtime': '90 min'}
+                if item == 'tt3000001':   # its one video lists a stream of its own (inline)
+                    meta['videos'] = [{'id': item, 'title': 'Film', 'released': '2001-01-01T00:00:00.000Z',
+                                       'streams': [{'url': origin + '/plain/movie/u/p/3000.mkv?inline=1',
+                                                    'name': 'Inline'}]}]
+                self.reply_json(200, {'meta': meta})
+            else:
+                self.reply_json(200, {'meta': {'id': item, 'type': 'series', 'name': 'Show', 'videos': [
+                    {'id': '%s:1:%d' % (item, e), 'title': 'Episode %d' % e, 'season': 1, 'episode': e}
+                    for e in (1, 2)]}})
+            return
+        if len(rest) == 3 and rest[0] == 'catalog' and name.startswith('cat'):
+            # NATIVE6: a catalog add-on's one catalog (100 films, the same ids for every add-on)
+            time.sleep(DISC_CATALOG_DELAY)
+            self.reply_json(200, {'metas': [{'id': 'tt%07d' % (1000000 + k), 'type': 'movie', 'name': 'Film %d' % k,
+                                             'poster': origin + '/art/%d.jpg' % k} for k in range(100)]})
+            return
+        if not (len(rest) == 3 and rest[0] == 'stream'):
+            self.reply_status(404)
+            return
+        time.sleep(DISC_DELAY.get(name, 0.0))
+        if name == 'fail':
+            self.reply_status(500)
+            return
+        if name == 'html':
+            body = b'<!DOCTYPE html><html><body>Rate limited</body></html>'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if name == 'reset':
+            self.reset_connection()
+            return
+        streams = {
+            'tor1': [{'infoHash': DISC_SHARED, 'fileIdx': 0, 'name': 'Tor1\n1080p', 'title': 'Film.2001.1080p.WEB-DL',
+                      'sources': ['tracker:udp://tracker.example.invalid:1337/announce']},
+                     {'infoHash': DISC_SHARED, 'fileIdx': 1, 'name': 'Tor1\n1080p', 'title': 'Film.2001.Extras.1080p'},
+                     {'infoHash': DISC_U1, 'name': 'Tor1\n720p', 'title': 'Film.2001.720p.WEB'}],
+            'tor2': [{'infoHash': DISC_SHARED, 'fileIdx': 0, 'name': 'Tor2\n1080p', 'title': 'Film.2001.1080p.WEB-DL',
+                      'sources': ['tracker:udp://tracker2.example.invalid:6969/announce']},
+                     {'infoHash': DISC_U2, 'fileIdx': 2, 'name': 'Tor2\n2160p', 'title': 'Film.2001.2160p.HEVC'},
+                     {'url': 'magnet:?xt=urn:btih:%s&dn=Film.2001.480p' % DISC_U3, 'name': 'Tor2\n480p'},
+                     {'infoHash': DISC_U1.upper(), 'name': 'Tor2\n720p', 'title': 'Film.2001.720p.WEB'}],
+            'slow': [{'url': origin + '/plain/movie/u/p/3000.mkv?slow=1', 'name': 'Slow 1080p'},
+                     {'url': origin + '/plain/movie/u/p/3000.mkv?slow=2', 'name': 'Slow 720p'}],
+            'prefixes': [{'url': origin + '/plain/movie/u/p/3000.mkv?prefixes=1', 'name': 'Prefixes 1080p'}],
+            'ytonly': [{'ytId': 'aaaaaaaaaaa', 'name': 'Trailer'}, {'externalUrl': 'https://watch.example.invalid/x'}],
+            'late': [{'infoHash': DISC_U4, 'fileIdx': 0, 'name': 'Late\n1080p', 'title': 'Film.2001.1080p.BluRay'}],
+            'kitsu': [{'url': origin + '/plain/movie/u/p/3000.mkv?kitsu=1', 'name': 'Never for tt'}],
+        }.get(name)
+        if streams is None:
+            self.reply_status(404)
+            return
+        self.reply_json(200, {'streams': streams})
 
     def send_chunked(self, body, size=4096):
         self.send_header('Transfer-Encoding', 'chunked')

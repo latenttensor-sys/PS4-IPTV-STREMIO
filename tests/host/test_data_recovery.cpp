@@ -401,3 +401,44 @@ TEST(data_log_folder_unwritable) {
     diag::shutdown();
     CHECK(read(dir + "logs2/log.txt").find("log-writable-again") != std::string::npos);
 }
+
+// A save ended between writeFileAtomic's two renames (the PS4's close from the system menu ends the process at any
+// instant, without notice): only <file>.bak and <file>.tmp are left. The stores that do not read .bak themselves put
+// the previous version back (fs::restoreInterruptedSave) instead of starting empty.
+TEST(data_save_interrupted_between_renames_keeps_the_previous_version) {
+    std::string dir = freshDir("interrupted-save");
+    const std::string file = dir + "data.json";
+    CHECK(fs::writeFileAtomic(file, "one"));
+    CHECK(fs::writeFileAtomic(file, "two"));   // data.json = two, data.json.bak = one
+    // simulate the end between the renames of the third save: data.json moved to .bak, the new one still .tmp
+    CHECK(std::rename(file.c_str(), (file + ".bak").c_str()) == 0);
+    CHECK(fs::writeFileReplace(file + ".tmp", "three"));
+    CHECK(!fs::exists(file));
+    CHECK(fs::restoreInterruptedSave(file));
+    std::string text;
+    CHECK(fs::readFile(file, text, 100) && text == "two");   // the last complete save before the interrupted one
+    CHECK(!fs::restoreInterruptedSave(file));                 // nothing to do once the file is there
+    CHECK(!fs::restoreInterruptedSave(dir + "never-saved.json"));
+    CHECK(fs::writeFileAtomic(file, "four"));                 // the next save goes on normally
+    CHECK(fs::readFile(file, text, 100) && text == "four");
+
+    // a user playlist: listed (and readable) again after an interrupted save
+    const std::string pl = dir + "lists/";
+    fs::ensureDir(pl);
+    userpl::Playlist p;
+    p.path = pl + "sports.m3u";
+    p.title = "Sports";
+    userpl::Entry e;
+    e.name = "One";
+    e.url = "http://example.invalid/1.ts";
+    p.entries.push_back(e);
+    std::string err;
+    CHECK(userpl::save(p, err));
+    CHECK(userpl::save(p, err));
+    CHECK(std::rename(p.path.c_str(), (p.path + ".bak").c_str()) == 0);
+    std::vector<userpl::Summary> all = userpl::list(pl);
+    CHECK_EQ(all.size(), (size_t) 1);
+    CHECK(!all.empty() && all[0].entries == 1 && all[0].title == "Sports");
+    userpl::Playlist back;
+    CHECK(userpl::load(p.path, back, err) && back.entries.size() == 1);
+}

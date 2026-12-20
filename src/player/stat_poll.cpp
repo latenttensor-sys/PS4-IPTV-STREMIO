@@ -10,7 +10,7 @@ namespace {
     // the low byte of a question's number; the rest is its batch
     enum Id : uint64_t {
         Hwdec, AudioOutput, SubText, OutputRate, OutputChannels, DroppedFrames, DecoderDrops, CacheSpeed,
-        TimePos, CacheSeconds, VideoBitrate, FilterFps, AvSync, AudioPts, Interlaced
+        TimePos, CacheSeconds, VideoBitrate, FilterFps, AvSync, AudioPts, Interlaced, CacheState
     };
 
     struct Question {
@@ -26,6 +26,7 @@ namespace {
             {OutputChannels, "audio-out-params/channel-count", MPV_FORMAT_INT64},
             {TimePos, "time-pos", MPV_FORMAT_DOUBLE},
             {CacheSeconds, "demuxer-cache-duration", MPV_FORMAT_DOUBLE},
+            {CacheState, "demuxer-cache-state", MPV_FORMAT_NODE},   // §8: the buffered ranges, mpv's own
             {DroppedFrames, "frame-drop-count", MPV_FORMAT_INT64},
             {DecoderDrops, "decoder-frame-drop-count", MPV_FORMAT_INT64},
             {VideoBitrate, "video-bitrate", MPV_FORMAT_DOUBLE},
@@ -102,6 +103,14 @@ bool StatPoll::reply(const mpv_event *e) {
             case AvSync: real(incoming.avSync); break;
             case AudioPts: real(incoming.audioPts); break;
             case Interlaced: flag(incoming.interlaced); break;
+            case CacheState:
+                if (p->format == MPV_FORMAT_NODE) {
+                    bufferstate::CacheState c;
+                    if (bufferstate::fromNode(*static_cast<const mpv_node *>(p->data), c)) {
+                        incoming.cache = std::move(c);
+                    }
+                }
+                break;
             default: break;
         }
     }

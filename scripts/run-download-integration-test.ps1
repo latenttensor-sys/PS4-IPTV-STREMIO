@@ -32,7 +32,7 @@ $h = "$RepoRoot\tests\host"
 $sources = @("$h\test_main.cpp", "$h\download_it.cpp",
     "$s\downloads\curl_transport.cpp", "$s\downloads\download_manager.cpp", "$s\downloads\download_model.cpp",
     "$s\downloads\part_file.cpp", "$s\platform\fs.cpp", "$s\platform\log.cpp", "$s\platform\redact.cpp",
-    "$s\core\json.cpp", "$s\core\utf8.cpp", "$s\i18n\i18n.cpp", "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp")
+    "$s\core\json.cpp", "$s\core\utf8.cpp", "$s\i18n\i18n.cpp", "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp", "$s\i18n\strings_es.cpp", "$s\i18n\strings_fr.cpp", "$s\i18n\strings_de.cpp", "$s\i18n\strings_pt.cpp", "$s\i18n\strings_ru.cpp")
 $obj = Join-Path $Out 'obj-download_it'
 New-Item -ItemType Directory -Force $obj | Out-Null
 $src = ($sources | ForEach-Object { "`"$_`"" }) -join ' '
@@ -45,7 +45,7 @@ $m3uSources = @("$h\test_main.cpp", "$h\m3u_it.cpp", "$s\app\m3u_service.cpp", "
     "$s\network\jobs.cpp", "$s\iptv\m3u.cpp", "$s\iptv\catalog.cpp", "$s\iptv\search_index.cpp", "$s\iptv\xtream.cpp",
     "$s\storage\catalog_cache.cpp", "$s\platform\fs.cpp", "$s\platform\log.cpp", "$s\platform\redact.cpp",
     "$s\platform\clock.cpp", "$s\core\json.cpp", "$s\core\utf8.cpp", "$s\core\url.cpp", "$s\i18n\i18n.cpp",
-    "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp")
+    "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp", "$s\i18n\strings_es.cpp", "$s\i18n\strings_fr.cpp", "$s\i18n\strings_de.cpp", "$s\i18n\strings_pt.cpp", "$s\i18n\strings_ru.cpp")
 $m3uObj = Join-Path $Out 'obj-m3u_it'
 New-Item -ItemType Directory -Force $m3uObj | Out-Null
 $m3uSrc = ($m3uSources | ForEach-Object { "`"$_`"" }) -join ' '

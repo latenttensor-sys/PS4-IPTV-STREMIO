@@ -71,9 +71,11 @@ namespace hub {
         if (a.localOnly) {
             return "stremio.addon_local_only";
         }
-        if (a.configurationRequired) {
-            return "stremio.addon_needs_configuration";
-        }
+        // NATIVE6: configurationRequired no longer leaves an add-on out. stremio-core asks every installed add-on whose
+        // manifest supports the resource for the type and id (AggrRequest::AllOfResource: is_resource_supported only),
+        // and several configured add-ons (their configuration in their address, often torrent add-ons) keep the flag
+        // in the manifest the account saved: V7 never asked them while the user's TV and phone listed their sources.
+        // An add-on that really needs configuring answers with nothing or an error, shown as such per title.
         if (!a.manifestJson.empty() && a.other) {
             return "stremio.addon_other_content";
         }
@@ -82,6 +84,10 @@ namespace hub {
 
     bool active(const Addon &a) {
         return a.enabled && unusableReason(a).empty();
+    }
+
+    std::string configurationNote(const Addon &a) {
+        return a.configurationRequired && a.origin == Origin::Console ? "stremio.addon_needs_configuration" : "";
     }
 
     void HubData::mergeAccount(const std::vector<stremio_api::Descriptor> &account, int *added, int *removed) {
@@ -150,6 +156,18 @@ namespace hub {
         library.clear();
         pending.clear();
         syncedAt = 0;
+        accountId.clear();
+        boardWeights = stremio_order::Weights();
+    }
+
+    std::map<std::string, stremio_order::Look> HubData::boardLooks() const {
+        std::vector<stremio_order::AddonManifest> account;
+        for (const auto &a: addons) {
+            if (a.origin == Origin::Account) {
+                account.push_back({a.url, a.manifestJson});
+            }
+        }
+        return stremio_order::board(account, boardWeights);
     }
 
     bool HubData::addConsole(const std::string &url, const std::string &manifestJson) {
@@ -320,6 +338,15 @@ namespace hub {
         json::Value root = json::Value::makeObject();
         root.set("version", json::Value::makeInt(1));
         root.set("syncedAt", json::Value::makeInt(syncedAt));
+        if (!accountId.empty()) {
+            root.set("account", json::Value::makeString(accountId));   // NATIVE6
+        }
+        if (!boardWeights.board.empty()) {
+            json::Value order;
+            if (json::parse(stremio_order::toJson(boardWeights), order)) {
+                root.set("boardOrder", order);   // 1.1.0
+            }
+        }
         json::Value list = json::Value::makeArray();
         for (const auto &a: addons) {
             json::Value o = json::Value::makeObject();
@@ -362,6 +389,10 @@ namespace hub {
         }
         HubData d;
         d.syncedAt = root["syncedAt"].asInt(0);
+        d.accountId = root["account"].isString() ? root["account"].asString() : "";   // NATIVE6
+        if (root["boardOrder"].isArray()) {
+            stremio_order::fromJson(json::write(root["boardOrder"], false), d.boardWeights);   // 1.1.0
+        }
         std::set<std::string> urls;
         for (const auto &o: root["addons"].items()) {
             Addon a;
@@ -395,6 +426,25 @@ namespace hub {
             return item.id;
         }
         return item.state.videoId;
+    }
+
+    std::vector<stremio_api::LibraryItem> stillNewer(const std::vector<stremio_api::LibraryItem> &pending,
+                                                     const std::vector<stremio_api::LibraryItem> &account) {
+        std::map<std::string, int64_t> theirs;
+        for (const auto &a: account) {
+            auto it = theirs.find(a.id);
+            if (it == theirs.end() || a.mtimeMs > it->second) {
+                theirs[a.id] = a.mtimeMs;
+            }
+        }
+        std::vector<stremio_api::LibraryItem> out;
+        for (const auto &p: pending) {
+            auto it = theirs.find(p.id);
+            if (it == theirs.end() || it->second / 1000 <= p.mtimeMs / 1000) {
+                out.push_back(p);
+            }
+        }
+        return out;
     }
 
     int importProgress(const std::vector<stremio_api::LibraryItem> &library, LibraryStore &store) {
@@ -458,6 +508,40 @@ namespace hub {
             taken++;
         }
         return taken;
+    }
+
+    int importEnded(const std::vector<stremio_api::LibraryItem> &library, LibraryStore &store) {
+        if (store.profileId() != iptv::ADDON_LIBRARY_ID) {
+            return 0;
+        }
+        int changed = 0;
+        for (const auto &i: library) {
+            if ((i.type != "movie" && i.type != "series") || stremio_api::inContinueWatching(i) || i.mtimeMs <= 0) {
+                continue;
+            }
+            const bool movie = i.type == "movie";
+            const iptv::ContentType type = movie ? iptv::ContentType::Movie : iptv::ContentType::Series;
+            const HistoryEntry *mine = movie ? store.progressOf(type, i.id) : store.seriesContinueEntry(i.id);
+            if (mine == nullptr || !progress::continueEligible(*mine) || store.isDismissed(type, mine->id)) {
+                continue;   // nothing of it in the console's Continue Watching
+            }
+            if (i.mtimeMs / 1000 <= mine->watchedAt) {
+                continue;   // played here after (or when) the account's copy changed: the console's stays
+            }
+            const int64_t lastWatched = i.state.lastWatchedMs / 1000;
+            if (movie && i.state.timesWatched > 0 && lastWatched > mine->watchedAt) {
+                HistoryEntry e = *mine;   // watched on another device: recorded as watched then
+                e.watchedAt = lastWatched;
+                e.duration = e.duration > 0 ? e.duration : (double) i.state.duration / 1000.0;
+                e.position = e.duration;
+                e.watched = true;
+                store.updateProgress(e);
+            } else {
+                store.dismissFromContinueWatching(type, mine->id);
+            }
+            changed++;
+        }
+        return changed;
     }
 
     void libraryMovies(const HubData &d, const std::string &categoryId, std::vector<iptv::Movie> &out) {

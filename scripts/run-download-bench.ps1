@@ -38,7 +38,7 @@ $s = "$RepoRoot\src"
 $sources = @("$RepoRoot\tests\host\download_bench.cpp",
     "$s\downloads\curl_transport.cpp", "$s\downloads\download_manager.cpp", "$s\downloads\download_model.cpp",
     "$s\downloads\part_file.cpp", "$s\platform\fs.cpp", "$s\platform\log.cpp", "$s\platform\redact.cpp",
-    "$s\core\json.cpp", "$s\core\utf8.cpp", "$s\i18n\i18n.cpp", "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp")
+    "$s\core\json.cpp", "$s\core\utf8.cpp", "$s\i18n\i18n.cpp", "$s\i18n\strings_en.cpp", "$s\i18n\strings_tr.cpp", "$s\i18n\strings_es.cpp", "$s\i18n\strings_fr.cpp", "$s\i18n\strings_de.cpp", "$s\i18n\strings_pt.cpp", "$s\i18n\strings_ru.cpp")
 $obj = Join-Path $Out 'obj-download_bench'
 New-Item -ItemType Directory -Force $obj | Out-Null
 $src = ($sources | ForEach-Object { "`"$_`"" }) -join ' '

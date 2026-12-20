@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -545,4 +547,70 @@ TEST(restoration_in_the_session_every_picture_or_none) {
               && twin.calls == calls + 30);
     }
     Control::get().setRestorer(nullptr);
+}
+
+// Next cycle §12 (owner 2026-12-15: keep what is reliable at other speeds). The filter plans in screen time: at 0.5x a
+// 24 fps film gets twice the pictures between its sources (the same number a second on the screen), at 1.25x it shows
+// 30 a second (smoothed like a 30 fps film at 1x), from 1.5x it is not smoothed (as a fast source at 1x).
+// Restoration stays while fps * speed <= MAX_RESTORE_RATE.
+TEST(enhance_session_follows_the_playback_speed) {
+    CHECK(smoothAtSpeed(24, 0.5) && smoothAtSpeed(24, 1.25) && !smoothAtSpeed(24, 1.5) && !smoothAtSpeed(30, 1.25));
+    CHECK(restoreAtSpeed(30, 2) && restoreAtSpeed(25, 2) && !restoreAtSpeed(60, 1.25) && restoreAtSpeed(0, 4));
+    CHECK(sanePlaybackSpeed(std::nan("")) == 1 && sanePlaybackSpeed(100) == 1 && sanePlaybackSpeed(0.5) == 0.5);
+    TaskPool pool(2);
+    World world(320, 180);
+    std::map<double, size_t> outputs;
+    for (double speed: {1.0, 0.5, 1.25, 2.0}) {
+        begin(wish(Smooth::Fixed60, true));
+        Control::get().setSpeed(speed);
+        auto out = play(world, pool, 24, 48, [](int) {});
+        Stats st = Control::get().stats();
+        CHECK(inOrder(out) && st.input == 48 && st.output == out.size() && st.speed == speed);
+        CHECK(st.restored + st.clean == 48 && st.unrestored == 0 && !st.speedLimited);   // restoration at every speed
+        outputs[speed] = out.size();
+        // every source picture at its own time
+        int found = 0;
+        for (int n = 0; n < 48; n++) {
+            found += std::any_of(out.begin(), out.end(), [&](const Shown &s) { return std::fabs(s.time - n / 24.0) < 1e-9; });
+        }
+        CHECK(speed == 1.0 || speed == 0.5 || found == 48);   // 24 -> 60: only those on the screen's moments
+        if (speed == 2.0) {
+            CHECK(st.generated == 0 && out.size() == 48 && st.idle == Idle::AlreadySmooth);
+        } else {
+            CHECK(st.generated > 0);
+            // the made pictures are a screen period apart in screen time: (media gap) / speed ~ 1 / 59.94 (or the
+            // even cadence of 30 -> 60 at 1.25x)
+            double longest = 0;
+            size_t at = 0;
+            for (size_t i = 12; i < out.size(); i++) {   // after the start (the pace is not known for 3 pictures)
+                const double gap = (out[i].time - out[i - 1].time) / speed;
+                if (gap > longest) {
+                    longest = gap;
+                    at = i;
+                }
+            }
+            if (!(longest < 1 / 59.94 * 1.5)) {
+                std::printf("    speed %.2f: %zu outputs, longest screen gap %.4f s at %zu\n", speed, out.size(), longest, at);
+            }
+            CHECK(longest < 1 / 59.94 * 1.5);
+        }
+    }
+    CHECK(outputs[0.5] > outputs[1.0] * 18 / 10 && outputs[0.5] < outputs[1.0] * 22 / 10);   // about twice
+    CHECK(outputs[1.25] < outputs[1.0] && outputs[1.25] > 48);
+    // a 60 fps source at 1.25x: 75 pictures a second is above what restoration gets at 1x: it pauses (logged once)
+    begin(wish(Smooth::Off, true));
+    Control::get().setSpeed(1.25);
+    auto out = play(world, pool, 60, 60, [](int) {});
+    Stats st = Control::get().stats();
+    CHECK(inOrder(out) && out.size() == 60 && st.speedLimited && st.restored + st.clean < 10 && st.unrestored == 0);
+    // a speed change in the middle: in order, nothing lost
+    begin(wish(Smooth::Fixed60, true));
+    Control::get().setSpeed(1);
+    out = play(world, pool, 24, 48, [](int n) {
+        if (n == 20) Control::get().setSpeed(0.5);
+        if (n == 35) Control::get().setSpeed(1);
+    });
+    st = Control::get().stats();
+    CHECK(inOrder(out) && st.input == 48 && st.output == out.size() && st.generated > 0);
+    Control::get().setSpeed(1);
 }

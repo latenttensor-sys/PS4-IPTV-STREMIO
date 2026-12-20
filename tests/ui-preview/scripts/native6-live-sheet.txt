@@ -1,0 +1,19 @@
+# NATIVE6: the source sheet lists the add-ons answering after it opened (PREVIEW_STREAM_DELAY_A=6, stremio)
+wait 7
+press up 1
+press right 1
+press x 1
+wait 5
+press down 1
+press x 1
+wait 2
+press right 1
+press x 1
+wait 0.6
+shot live-0-open
+press down 1
+wait 0.3
+shot live-1-focused
+wait 7
+shot live-2-after
+quit

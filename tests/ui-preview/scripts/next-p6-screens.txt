@@ -1,0 +1,41 @@
+# P6 §10: the main screens in one language: the sections (R1), a film's details, the player's options and info
+wait 6
+press r1 1
+wait 3
+shot 11-discover
+press r1 1
+wait 3
+shot 12-live
+press r1 1
+wait 3
+shot 13-movies
+press down 1
+wait 0.5
+press x 1
+wait 3
+shot 14-movie-details
+press o 1
+wait 1
+press r1 1
+wait 3
+shot 15-series
+press r1 1
+wait 3
+shot 16-local
+press triangle 1
+wait 2
+shot 17-search
+press o 1
+wait 1
+press l1 4
+wait 3
+press down 1
+wait 0.5
+press x 1
+wait 8
+press options 1
+wait 1
+shot 18-player-options
+press o 1
+wait 1
+quit

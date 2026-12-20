@@ -96,12 +96,12 @@ TEST(settings_roundtrip_and_defaults) {
     CHECK(s.load());
     CHECK(s.get().streamFormat == StreamFormat::Auto);
     s.get().streamFormat = StreamFormat::Hls;
-    s.get().showTechnicalInfo = true;
+    s.get().showTechnicalInfo = true;   // NATIVE6: fixed off (no row): not stored
     CHECK(s.save());
     SettingsStore t(dir);
     CHECK(t.load());
     CHECK(t.get().streamFormat == StreamFormat::Hls);
-    CHECK(t.get().showTechnicalInfo);
+    CHECK(!t.get().showTechnicalInfo);
     CHECK(t.get().resumeVod);
     SettingsStore u(dir);
     CHECK(u.deserialize("{\"version\":1,\"unknownKey\":5}", nullptr));
@@ -143,11 +143,11 @@ TEST(settings_accent_color_persistence_and_migration) {
     CHECK_EQ(old.get().accentColor, std::string("white"));
     CHECK(old.get().streamFormat == StreamFormat::Hls);
     CHECK(old.get().stability == StabilityPreset::Balanced);   // NG15: buffering is fixed (the stored value is kept out)
-    CHECK(!old.get().retryOnStall);
+    CHECK(old.get().retryOnStall);   // NATIVE6: fixed on (an older "false" is not read)
     CHECK_EQ(old.get().audioLanguage, std::string("tur"));
     CHECK(old.get().subtitleMode == tracks::SubtitleMode::Always);
     CHECK_EQ(old.get().subtitleStyle[substyle::Size], 3);   // "large" (NG16-FIX1 scale)
-    CHECK(!old.get().smoothScrolling);
+    CHECK(old.get().smoothScrolling);   // NATIVE6: fixed on (an older "false" is not read)
     CHECK_EQ(old.get().zoomPercent, 110);
     CHECK_EQ(old.get().language, std::string("tr"));
     CHECK_EQ(old.get().sortOrders.size(), (size_t) 1);

@@ -82,6 +82,19 @@ namespace reportstore {
     int pruneLocal(const std::string &reportsDir, size_t keep, int64_t maxBytes = INT64_MAX,
                    size_t keepCaptures = SIZE_MAX, int64_t captureBytes = INT64_MAX);
 
+    // NEXT4 §10: the same walk, deleting nothing ("Do not automatically delete historical reports"): what the console
+    // holds and how much of it is over the budget pruneLocal would apply. V7 itself only calls this one now.
+    struct Budget {
+        int files = 0;            // reports and capture ZIPs in the folder
+        int64_t bytes = 0;
+        int over = 0;             // over the budget (kept)
+        int64_t overBytes = 0;
+        int removed = 0;          // pruneLocal only
+    };
+
+    Budget localBudget(const std::string &reportsDir, size_t keep, int64_t maxBytes = INT64_MAX,
+                       size_t keepCaptures = SIZE_MAX, int64_t captureBytes = INT64_MAX);
+
     // NG18-FIX3: the standalone USB export test (Validation: L2; no playback). A small and a large stored ZIP of test
     // data are each saved on the console and copied to the first USB drive exactly as a report is (saveLocal +
     // copyToUsb), with sizes, SHA-256, timings, free space and any failure's step, errno and byte offset in the notes.

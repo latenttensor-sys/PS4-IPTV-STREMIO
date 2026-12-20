@@ -95,6 +95,10 @@ namespace dl {
         std::string torrent;
         int torrentFile = -1;
         std::string torrentName;      // the file name the add-on gave ("" = none)
+        // §4 (next cycle): what the source list said about the stream the viewer picked (shown in Downloads; never
+        // an address). "" = an older download or an HTTP one
+        std::string sourceLabel;      // "1080p · HEVC · ≈ 4 Mbit/s"
+        std::string sourceDetail;     // "Torrentio · TR dub · 2.1 GB · WEB-DL"
 
         bool isTorrent() const { return !torrent.empty(); }
     };

@@ -44,6 +44,6 @@
 #define CL_HDR 2u         /* PQ or HLG: tone mapped */
 #define CL_HLG 4u         /* HLG: the OOTF */
 #define CL_DITHER 8u      /* ordered dither to 8 bits */
-#define CL_PLAIN 16u      /* NG28, colourFit only: no colour mapping, the samples averaged and reduced to 8 bits */
+#define CL_PLAIN 16u      /* NG28 (colourFit), NATIVE5 (colourConvert too): no colour mapping, the samples (averaged) reduced to 8 bits */
 
 #endif /* V7_COLOUR_LAYOUT_H */

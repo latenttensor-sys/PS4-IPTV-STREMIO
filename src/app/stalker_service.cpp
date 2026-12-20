@@ -49,6 +49,9 @@ namespace {
     const char *const CACHE_SERIES = "stalker_series";
     const char *const CACHE_SERIES_CATS = "stalker_series_categories";
     const int LIVE_MAX_PAGES = 400;
+    // §7: genres the channel list left empty are read from their own list (get_ordered_list&genre=<id>), at most
+    // this many requests in all: a portal with hundreds of empty genres still signs in in bounded time
+    const int EMPTY_GENRE_REQUESTS = 120;
     const int SEASON_MAX_PAGES = 20;
 
     enum class Fail {
@@ -542,6 +545,68 @@ CancelToken StalkerService::authenticate(const Profile &profile, sources::AuthCa
     });
 }
 
+namespace {
+
+    // §7 (next cycle). A portal's whole-list answers (get_all_channels, get_ordered_list&genre=*) may leave out the
+    // channels of some genres while get_genres still lists them: Ministra-style portals keep "censored" (adult)
+    // channels out of the whole list and send them for their own genre, leaving the parental lock to the box.
+    // Before, such a genre showed 0 channels. Each genre with no channel is now asked for its own paged list. What
+    // the portal refuses stays out (nothing is unlocked or guessed); every request uses the account's own session.
+    // Only genre ids and counts are logged.
+    void fillEmptyGenres(StalkerService::Session &s, const CancelToken &token, sources::LiveOutcome &out) {
+        std::set<std::string> filled;
+        for (const auto &c: out.channels) {
+            filled.insert(c.categoryId);
+        }
+        int requests = 0, genres = 0, added = 0;
+        for (const auto &cat: out.categories) {
+            if (filled.count(cat.id) != 0 || cat.id.empty() || cat.id == "*") {
+                continue;
+            }
+            genres++;
+            int got = 0;
+            for (int page = 1; page <= LIVE_MAX_PAGES && requests < EMPTY_GENRE_REQUESTS; page++) {
+                if (token.canceled()) {
+                    return;
+                }
+                requests++;
+                Call pc = request(s, "itv", "get_ordered_list", "&genre=" + url::encode(cat.id)
+                                                                 + "&fav=0&sortby=number&p=" + std::to_string(page), token);
+                stalker::Page info;
+                std::string err;
+                size_t before = out.channels.size();
+                if (pc.fail != Fail::None
+                    || !stalker::parseChannels(pc.response.body, originOf(s), out.channels, &info, err)) {
+                    LOG_W("stalker", "live genre %s page %d unreadable (%s)", cat.id.c_str(), page,
+                          pc.fail == Fail::None ? err.c_str() : "request failed");
+                    break;
+                }
+                // a portal that ignores the genre answers with channels already listed: nothing new, stop
+                for (size_t i = before; i < out.channels.size(); i++) {
+                    out.channels[i].categoryId = cat.id;   // asked for this genre: it belongs here
+                }
+                got += (int) (out.channels.size() - before);
+                int done = (page - 1) * std::max(1, info.perPage) + info.count;
+                if (info.count == 0 || out.channels.size() == before
+                    || (info.totalItems >= 0 && done >= info.totalItems)) {
+                    break;
+                }
+            }
+            added += got;
+            LOG_I("stalker", "live genre %s: empty in the channel list, %d channels from its own list", cat.id.c_str(),
+                  got);
+            if (requests >= EMPTY_GENRE_REQUESTS) {
+                LOG_W("stalker", "live: empty-genre request budget (%d) used up", EMPTY_GENRE_REQUESTS);
+                break;
+            }
+        }
+        if (genres > 0) {
+            LOG_I("stalker", "live: %d empty genres, %d channels added in %d requests", genres, added, requests);
+        }
+    }
+
+}
+
 CancelToken StalkerService::loadLive(const Profile &profile, const std::string &dataDir, sources::LiveCallback callback,
                                      bool cacheOnly) {
     auto out = std::make_shared<sources::LiveOutcome>();
@@ -584,6 +649,9 @@ CancelToken StalkerService::loadLive(const Profile &profile, const std::string &
                         }
                     }
                 }
+            }
+            if (ok && !token.canceled()) {
+                fillEmptyGenres(*s, token, *out);
             }
             if (token.canceled()) {
                 return;

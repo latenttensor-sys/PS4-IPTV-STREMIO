@@ -7,7 +7,8 @@
 // session. A request the portal rejects as unauthorized triggers one new handshake and is retried once. Tokens,
 // the MAC address and the device ids are registered with the log redactor and never logged.
 //
-// Catalogs: Live TV comes from get_all_channels (one call; paged get_ordered_list when a portal lacks it). Movies
+// Catalogs: Live TV comes from get_all_channels (one call; paged get_ordered_list when a portal lacks it); a genre
+// left empty by that list (adult genres of Ministra-style portals) is read from its own paged list. Movies
 // and Series are paged lists (typically 14 entries per page), read category by category up to MAX_PAGES pages per
 // section, then kept as a saved copy like Xtream lists and refreshed in the background when older than a day.
 // Movie and series details come from the list entries themselves (portals have no detail call); seasons and

@@ -110,8 +110,11 @@ int main(int argc, char **argv) {
             missing++;
             continue;
         }
-        Effort eff = effortOf((Quality) e.quality);
+        // NATIVE5-FIX1: quality + 100: the pair was made by NATIVE4's engine (the motion engine stepped down)
+        const bool light = e.quality >= 100;
+        Effort eff = effortOf((Quality) (light ? e.quality - 100 : e.quality));
         eff.broadcast = broadcast;
+        if (light) eff.select = false;
         if (analysed != e.pair) {
             load(sa->bytes, a.image());
             load(sb->bytes, b.image());

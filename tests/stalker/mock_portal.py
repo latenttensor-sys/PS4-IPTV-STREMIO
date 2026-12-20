@@ -3,7 +3,8 @@
 
 Several portals, one port each (written as JSON to the port file):
 
-  ministra   API at /stalker_portal/server/load.php (Ministra 5 layout). get_all_channels, relative logos, the series
+  ministra   API at /stalker_portal/server/load.php (Ministra 5 layout). get_all_channels (without the censored
+             channels of genre 9, sent only for genre=9; genre 8 has no channel at all), relative logos, the series
              module (seasons -> episodes with their own cmd, and a series whose seasons list episode numbers), account
              end date. Tokens expire after EXPIRE_AFTER authorized requests (token renewal).
   classic    API at /portal.php. No get_all_channels (error answer): the paged itv list; JSON numbers instead of
@@ -63,6 +64,19 @@ class Portal:
                 ch["id"] = 100 + i              # numbers, not strings
                 ch["number"] = i
                 ch["tv_genre_id"] = 1 if i <= 15 else 2
+            out.append(ch)
+        return out
+
+    def adult_channels(self):
+        # §7: censored channels of the adult genre: left out of every whole list (get_all_channels, genre=*), sent
+        # only for their own genre, like Ministra-style portals do
+        out = []
+        for i in range(1, 5):
+            ch = {"id": str(200 + i), "name": "Gece %d" % i, "number": str(900 + i), "censored": "1",
+                  "cmd": "ffmpeg http://localhost/ch/%d_" % (200 + i), "tv_genre_id": "9", "logo": ""}
+            if self.name == "classic":
+                ch["id"] = 200 + i
+                ch["tv_genre_id"] = 9
             out.append(ch)
         return out
 
@@ -156,16 +170,21 @@ class Portal:
             return 200, '{"js":{"total_items":3,"data":[{"id":"1","name":"cut', "application/json"
         if t == "itv":
             if a == "get_genres":
-                g = [{"id": "*", "title": "All"}, {"id": "1", "title": "Haberler"}, {"id": "2", "title": "Spor"}]
+                g = [{"id": "*", "title": "All"}, {"id": "1", "title": "Haberler"}, {"id": "2", "title": "Spor"},
+                     {"id": "9", "title": "Yetişkin", "censored": "1"}, {"id": "8", "title": "Kapalı"}]
                 if self.name == "classic":
-                    g = [{"id": 1, "title": "Haberler"}, {"id": 2, "title": "Spor"}]
+                    g = [{"id": 1, "title": "Haberler"}, {"id": 2, "title": "Spor"}, {"id": 9, "title": "Yetişkin",
+                                                                                     "censored": 1}]
                 return 200, json.dumps({"js": g}), "application/json"
             if a == "get_all_channels":
                 if self.name == "classic":
                     return 200, json.dumps({"js": {"error": "unknown action"}}), "application/json"
                 return 200, json.dumps({"js": {"total_items": 30, "data": self.channels()}}), "application/json"
             if a == "get_ordered_list":
-                return 200, json.dumps(self.page(self.channels(), int(q.get("p", "1")))), "application/json"
+                genre = q.get("genre", "*")
+                items = (self.channels() if genre == "*" else self.adult_channels() if genre == "9" else
+                         [c for c in self.channels() if str(c["tv_genre_id"]) == genre])
+                return 200, json.dumps(self.page(items, int(q.get("p", "1")))), "application/json"
             if a == "create_link":
                 return self.link(q, "live", "ts")
         if t == "vod":

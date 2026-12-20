@@ -15,6 +15,11 @@
 // counts as a quiet end (3 in a row without a good session between = 2 points). 2 points pause the feature for this
 // start and the next; then it is tried again. The third pause in one build turns it off for that build (the next
 // build tries again). A session that ends normally clears the points. Pure logic: no files, no clock.
+//
+// NATIVE6 (owner's rule of 2026-12-19): hardware decoding has its own rule (judgeHardware), with no switch in the
+// settings: the 1st and 2nd failure in a row caused by its work leave it on at the next start; the 3rd turns to
+// software decoding for a few starts (3, then 6, then at most 12), after which it is tried again with one chance. A
+// steady session (300 pictures) that closes normally clears everything. Never off for good: no lock-out.
 
 #ifndef PS4IPTV_APP_CRASH_GUARD_H
 #define PS4IPTV_APP_CRASH_GUARD_H
@@ -34,6 +39,12 @@ namespace crashguard {
     constexpr int MAX_PAUSES = 3;      // the third pause of a build: off for that build
     constexpr int QUIET_ENDS = 3;      // steady-work ends in a row that count as a failure
 
+    // NATIVE6: hardware decoding (judgeHardware)
+    constexpr int HW_STRIKES = 3;      // failures in a row: the third turns to software decoding
+    constexpr int HW_HOLD_FIRST = 3;   // starts in software after the first fall-back (this one included)
+    constexpr int HW_HOLD_MAX = 12;    // the longest: each later fall-back doubles it up to this
+    constexpr int HW_STEADY_PICTURES = 300;   // a session this long that closes normally clears the failures
+
     // how the previous run of this build ended, from its lifecycle trace
     enum class End {
         OtherBuild,   // no earlier run of this build: a marker belongs to another build
@@ -46,7 +57,15 @@ namespace crashguard {
         End end = End::OtherBuild;
         bool labelled = false;     // the app labelled its state at least once (context records)
         uint32_t context = 0;      // the last label (exitflow::Context bits)
+        // NATIVE6: the first recorded fault: its signal (0 = an abort, a terminate or an assertion), the thread's role
+        // and its stage (exitflow::Role / Stage) at that moment
+        bool faulted = false;
+        uint32_t faultSignal = 0, faultRole = 0, faultStage = 0;
     };
+
+    // NATIVE6: a fault recorded by a thread that was not decoding: the main or a network thread, outside the native
+    // decoder's stages (a fault of the decoder's own thread, or of a thread without a role, may be the decoder's)
+    bool faultOutsideDecoder(const Trace &t);
 
     // a lifecycle trace's bytes (records of 20 bytes, platform/termination.cpp)
     Trace readTrace(const std::string &bytes);
@@ -69,7 +88,10 @@ namespace crashguard {
         int quiet = 0;          // steady-work ends in a row
         int pausedStarts = 0;   // later starts still to go without the feature
         int pauses = 0;         // in this build
-        bool off = false;       // for the rest of this build
+        bool off = false;       // for the rest of this build (never for hardware decoding: NATIVE6)
+        // NATIVE6: for hardware decoding (judgeHardware) `points` are its failures in a row, `pausedStarts` the starts
+        // still in software and `pauses` its fall-backs since the last steady session. NATIVE5-FIX6's "retry" (the
+        // user's switch in the settings) is gone: an old settings file's value is not read
 
         bool operator==(const Feature &o) const {
             return points == o.points && quiet == o.quiet && pausedStarts == o.pausedStarts && pauses == o.pauses
@@ -107,6 +129,21 @@ namespace crashguard {
 
     // the work ended normally (a session closed with pictures): points and quiet ends cleared. true = changed
     bool succeeded(Feature &f);
+
+    // NATIVE6: hardware decoding's judgement (see the top). Nothing against it: no marker, another build, a close, the
+    // system menu, a fault it had already handled, a broken connection (SIGPIPE: an older build's end, ignored since
+    // NATIVE5-FIX6) or a fault of a thread that was not decoding during a session. One failure: a crash in its work, an
+    // end during its set-up or early in a session, or the third quiet end in steady use in a row. The third failure in
+    // a row: Verdict::Paused, software for HW_HOLD_FIRST starts (doubled for each later fall-back, at most
+    // HW_HOLD_MAX); then tried again with one chance (a single failure falls back again). Never OffForBuild.
+    Judgement judgeHardware(Feature &f, const Trace &t, Work work, const Bits &bits);
+
+    // NATIVE6: a hardware session closed normally: `pictures` it decoded. A steady one (HW_STEADY_PICTURES) clears the
+    // failures, quiet ends and fall-backs; a shorter one only the quiet ends. true = changed
+    bool hardwareSucceeded(Feature &f, uint64_t pictures);
+
+    // NATIVE6: the starts in software after the n-th fall-back (1-based), this one included
+    int hardwareHold(int fallBacks);
 
     // the decoder marker's text -> what it was doing
     Work workOf(const std::string &marker, const char *beforeStep, const char *sessionPrefix);

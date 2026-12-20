@@ -3,7 +3,7 @@
 //
 // Top: the query in a full-width field. Left: a compact on-screen keyboard (typing searches as you go, 200 ms
 // after the last key). Right, owning the rest of the screen: All / Movies / Series / Live TV filters with their
-// counts (L1 / R1), the result count and the results with their type and poster / logo; before the first query
+// counts (L2 / R2; L1 / R1 are the navigation's, NEXT2 §5), the result count and the results with their type and poster / logo; before the first query
 // a short left-aligned instruction sits where the results will be. Geometry: ui/layout.h (layout::search). Opening Search loads the Movies / Series catalogs lazily
 // (saved copy first) when needed; results appear as each catalog becomes ready.
 //
@@ -56,6 +56,7 @@ namespace {
 
     class SearchScreen : public Screen, public ui::ListView::Adapter {
     public:
+        int navSection() const override { return (int) screens::Section::Search; }   // NEXT1-FIX1
         SearchScreen(App &a, int initialFilter) : Screen(a), keyboard("", 120, KeyboardModel::Layout::Search),
                                                   filter(initialFilter < 0 || initialFilter > 3 ? 0 : initialFilter) {
             playlist = app.session().profile.isPlaylist();
@@ -298,12 +299,17 @@ namespace {
 
         void handleInput(const InputEvent &e) override {
             switch (e.button) {
-                case PadButton::L1:
-                case PadButton::R1:
+                case PadButton::L2:
+                case PadButton::R2:
                     if (!e.repeat) {
-                        int n = (int) filters.size();
-                        int at = (int) (std::find(filters.begin(), filters.end(), filter) - filters.begin());
-                        setFilter(filters[(size_t) ((at + (e.button == PadButton::L1 ? n - 1 : 1)) % n)]);
+                        // NEXT2 §5: the filters, in the keyboard and in the results alike (L1 / R1 are the
+                        // navigation's, App::switchSection); they stop at their ends (NEXT1-FIX1)
+                        const int n = (int) filters.size();
+                        const int at = (int) (std::find(filters.begin(), filters.end(), filter) - filters.begin());
+                        const int to = at + (e.button == PadButton::L2 ? -1 : 1);
+                        if (to >= 0 && to < n) {
+                            setFilter(filters[(size_t) to]);
+                        }
                     }
                     return;
                 case PadButton::Square:
@@ -370,12 +376,6 @@ namespace {
                     }
                     keyboard.move(1, 0);
                     break;
-                case PadButton::R2:
-                    if (!e.repeat && !shown.empty()) {
-                        flush();
-                        setZone(1);
-                    }
-                    return;
                 case PadButton::Cross: {
                     if (e.repeat) {
                         return;
@@ -414,12 +414,6 @@ namespace {
                         setZone(0);   // a held direction scrolls, it never switches zones
                     }
                     return;
-                case PadButton::L2:
-                    list->moveSelection(-list->pageSize());
-                    break;
-                case PadButton::R2:
-                    list->moveSelection(list->pageSize());
-                    break;
                 case PadButton::Cross:
                     if (!e.repeat && !shown.empty()) {
                         open(list->selected());
@@ -743,13 +737,14 @@ namespace {
             }
             list->reload();
             if (zone == 0) {
-                // the essentials (R2 still jumps to the results; so does Right at the keyboard's edge)
+                // the essentials (Right at the keyboard's edge and Cross on OK go to the results). NEXT2 §5: the
+                // filters on L2 / R2, the navigation on L1 / R1
                 hints->setHints({{A::Type, tr("keyboard.hint_type")}, {A::TextBackspace, tr("common.delete")},
-                                 {A::TextSpace, tr("keyboard.hint_space")}, {A::Tabs, tr("search.filter")},
-                                 {A::Back, tr("common.back")}});
+                                 {A::TextSpace, tr("keyboard.hint_space")}, {A::Page, tr("search.filter")},
+                                 {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             } else {
-                hints->setHints({{A::Confirm, tr("common.open")}, {A::Tabs, tr("search.filter")},
-                                 {A::Page, tr("common.page")}, {A::Back, tr("search.keyboard")}});
+                hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("search.filter")},
+                                 {A::Tabs, tr("nav.sections")}, {A::Back, tr("search.keyboard")}});
             }
         }
 

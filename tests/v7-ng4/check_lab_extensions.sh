@@ -18,5 +18,5 @@ g++ "${flags[@]}" "${defs[@]}" -I"$out/kernels" -I"$gpu" "$out/recovery.o" "$gpu
     src/app/console_test.cpp src/platform/fs.cpp "$tests/test_audio_watchdog.cpp" -o "$out/audio"
 timeout 20 "$out/audio" "$out"
 g++ "${flags[@]}" -I"$out/include" "$tests/test_pacing.cpp" src/player/hwdec/validated/pacing.cpp \
-    src/platform/{clock,fs,log,redact}.cpp src/i18n/{i18n,strings_en,strings_tr}.cpp src/core/{utf8,format}.cpp -o "$out/pacing"
+    src/platform/{clock,fs,log,redact}.cpp src/i18n/{i18n,strings_en,strings_tr,strings_es,strings_fr,strings_de,strings_pt,strings_ru}.cpp src/core/{utf8,format}.cpp -o "$out/pacing"
 "$out/pacing"

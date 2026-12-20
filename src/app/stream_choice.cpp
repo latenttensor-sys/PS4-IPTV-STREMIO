@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <unordered_map>
 
 #include "stream_choice.h"
 #include "../torrent/magnet.h"
@@ -54,35 +55,61 @@ namespace streamchoice {
         return kept;
     }
 
-    void merge(std::vector<sources::StreamOption> &all, const std::vector<sources::StreamOption> &found) {
-        for (const auto &o: found) {
-            bool known = false;
-            for (auto &a: all) {
-                if (a.url == o.url) {
-                    known = true;
-                    // NG27: the same torrent file from another add-on: its trackers and peers count too
-                    for (const auto &t: o.torrent.trackers) {
-                        torrent::addTracker(a.torrent, t);
-                    }
-                    for (const auto &p: o.torrent.peers) {
-                        if (a.torrent.peers.size() < torrent::MAX_PEERS
-                            && std::find(a.torrent.peers.begin(), a.torrent.peers.end(), p) == a.torrent.peers.end()) {
-                            a.torrent.peers.push_back(p);
-                        }
-                    }
+    MergeCounts merge(std::vector<sources::StreamOption> &all, const std::vector<sources::StreamOption> &found) {
+        MergeCounts n;
+        // NEXT4 §8: an address index (the lists are now hundreds long: a linear search per stream was quadratic).
+        // 1.1.0 (owner: the account's layout, as Stremio lists it): only one add-on's own repeat of an address is
+        // merged; another add-on's stream with the same address keeps its own row under that add-on
+        std::unordered_map<std::string, std::vector<size_t>> at;
+        at.reserve(all.size() + found.size());
+        for (size_t i = 0; i < all.size(); i++) {
+            at[all[i].url].push_back(i);
+        }
+        auto join = [](sources::StreamOption &into, const sources::StreamOption &from) {
+            // NG27: the same torrent file listed again: its trackers and peers count too
+            for (const auto &t: from.torrent.trackers) {
+                torrent::addTracker(into.torrent, t);
+            }
+            for (const auto &p: from.torrent.peers) {
+                if (into.torrent.peers.size() < torrent::MAX_PEERS
+                    && std::find(into.torrent.peers.begin(), into.torrent.peers.end(), p) == into.torrent.peers.end()) {
+                    into.torrent.peers.push_back(p);
                 }
             }
-            if (!known) {
-                all.push_back(o);
+        };
+        for (const auto &o: found) {
+            std::vector<size_t> &same = at[o.url];
+            size_t own = all.size();
+            for (size_t i: same) {
+                if (all[i].addonId == o.addonId) {
+                    own = i;
+                }
             }
+            if (own < all.size()) {
+                n.duplicates++;   // the add-on listed the address twice
+                join(all[own], o);
+                continue;
+            }
+            sources::StreamOption copy = o;
+            for (size_t i: same) {   // another add-on's row for the same torrent: both know every tracker and peer
+                join(all[i], o);
+                join(copy, all[i]);
+            }
+            n.shared += same.empty() ? 0 : 1;
+            same.push_back(all.size());
+            all.push_back(std::move(copy));
+            n.added++;
         }
         if (all.size() > MAX_OPTIONS) {   // 1.0.0: a share of each resolution, not the first ones
+            n.dropped = all.size() - MAX_OPTIONS;
             std::vector<sources::StreamOption> kept;
+            kept.reserve(MAX_OPTIONS);
             for (size_t i: keepBalanced(all, MAX_OPTIONS)) {
                 kept.push_back(std::move(all[i]));
             }
             all = std::move(kept);
         }
+        return n;
     }
 
     void Reliability::failed(const std::string &addonId) {
@@ -163,15 +190,77 @@ namespace streamchoice {
         return p;
     }
 
-    std::vector<size_t> order(const std::vector<sources::StreamOption> &options, const Context &c) {
+    LanguageFacts languageFacts(const sources::StreamOption &o, const quality::Advertised &a, const Context &c) {
+        LanguageFacts f;
+        const streamfacts::Check *check = checkFor(o, c);
+        const bool hls = check != nullptr && check->hls;
+        const quality::Verified *m = c.measured ? c.measured(o) : nullptr;
+        f.audio = langevidence::audio(a, c.audioLanguage, hls ? &check->master.audioLanguages : nullptr,
+                                      m != nullptr ? &m->audioLanguages : nullptr);
+        f.subtitles = langevidence::subtitles(o, a, c.subtitleLanguage, hls ? &check->master.subtitleLanguages : nullptr,
+                                              m != nullptr ? &m->subtitleLanguages : nullptr, c.titleSubtitles);
+        f.dubbed = a.dubbed;
+        f.points = langevidence::points(f.audio, f.dubbed, f.subtitles, !c.subtitleLanguage.empty(), c.subtitlesAlways);
+        return f;
+    }
+
+    namespace {
+        bool sameStream(const sources::StreamOption &o, const Remembered &r) {
+            return !r.key.empty() && o.addonId == r.addon && keyOf(o) == r.key;
+        }
+    }
+
+    // 1.1.0 (owner): the lists keep the account's layout - the add-ons in the account's order, each add-on's streams in
+    // the order it sent them (the merged list is built that way: StremioService::streams). The viewer's languages, the
+    // console's fit and what failed never move or hide a stream here; they only mark one (sourceinfo::badges).
+    std::vector<size_t> order(const std::vector<sources::StreamOption> &options, const Context &) {
+        std::vector<size_t> out(options.size());
+        for (size_t i = 0; i < options.size(); i++) {
+            out[i] = i;
+        }
+        return out;
+    }
+
+    size_t continuing(const std::vector<sources::StreamOption> &options, const Remembered *item, const Remembered *series) {
+        if (item != nullptr) {
+            for (size_t i = 0; i < options.size(); i++) {
+                if (sameStream(options[i], *item)) {
+                    return i;
+                }
+            }
+        }
+        if (series != nullptr && !series->bingeGroup.empty()) {
+            for (size_t i = 0; i < options.size(); i++) {
+                if (options[i].addonId == series->addon && options[i].bingeGroup == series->bingeGroup) {
+                    return i;   // the series' release: its first stream in the add-on's own order
+                }
+            }
+        }
+        if (series != nullptr && !series->torrent.empty()) {
+            for (size_t i = 0; i < options.size(); i++) {
+                if (options[i].isTorrent() && torrent::torrentKey(options[i].torrent) == series->torrent) {
+                    return i;   // the same season pack
+                }
+            }
+        }
+        return options.size();
+    }
+
+    bool remembersAny(const Remembered *item, const Remembered *series) {
+        return item != nullptr || (series != nullptr && (!series->bingeGroup.empty() || !series->torrent.empty()));
+    }
+
+    std::vector<size_t> rank(const std::vector<sources::StreamOption> &options, const Context &c) {
         std::vector<quality::Advertised> advertised;
         quality::RankOptions r;
         r.audioLanguage = c.audioLanguage;
         r.subtitleLanguage = c.subtitleLanguage;
         r.preference = c.preference;
         r.limitMbps = c.reliability != nullptr ? c.reliability->limitMbps(c.now) : 0;
+        r.languagePointsGiven = true;   // NEXT1-FIX1 §3: how sure each language is
         for (const auto &o: options) {
             advertised.push_back(quality::parse(o.name, o.description, o.filename));
+            r.languagePoints.push_back(languageFacts(o, advertised.back(), c).points);
             std::vector<std::string> langs;
             for (const auto &s: o.subtitles) {
                 langs.push_back(s.lang);
@@ -207,72 +296,6 @@ namespace streamchoice {
             }
         }
         return out;
-    }
-
-    namespace {
-        bool sameStream(const sources::StreamOption &o, const Remembered &r) {
-            return !r.key.empty() && o.addonId == r.addon && keyOf(o) == r.key;
-        }
-    }
-
-    bool hasRemembered(const std::vector<sources::StreamOption> &options, const Remembered *item) {
-        if (item == nullptr) {
-            return false;
-        }
-        for (const auto &o: options) {
-            if (sameStream(o, *item)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    size_t choose(const std::vector<sources::StreamOption> &options, const std::vector<size_t> &order,
-                  const Remembered *item, const Remembered *series) {
-        if (options.empty()) {
-            return 0;
-        }
-        if (item != nullptr) {
-            for (size_t i = 0; i < options.size(); i++) {
-                if (sameStream(options[i], *item)) {
-                    return i;
-                }
-            }
-        }
-        if (series != nullptr && !series->bingeGroup.empty()) {
-            // the best of that release, in the automatic order
-            for (size_t i: order) {
-                if (i < options.size() && options[i].addonId == series->addon
-                    && options[i].bingeGroup == series->bingeGroup) {
-                    return i;
-                }
-            }
-        }
-        if (series != nullptr && !series->torrent.empty()) {
-            // NG27: the same season pack (its torrent is already there, often with the episode's data); any add-on
-            for (size_t i: order) {
-                if (i < options.size() && options[i].isTorrent() && torrent::torrentKey(options[i].torrent) == series->torrent) {
-                    return i;
-                }
-            }
-        }
-        return order.empty() || order[0] >= options.size() ? 0 : order[0];
-    }
-
-    size_t nextFallback(const std::vector<size_t> &order, const std::set<size_t> &tried, size_t count) {
-        for (size_t i: order) {
-            if (i < count && tried.count(i) == 0) {
-                return i;
-            }
-        }
-        return count;
-    }
-
-    bool readyToStart(bool allAnswered, size_t playable, bool rememberedFound, double sinceFirstPlayable) {
-        if (allAnswered || rememberedFound) {
-            return true;
-        }
-        return playable > 0 && sinceFirstPlayable >= START_GRACE;
     }
 
     bool statusClipSize(const streamfacts::Check &check) {

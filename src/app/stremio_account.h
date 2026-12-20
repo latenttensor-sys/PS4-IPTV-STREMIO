@@ -18,6 +18,7 @@
 #define PS4IPTV_APP_STREMIO_ACCOUNT_H
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -106,10 +107,18 @@ public:
         std::vector<stremio_api::Descriptor> addons;
         std::vector<stremio_api::LibraryItem> library;
         std::vector<std::string> pushed;   // pending items the account took
+        std::vector<int64_t> pushedMtimeMs;   // NATIVE6: each one's _mtime as sent (a later change stays pending)
         std::string message;           // user-facing when !ok
+        // NATIVE6: the account's id, and whether it is another account than the saved data's (then nothing saved
+        // here was sent to it; applySync replaces the saved library with this account's)
+        std::string accountId;
+        bool otherAccount = false;
+        // 1.1.0: the account's board order (premiumPrefs.catalogWeights; empty when it has none or may not use them)
+        stremio_order::Weights board;
     };
 
-    // the account of `key`: sends the pending library changes, then reads user, add-ons and library
+    // the account of `key`: reads who it is first; the pending library changes are sent only to the account they
+    // were made for (NATIVE6), then reads add-ons and library
     CancelToken sync(const std::string &key, std::function<void(const SyncOutcome &)> callback);
 
     // applies a sync to the open source's data and saves it; the add-ons added / removed
@@ -165,6 +174,15 @@ public:
     // sends the pending changes now (no-op when not signed in or one is on its way)
     void flush();
 
+    // ------------------------------------------------------------------ NATIVE6: watched episodes
+    // a series' videos in stremio-core's order (stremiowatched::orderedIds), known once its details were read: the
+    // account's watched episodes can be read and written only against them (this run only)
+    void setSeriesVideos(const std::string &seriesId, std::vector<std::string> orderedIds);
+
+    // the episodes the account marks watched (another device's, or this console's); empty when the series' videos or
+    // the account's field are not known or the field is unreadable
+    std::vector<std::string> watchedEpisodes(const std::string &seriesId) const;
+
 private:
 
     std::string pathOf(const std::string &profileId) const;
@@ -180,6 +198,7 @@ private:
     // the title playing: last push time; its item is in hubData
     std::string playingId;
     double lastPush = -1e9;
+    std::map<std::string, std::vector<std::string>> seriesVideos;   // NATIVE6
     bool pushing = false;
     std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 };

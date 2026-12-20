@@ -14,6 +14,8 @@ struct AVFrame;
 
 namespace bench {
 
+    constexpr int SKIP_LOOP_FILTER_ALL = 48;   // FFmpeg's AVDISCARD_ALL (decode_bench.cpp checks it)
+
     struct DecodeRequest {
         std::string path;             // a local file
         std::string decoder;          // FFmpeg's name ("h264_ps4"); "" = FFmpeg's own for the codec
@@ -22,6 +24,10 @@ namespace bench {
         double maxSeconds = 30;       // stops (and reports what was decoded) after this time
         double startSeconds = 0;      // from the key frame before it
         bool hashes = false;          // one per picture (slow: never together with a speed measurement)
+        // NATIVE5-FIX5: FFmpeg's skip_loop_filter (an AVDiscard: 48 = every picture skips deblocking and SAO); 0 = as decoded
+        // normally. A measurement only: what decoding speed the loop filter costs on a film the console cannot decode in
+        // real time (pictures then differ from the normal decoding)
+        int skipLoopFilter = 0;
         std::function<void(const AVFrame *)> picture;   // each picture, in display order (may be empty)
     };
 

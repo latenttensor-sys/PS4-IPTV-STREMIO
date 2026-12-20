@@ -74,6 +74,15 @@ namespace {
             if (p.type == iptv::SourceType::Stremio && !p.addonRole.empty()) {
                 o.set("addonRole", json::Value::makeString(p.addonRole));
             }
+            // 1.1.0: the Stremio source's session (its account's e-mail and session key, as an Xtream source's user
+            // name and password): 1.0.0 never wrote them, so every start after a sign-in was signed out again
+            // (NEXT4's console run: "not signed in" after the restart). Kept like every credential: this file and
+            // its sidecar are never exported (diagnostics_export.cpp reads logs/ and reports/ only) and the values
+            // are redaction secrets (registerSecrets). Older builds read them as well (entryFrom: every type)
+            if (p.isStremioSource() && !p.password.empty()) {
+                o.set("username", json::Value::makeString(p.username));
+                o.set("password", json::Value::makeString(p.password));
+            }
         }
         o.set("createdAt", json::Value::makeInt(p.createdAt));
         o.set("lastUsedAt", json::Value::makeInt(p.lastUsedAt));

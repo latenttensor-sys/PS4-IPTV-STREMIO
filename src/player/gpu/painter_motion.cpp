@@ -463,6 +463,9 @@ namespace gpu {
                 const double took = device.seconds() - buildStart;
                 m.processor += took;
                 m.hidden += hidden ? took : 0;
+                if (built) {
+                    m.gaveWay += giveDrawingWay(false, stop);   // NATIVE5-FIX6: pictures being sent go first
+                }
                 if (!built || !sendChunk(c, error)) {
                     drain();
                     return false;
@@ -676,7 +679,8 @@ namespace gpu {
             motionFail(MotionState::Broken, "a cost that cannot be");
             return Found::No;
         }
-        const double whole = end - start - queued;   // NG17-FIX1: from its place on, as before (the wait: ms.queued)
+        // NG17-FIX1: from its place on, as before (the wait: ms.queued). NATIVE5-FIX6: without its waits for pictures
+        const double whole = end - start - queued - m.gaveWay;
         bool slow = false;
         double slowMs = 0;
         {
@@ -718,7 +722,7 @@ namespace gpu {
         }
         // the time of the steps: the copies of the sources to the first, the processor's part and the copies of
         // vectors to the last, the rest as the clock shares it among the stages
-        job.waited = m.waited + queued;   // NG17-FIX1: its turn as well: this thread only waited
+        job.waited = m.waited + queued + m.gaveWay;   // NG17-FIX1: its turn as well (NATIVE5-FIX6: and the pictures'): this thread only waited
         std::fill(std::begin(job.stepSeconds), std::end(job.stepSeconds), 0.0);
         uint64_t ticks = 0;
         for (uint64_t t: m.stageTicks) {

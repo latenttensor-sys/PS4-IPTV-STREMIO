@@ -40,7 +40,11 @@ TEST(diag_retention_keeps_only_this_builds_files) {
     CHECK(first.buildChanged && first.failed == 0);
     // NG17-FIX3: the build before's last evidence is kept (logs, newest traces and decoder log), its report too
     CHECK(first.archived == 3 + 2 + 1 + 1);
-    CHECK(first.removed == 2 + 3);   // its journal and results (unknown build before), this build's 3 oldest decoder logs
+    CHECK(first.removed == 3);   // this build's 3 oldest decoder logs
+    // NEXT4 §10: the journal and results of an unknown build before are no longer deleted: kept in reports/history/
+    CHECK(first.retired == 2);
+    CHECK(fs::exists(d + "reports/history/console-NG14FIX3-x-journal.txt")
+          && fs::exists(d + "reports/history/V7-NG14FIX3-x-results.txt"));
     for (const char *moved: {"logs/previous-build/log.txt", "logs/previous-build/log.prev.txt",
                              "logs/previous-build/log.hwdec-crash.txt", "logs/previous-build/V7-Player-HW3-lifecycle-run000035.bin",
                              "logs/previous-build/V7-Player-NG14FIX3-x-lifecycle-run000001.bin",
@@ -76,7 +80,15 @@ TEST(diag_retention_keeps_only_this_builds_files) {
           && fs::exists(d + "logs/previous-build/console-NG15-a-journal.txt")
           && fs::exists(d + "logs/previous-build/V7-HWDIAG-V7PLAYER-NG15-a-run000015.log")
           && !fs::exists(d + "logs/previous-build/V7-Player-HW3-lifecycle-run000035.bin")
+          // NEXT4 §10: the older archive is not deleted: it moved whole to logs/history/<its build>/
+          && fs::exists(d + "logs/history/unknown/V7-Player-HW3-lifecycle-run000035.bin")
+          && fs::exists(d + "logs/history/unknown/log.txt")
           && fs::exists(d + "reports/V7-NG15-a-Validation-Report.zip") && fs::exists(d + "reports/V7-NG14FIX3-x-Validation-Report.zip"));
     std::string was;
     CHECK(fs::readFile(d + "logs/previous-build/BUILD.txt", was, 100) && was == "NG15-a\n");
+    CHECK(update.retired == 1);
+    // and the next update keeps NG15-a's archive as well, under its own name
+    const diagkeep::Result next = diagkeep::keepOnly(d, "NG15-c", 12);
+    CHECK(next.buildChanged && next.retired == 1 && fs::exists(d + "logs/history/NG15-a/V7-NG15-a-results.txt")
+          && fs::exists(d + "logs/history/unknown/log.txt"));
 }

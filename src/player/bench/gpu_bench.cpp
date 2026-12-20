@@ -102,7 +102,8 @@ namespace bench {
                 small.resize(p.size());
                 for (size_t i = 0; i < p.size(); i++) {
                     images.push_back(p[i]->image());
-                    images.back().key = ++key;
+                    images.back().key = newImageKey();   // NATIVE5-FIX2: never a video's key
+                    key = images.back().key;
                     if (!small[i].resize(images[i].width(), images[i].height())) {
                         return false;
                     }
@@ -145,7 +146,7 @@ namespace bench {
         std::vector<Pyramid> small(p.size());
         for (size_t i = 0; i < p.size(); i++) {
             images.push_back(p[i]->image());
-            images.back().key = i + 1;
+            images.back().key = newImageKey();   // NATIVE5-FIX2: never a video's key (was i + 1)
             if (!small[i].resize(w, h)) {
                 out.problem = "no memory";
                 return out;

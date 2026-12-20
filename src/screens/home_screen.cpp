@@ -231,6 +231,36 @@ namespace {
 
         const char *name() const override { return "home"; }
 
+        int topSection() const override { return (int) screens::Section::Home; }   // §15: L1 / R1 switch sections here
+
+        // NEXT3 §11: with the source chip focused Home stands for the Source destination: L1 goes back to Settings
+        int navSection() const override {
+            return zone == NAV && navIndex >= 0 && navIndex < (int) navIds.size() && navIds[(size_t) navIndex] == NAV_SOURCE
+                   ? (int) screens::Section::Source : (int) screens::Section::Home;
+        }
+
+        // NEXT3 §11: L1 / R1 reached the chip: focus it, change nothing (Cross opens the selector; its Back keeps the
+        // source and comes back here, the chip still focused)
+        bool focusSourceChip() override {
+            for (size_t i = 0; i < navIds.size(); i++) {
+                if (navIds[i] == NAV_SOURCE) {
+                    zone = NAV;
+                    navIndex = (int) i;
+                    refresh();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void leaveSourceChip() override {
+            if (navSection() == (int) screens::Section::Source) {
+                zone = heroCount > 0 ? HERO : NAV;
+                if (zone == NAV) navIndex = 0;
+                refresh();
+            }
+        }
+
         void onResume() override {
             rebuildRows();
             refresh();
@@ -292,15 +322,6 @@ namespace {
                     break;
                 case PadButton::Right:
                     moveFocus(1);
-                    break;
-                case PadButton::L1:
-                case PadButton::R1:
-                    // straight through the top navigation from anywhere on Home (app/home_nav.h); never a rail scroll
-                    if (e.repeat && zone != NAV) {
-                        return;
-                    }
-                    navIndex = homenav::shoulder(navIndex, nav->itemCount(), e.button == PadButton::L1 ? -1 : 1);
-                    zone = NAV;
                     break;
                 case PadButton::Down:
                     if (e.repeat) {
@@ -1419,6 +1440,7 @@ namespace {
             } else if (recent) {
                 h.push_back({A::Remove, tr("home.recent_remove")});   // DS4 Square / keyboard Del (input_actions)
             }
+            h.push_back({A::Tabs, tr("nav.sections")});   // §15: App::switchSection
             h.push_back({A::Search, tr("home.search")});
             h.push_back({A::Options, tr("home.settings")});
             h.push_back({A::Back, tr(zone == HERO ? "common.exit" : "common.back")});

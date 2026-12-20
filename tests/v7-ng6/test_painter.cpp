@@ -3,6 +3,7 @@
 // ends with the processor's picture. It proves nothing about the PS4's GPU.
 
 #include "host_cl.h"
+#include "host_select.h"   // NATIVE5: select.cl as C++
 
 #include <algorithm>
 #include <atomic>
@@ -44,6 +45,7 @@ namespace hostrestore {
 
 #include "../../src/player/gpu/paint_kernel.h"
 #include "../../src/player/gpu/restore_kernel.h"
+#include "../../src/player/gpu/select_kernel.h"
 #include "../../src/player/enhance/restoration.h"
 #include "../../src/player/gpu/painter.h"
 #include "../../src/player/bench/gpu_bench.h"
@@ -193,6 +195,11 @@ struct Simulated : gpu::Device {
     // NG18: one restoration program's dispatch. NG18-FIX1: its stage is added to `unsettled` (dispatched since the last
     // wait and cache drop); a program that reads an earlier stage's results before they are settled is an error.
     std::string restore(const gpurestore::Kernel &k, const uint32_t *regs, const uint32_t *d, bool flip, int &unsettled);
+    // NATIVE5: one of the choice's programs; each must follow a wait for the one before (unsettled: the last one run
+    // since then, its place in the order + 1)
+    std::string select(const gpuselect::Kernel &k, const uint32_t *regs, const uint32_t *d, int &unsettled);
+    std::atomic<int> selections{0};   // choices run to their end (selRows)
+    int selectNext = 0;               // the next program of the choice in this submission (execute())
     std::atomic<const gpurestore::Kernel *> wrongKernel{nullptr};   // NG18-FIX1: with wrongAt, only this program errs
     // the clock of its stamps: NG18-FIX4 100 MHz from its start, always counting on (the drawing learns its rate)
     std::atomic<uint64_t> ticks{1000};
@@ -209,7 +216,7 @@ struct Simulated : gpu::Device {
         uint32_t regs[0x400] = {};
         bool dropped = false, waiting = false, labelled = false, waited = false;
         int unsettled = 0;
-        const gpukernels::Kernel &k = gpukernels::paint;
+        selectNext = 0;
         return pm4::walk(list.data(), list.size(), [&](uint32_t op, const uint32_t *d, size_t n, uint32_t h) -> std::string {
             if (labelled) return "work after the label";
             if (((h & 2) != 0) != (op == pm4::DISPATCH_DIRECT)) return "a wrong compute mark";
@@ -244,10 +251,38 @@ struct Simulated : gpu::Device {
                             return e;
                         }
                     }
-                    if (!mapped(code, gpukernels::CODE_BYTES)
-                        || memcmp(reinterpret_cast<void *>((uintptr_t) code), gpukernels::CODE, gpukernels::CODE_BYTES) != 0) {
+                    // NATIVE5: one of the choice's programs
+                    for (const gpuselect::Kernel *r: gpuselect::ALL) {
+                        uint32_t end = gpuselect::CODE_BYTES;
+                        for (const gpuselect::Kernel *o: gpuselect::ALL) {
+                            if (o->start > r->start) end = std::min(end, o->start);
+                        }
+                        if (mapped(code, end - r->start)
+                            && memcmp(reinterpret_cast<void *>((uintptr_t) code), gpuselect::CODE + r->start,
+                                      end - r->start) == 0) {
+                            const std::string e = select(*r, regs, d, unsettled);
+                            if (e.empty()) waiting = true;
+                            return e;
+                        }
+                    }
+                    // NATIVE5-FIX5: the drawing's two programs, paint (NATIVE4's) and paint5 (NATIVE5's): which one by
+                    // where it starts in the drawing's code
+                    const gpukernels::Kernel *kp = nullptr;
+                    for (const gpukernels::Kernel *c: gpukernels::ALL) {
+                        const uint64_t base = code - c->start;
+                        if (code >= c->start && mapped(base, gpukernels::CODE_BYTES)
+                            && memcmp(reinterpret_cast<void *>((uintptr_t) base), gpukernels::CODE, gpukernels::CODE_BYTES) == 0) {
+                            kp = c;
+                            break;
+                        }
+                    }
+                    if (kp == nullptr) {
                         return "another program";
                     }
+                    const gpukernels::Kernel &k = *kp;
+                    // NATIVE5-FIX1: the choice in the same submission must have ended (all eight, waited for)
+                    if (selectNext != 0) return "the drawing before the choice's last program";
+                    if (unsettled != 0) return "the drawing read the choice before it was settled";
                     if (regs[pm4::PGM_RSRC1] != k.rsrc1 || regs[pm4::PGM_RSRC1 + 1] != k.rsrc2
                         || regs[pm4::NUM_THREAD_X] != 64 || regs[pm4::NUM_THREAD_X + 1] != 1
                         || regs[pm4::NUM_THREAD_X + 2] != 1 || regs[pm4::THREAD_MGMT_SE0] == 0
@@ -261,13 +296,17 @@ struct Simulated : gpu::Device {
                     memcpy(&a, reinterpret_cast<void *>((uintptr_t) at), sizeof(a));
                     const size_t bytes = (size_t) a.pitch * a.height;
                     if (!mapped(a.from, bytes) || !mapped(a.to, bytes) || !mapped(a.out, bytes)
-                        || !mapped(a.blocks, (size_t) a.blocksX * a.blocksY * 8) || a.firstRow + d[1] > a.height
+                        || !mapped(a.blocks, (size_t) a.blocksX * a.blocksY * 8)
+                        || ((a.flags & 8u) != 0 && a.shift == 0 ? (a.firstRow & ~1u) + 2 * d[1] : a.firstRow + d[1]) > a.height
                         || (a.from | a.to | a.out) % 256 != 0) {
                         return "pictures outside of the memory";
                     }
+                    if (((a.flags & 8u) != 0) != (kp == &gpukernels::paint5)) {
+                        return "the wrong drawing program for its flags";   // NATIVE5-FIX5
+                    }
                     auto *out = reinterpret_cast<uint32_t *>((uintptr_t) a.out);
                     hostcl::dispatch(d[0], d[1], [&] {
-                        hostcl::paint(reinterpret_cast<uint8_t *>((uintptr_t) a.from),
+                        (kp == &gpukernels::paint5 ? hostcl::paint5 : hostcl::paint)(reinterpret_cast<uint8_t *>((uintptr_t) a.from),
                                       reinterpret_cast<uint8_t *>((uintptr_t) a.to),
                                       reinterpret_cast<uint32_t *>((uintptr_t) a.blocks), out, a.pitch, a.width,
                                       a.height, a.outWords, a.blocksX, a.blocksY, a.shift, (int) a.phase,
@@ -298,6 +337,65 @@ struct Simulated : gpu::Device {
         });
     }
 };
+
+std::string Simulated::select(const gpuselect::Kernel &k, const uint32_t *regs, const uint32_t *d, int &unsettled) {
+    // NATIVE5-FIX2: the planes (only where it builds any), the landing cells, then NATIVE5-FIX1's eight
+    static const gpuselect::Kernel *const order[] = {
+            &gpuselect::selPlanes, &gpuselect::selLandClear, &gpuselect::selLand0, &gpuselect::selLand1,
+            &gpuselect::selLand2, &gpuselect::selLand3, &gpuselect::selLandFull, &gpuselect::selBounds,
+            &gpuselect::selGather, &gpuselect::selRing, &gpuselect::selCosts, &gpuselect::selSweep,
+            &gpuselect::selBad, &gpuselect::selTrust, &gpuselect::selRows};
+    constexpr int COUNT = (int) (sizeof(order) / sizeof(order[0]));
+    int place = 0;
+    while (place < COUNT && order[place] != &k) place++;
+    if (place == COUNT) return "an unknown program of the choice";
+    // in their order, each after a wait for the one before it and a cache drop (the first: the start's)
+    if (place != selectNext && !(selectNext == 0 && place == 1)) return "the choice's programs out of their order";
+    if (unsettled != 0) return "a program of the choice before the one ahead of it was settled";
+    if (regs[pm4::PGM_RSRC1] != k.rsrc1 || regs[pm4::PGM_RSRC1 + 1] != k.rsrc2 || regs[pm4::NUM_THREAD_X] != 64
+        || d[1] != 1 || d[2] != 1) {
+        return "a wrong set-up of the choice";
+    }
+    const uint32_t r = pm4::USER_DATA_0 + k.argumentRegister;
+    const uint64_t at = (uint64_t) regs[r + 1] << 32 | regs[r];
+    if (at % 16 != 0 || !mapped(at, k.argumentBytes)) return "the choice's arguments outside of the memory";
+    gpuselect::SelBoundsArgs a;
+    memcpy(&a, reinterpret_cast<void *>((uintptr_t) at), sizeof(a));
+    const uint32_t N = a.cols * a.rows, NA = a.actW * a.actH, cells = SL_CELLS(a.cols, a.rows);
+    if (a.tiles != (uint32_t) SL_TILES(a.cols) || !mapped(a.from, (size_t) a.pitch * a.height)
+        || !mapped(a.to, (size_t) a.pitch * a.height) || !mapped(a.pair, (size_t) SL_PAIR_WORDS(N, NA) * 4)
+        || !mapped(a.work, (size_t) SL_WORK_WORDS(N, a.rows, a.tiles) * 4) || !mapped(a.blocks, (size_t) N * 8)
+        || !mapped(a.planeFrom, SL_PL_ALL(a.width, a.height)) || !mapped(a.planeTo, SL_PL_ALL(a.width, a.height))
+        || !mapped(a.land, (size_t) SL_LAND_WORDS(cells) * 4) || a.planeFrom % 4 != 0 || a.planeTo % 4 != 0
+        || (a.planeMask & ~(SL_PL_FROM | SL_PL_TO | SL_PL_SKIP_FROM | SL_PL_SKIP_TO)) != 0) {
+        return "the choice's memory is outside of the mapped memory";
+    }
+    const uint32_t planeWords = SL_PL_STRIDE(a.width) / 4u * SL_PL_ROWS(a.height);
+    const uint32_t items = place == 0 ? ((a.planeMask & SL_PL_FROM) ? planeWords : 0) + ((a.planeMask & SL_PL_TO) ? planeWords : 0)
+                           : place == 1 ? 4u * cells : place <= 6 ? 4u * N : place == 7 ? SL_BOUNDS_ITEMS(a.rows, a.tiles)
+                           : place == COUNT - 1 ? a.rows : N;
+    if (items == 0 || d[0] != (items + 63) / 64) return "the choice's groups do not cover its blocks";
+    using Program = void (*)(const uint8_t *, const uint8_t *, uint32_t *, uint32_t *, uint32_t *, uint32_t, uint32_t,
+                             uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int, uint32_t, uint32_t, uint32_t,
+                             uint8_t *, uint8_t *, uint32_t *, uint32_t);
+    static const Program programs[] = {hostsel::selPlanes, hostsel::selLandClear, hostsel::selLand0, hostsel::selLand1,
+                                       hostsel::selLand2, hostsel::selLand3, hostsel::selLandFull, hostsel::selBounds,
+                                       hostsel::selGather, hostsel::selRing, hostsel::selCosts, hostsel::selSweep,
+                                       hostsel::selBad, hostsel::selTrust, hostsel::selRows};
+    static_assert(sizeof(programs) / sizeof(programs[0]) == COUNT, "a program for each");
+    auto ptr = [](uint64_t v) { return reinterpret_cast<uint8_t *>((uintptr_t) v); };
+    hostsel::dispatch(d[0], 1, [&] {
+        programs[place](ptr(a.from), ptr(a.to), reinterpret_cast<uint32_t *>(ptr(a.pair)),
+                        reinterpret_cast<uint32_t *>(ptr(a.work)), reinterpret_cast<uint32_t *>(ptr(a.blocks)), a.pitch,
+                        a.width, a.height, a.cols, a.rows, a.actW, a.actH, (int) a.phase, a.tiles, a.reach01,
+                        a.reach23, ptr(a.planeFrom), ptr(a.planeTo), reinterpret_cast<uint32_t *>(ptr(a.land)),
+                        a.planeMask);
+    });
+    unsettled = 1;
+    selectNext = place == COUNT - 1 ? 0 : place + 1;
+    if (place == COUNT - 1) selections++;
+    return "";
+}
 
 std::string Simulated::restore(const gpurestore::Kernel &k, const uint32_t *regs, const uint32_t *d, bool flip,
                                int &unsettled) {
@@ -419,7 +517,6 @@ struct Frame {
 
 // a moving texture and an object of its own, number t
 static void scene(Frame &f, int t) {
-    static std::atomic<uint64_t> keys{0};
     for (int i = 0; i < 3; i++) {
         const Plane &p = f.image.p[i];
         const int s = i ? 2 : 1;
@@ -432,7 +529,7 @@ static void scene(Frame &f, int t) {
             }
         }
     }
-    f.image.key = ++keys;
+    f.image.key = enhance::newImageKey();   // NATIVE5-FIX2: one source of keys (Selection's source cache)
 }
 
 constexpr int W = 320, H = 184, PICTURES = 7;
@@ -525,7 +622,10 @@ struct Shown {
 // count source pictures 0.04 s apart (NG26-FIX2: 25 fps at 50 FPS; NG15-NG26: 0.19 s, Match screen; one fixed quality, so both runs make the
 // same pictures), with a seek back
 // after `seekAt`. Returns what the session gave back, in order.
+// NATIVE5-FIX1: the motion engine keeps Selection (Control::holdSelection): late pictures would make it step down to
+// NATIVE4's in one of the two runs compared and not in the other (tests/v7-ng9 plays one session free to step down)
 static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats *stats) {
+    Control::get().holdSelection(true);
     Settings settings;
     settings.smooth = Smooth::Fixed50;   // one picture between two (NG26-FIX2: 50 FPS from 25 fps; was Match screen)
     Control::get().setScreenHz(0);
@@ -562,6 +662,7 @@ static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats
     }
     v7video_close(session);
     if (stats) *stats = Control::get().stats();
+    Control::get().holdSelection(false);
     return shown;
 }
 
@@ -571,6 +672,14 @@ static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats
 // time); one well within it must leave it Working. In between, either is right. (NG18-FIX4 to NG26-FIX2 expected
 // Working in every build, so the TSan session check failed: the painter was right, the expectation was not.)
 enum class SimSpeed { Fast, Slow, Between };
+
+// NATIVE5: a sanitizer slows the processor's side as well (the pairs, the pull clock's own pace), so a film picture
+// can be late (NG28-FIX1) there without a slow GPU; never in the plain build
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool SANITIZED = true;
+#else
+constexpr bool SANITIZED = false;
+#endif
 
 static SimSpeed simulatedSpeed(const gpu::PainterStats &s) {
     const double own = s.gpu.count() > 0 ? s.gpu.percentile(0.5) : 0, limit = 1000 * gpu::Painter::TOO_SLOW;
@@ -584,7 +693,8 @@ static bool slowVerdict(const gpu::PainterStats &s) {
 // faults: 1 also with a wrong pixel and a hang. full: the simulated GPU is quick enough at this size to be used after
 // its checks in a plain or ASan build (on the PC it is a C++ program, far slower than the processor's code at 1080p);
 // with TSan it is not (simulatedSpeed above).
-static void sessionChecks(int w, int h, int count, bool faults, bool full) {
+// selection: NATIVE5's choice on the simulated GPU too (Painter::setSelection)
+static void sessionChecks(int w, int h, int count, bool faults, bool full, bool selection = false) {
     Stats alone{}, with{};
     const std::vector<Shown> want = playSession(w, h, count, count / 2, &alone);
     if ((long) w * h > MAX_PROCESSOR_PIXELS) {
@@ -600,28 +710,89 @@ static void sessionChecks(int w, int h, int count, bool faults, bool full) {
         Simulated d;
         gpu::Painter painter(d);
         std::string error;
+        painter.setSelection(selection);
         REQUIRE(painter.open(error));
         if (fault == 1) d.wrongAt = 9;
         if (fault == 2) d.hangAt = (gpu::Painter::CHECKS + 5) * gpu::Painter::SLICES;
         Control::get().setMaker(&painter);
         const std::vector<Shown> got = playSession(w, h, count, count / 2, &with);
         Control::get().setMaker(nullptr);
-        REQUIRE(got == want);                                 // the same pictures at the same times, whoever drew them
-        REQUIRE(with.generated == alone.generated && with.quality == PLAYBACK_QUALITY);
+        // the same pictures at the same times, whoever drew them. NG28-FIX1 (pull_clock.h): a film's picture not made
+        // by its time is the nearer source picture instead (Stats::lateReplaced), so a hang (fault 2: up to
+        // Painter::TIMEOUT) leaves exactly those pictures as sources; every time stays, and so does every picture after
+        // the processor took over. (NG28-FIX1 to NATIVE5 still asked for every picture the same here: the hang's late
+        // pictures failed it in every build since.)
+        size_t differ = 0, lastDiffer = 0;
+        for (size_t i = 0; i < got.size() && i < want.size(); i++) {
+            REQUIRE(got[i].time == want[i].time);
+            if (got[i].hash != want[i].hash) {
+                differ++;
+                lastDiffer = i;
+            }
+        }
+        REQUIRE(got.size() == want.size());
+        // every difference is a counted late picture; a sanitizer's slow simulated GPU (SimSpeed) may make one late
+        // without a fault too, a quick one never. (Under TSan the processor alone is late at times as well: `want`
+        // then has its own late pictures, and a difference may be one of those.)
+        REQUIRE(with.generated + with.lateReplaced == alone.generated + alone.lateReplaced
+                && with.repeated - with.lateReplaced == alone.repeated - alone.lateReplaced);
+        REQUIRE(alone.lateReplaced > 0 ? differ <= with.lateReplaced + alone.lateReplaced : differ == with.lateReplaced);
+        if (fault == 2) {
+            // then the processor (or the GPU again) makes them all (when it keeps up: not under TSan)
+            REQUIRE(differ > 0 && (lastDiffer < got.size() * 3 / 4 || alone.lateReplaced > 0
+                                   || simulatedSpeed(painter.stats()) == SimSpeed::Slow));
+            printf("  fault 2 (a hang while used): %zu pictures late, shown as their nearer source (NG28-FIX1); the "
+                   "rest the same\n", differ);
+        } else if (differ > 0) {
+            REQUIRE(SANITIZED || simulatedSpeed(painter.stats()) != SimSpeed::Fast);   // the plain build: never
+            printf("  fault %d: %zu pictures late on this build's slow simulated GPU, shown as their nearer source\n",
+                   fault, differ);
+        }
+        if (differ != with.lateReplaced) {
+            size_t first = 0;
+            while (first < got.size() && first < want.size() && got[first] == want[first]) first++;
+            size_t sameTimes = 0;
+            for (size_t i = 0; i < got.size() && i < want.size(); i++) sameTimes += got[i].time == want[i].time;
+            printf("  fault %d: %zu of %zu pictures, the first different: %zu; generated %llu, alone %llu; late replaced "
+                   "%llu, repeated %llu (alone %llu), same times %zu\n", fault, got.size(), want.size(), first,
+                   (unsigned long long) with.generated, (unsigned long long) alone.generated,
+                   (unsigned long long) with.lateReplaced, (unsigned long long) with.repeated,
+                   (unsigned long long) alone.repeated, sameTimes);
+        }
+        REQUIRE(with.quality == PLAYBACK_QUALITY);
         const gpu::PainterStats s = painter.stats();
         if (fault == 0) {
             // pictures already on their way when the last check passed are compared as well
-            REQUIRE(with.generatedElsewhere == s.drawn && s.compared + s.drawn + s.busy <= with.generated);
+            // (a picture drawn too late is replaced: drawn, not returned)
+            REQUIRE(with.generatedElsewhere <= s.drawn && with.generatedElsewhere + with.lateReplaced >= s.drawn
+                    && s.compared + s.drawn + s.busy <= with.generated + with.lateReplaced);
             printf("session %dx%d with the GPU: state %d (%s), %llu compared, %llu drawn, %llu busy, whole p50 %.1f ms, "
                    "GPU's own p50 %.2f ms\n", w, h, (int) s.state, s.reason.c_str(), (unsigned long long) s.compared,
                    (unsigned long long) s.drawn, (unsigned long long) s.busy, s.whole.percentile(0.5),
                    s.gpu.percentile(0.5));
+            if (selection) {   // NATIVE5: compared like every drawing, then used; never given up
+                printf("  choice on the GPU: %llu compared, %llu shown, %d run; %s; planes built %llu, kept %llu\n",
+                       (unsigned long long) s.selectCompared, (unsigned long long) s.selected, d.selections.load(),
+                       s.selectReason.empty() ? "in use" : s.selectReason.c_str(), (unsigned long long) s.planesBuilt,
+                       (unsigned long long) s.planesKept);
+                REQUIRE(s.selectReason.empty() && s.selectCompared > 0 && d.selections > 0);
+                // NATIVE5-FIX2: both sources of every choice are accounted for, each source's planes are built
+                // about once (a new source a picture here: one picture a pair), and the compared pictures that read
+                // kept planes were right (above)
+                REQUIRE(s.planesBuilt > 0 && s.planesBuilt + s.planesKept == 2 * (uint64_t) d.selections.load()
+                        && s.planesBuilt <= (uint64_t) d.selections.load() + 8);
+                REQUIRE(!full || s.selected > 0 || simulatedSpeed(s) != SimSpeed::Fast);
+            } else {
+                REQUIRE(s.selected == 0 && d.selections == 0);
+            }
             const SimSpeed speed = simulatedSpeed(s);
             const bool working = s.state == PainterState::Working && s.compared >= (uint64_t) gpu::Painter::CHECKS
                                  && with.generatedElsewhere > 0;
             if (full && speed == SimSpeed::Slow) {
-                // checked (every compared picture equal), then too slow for playback: Slow, never Broken
-                REQUIRE(slowVerdict(s) && s.compared >= (uint64_t) gpu::Painter::CHECKS && with.generatedElsewhere > 0);
+                // checked (every compared picture equal), then too slow for playback: Slow, never Broken. NG28-FIX1:
+                // or so slow that its pairs were late before the checks ended (TSan: ~50 ms a picture): still checking
+                REQUIRE((slowVerdict(s) && s.compared >= (uint64_t) gpu::Painter::CHECKS && with.generatedElsewhere > 0)
+                        || (with.lateReplaced > 0 && s.state == PainterState::Checking && s.compared > 0));
             } else if (full && speed == SimSpeed::Between) {
                 REQUIRE(working || (slowVerdict(s) && s.compared >= (uint64_t) gpu::Painter::CHECKS));
             } else {
@@ -631,7 +802,8 @@ static void sessionChecks(int w, int h, int count, bool faults, bool full) {
             REQUIRE(painter.close() && d.inUse() == 0);
         } else {
             REQUIRE(s.state == PainterState::Broken && with.generatedElsewhere == s.drawn);
-            REQUIRE(fault == 1 ? with.generatedElsewhere == 0 : with.generatedElsewhere > 0);
+            REQUIRE(fault == 1 ? with.generatedElsewhere == 0
+                               : with.generatedElsewhere > 0 || (with.lateReplaced > 0 && simulatedSpeed(s) == SimSpeed::Slow));
             REQUIRE(painter.close() == (fault == 1));
         }
         REQUIRE(d.firstProblem().empty());
@@ -676,6 +848,13 @@ static void ng11(const Material &m, const std::vector<std::unique_ptr<Frame>> &w
         REQUIRE(pool.enable(d, 0, error) && pool.enable(d, 0, error) && d.inUse() == 1);     // mapped once
         const int limit[2] = {pool.counts().limit[FramePool::SOURCE], pool.counts().limit[FramePool::OUTPUT]};
         REQUIRE(pool.counts().slots == FramePool::MAX_SLOTS && limit[0] == 10 && limit[1] == 14);   // as NG11
+        // NATIVE6: the native path's 48 slots split as NG11's 24 (20 + 28); the A/B's 24 of them as NG11 (10 + 14)
+        REQUIRE(FramePool::limitOf(FramePool::SOURCE, 48) == 20 && FramePool::limitOf(FramePool::OUTPUT, 48) == 28);
+        REQUIRE(FramePool::limitOf(FramePool::SOURCE, FramePool::NG11_SLOTS) == 10);
+        pool.setActiveSlots(12);
+        REQUIRE(pool.counts().limit[FramePool::SOURCE] == 5 && pool.counts().limit[FramePool::OUTPUT] == 7);
+        pool.setActiveSlots(0);
+        REQUIRE(pool.counts().limit[FramePool::SOURCE] == 10 && pool.counts().limit[FramePool::OUTPUT] == 14);
         std::vector<int> sources;
         for (int i = 0; i < limit[FramePool::SOURCE]; i++) {
             sources.push_back(pool.take(FramePool::SOURCE, W, H, &base));
@@ -1218,6 +1397,54 @@ static void ng18(const Material &m) {
         REQUIRE(!p.restore(job(1, out.image), &stop) && d.submissions == before);
         REQUIRE(p.close() && d.firstProblem().empty());
     }
+    for (const bool first: {true, false}) {   // NATIVE5-FIX6: the drawing first (on) and NATIVE5-FIX5's order (off)
+        Simulated d;
+        d.workUs = 2000;   // each submission: the pictures' slices take a while, so restoration meets them
+        gpu::setDrawFirst(first);
+        gpu::Painter p(d);
+        REQUIRE(p.open(error));
+        const auto want = wanted(m);
+        std::atomic<int> wrong{0}, restored{0}, timed{0};
+        std::thread drawer([&] {
+            for (int n = 0; n < 16; n++) {
+                Frame out(W, H);
+                bool ok = false;
+                lastPaintTiming() = PaintTiming();
+                make(m, n, &p, out, nullptr, 0.4, nullptr, &ok);
+                wrong += !(out == *want[(size_t) (n % (PICTURES - 1))]);
+                const PaintTiming t = lastPaintTiming();   // this thread's last drawing (Stats::lastOf3's source)
+                timed += t.set && t.place >= 0 && t.sending > 0;
+            }
+        });
+        std::thread restorer([&] {
+            for (int n = 0; n < 24; n++) {
+                Frame out(W, H), twin(W, H);
+                const RestoreJob j = job(n, out.image);
+                if (p.restore(j, nullptr)) {
+                    restoreTwin(j.from, twin.image, j.strength);
+                    wrong += !(out == twin);
+                    restored++;
+                }
+            }
+        });
+        drawer.join();
+        restorer.join();
+        const gpu::PainterStats s = p.stats();
+        printf("NATIVE5-FIX6 drawing %s: %d wrong, %d restored, %llu drawn, %d timed, restoration waited %llu, search %llu\n",
+               first ? "first" : "in FIX5's order", wrong.load(), restored.load(), (unsigned long long) s.drawn,
+               timed.load(), (unsigned long long) s.restoreGaveWay, (unsigned long long) s.searchGaveWay);
+        REQUIRE(wrong == 0);
+        REQUIRE(restored == 24);   // (its 16 pictures are all still in the painter's first checks: drawn stays 0)
+        REQUIRE(timed > 0);
+        if (first) {
+            REQUIRE(s.restoreGaveWay > 0 && s.gaveWay.count() == s.restoreGaveWay + s.searchGaveWay);
+            REQUIRE(s.gaveWay.worst() <= gpu::Painter::DRAW_FIRST_WAIT * 1000 + 50);   // bounded (+ the scheduler)
+        } else {
+            REQUIRE(s.restoreGaveWay == 0 && s.searchGaveWay == 0 && s.gaveWay.count() == 0);
+        }
+        REQUIRE(p.close() && d.firstProblem().empty());
+        gpu::setDrawFirst(true);
+    }
     {   // the console test's measurement (gpu-restore)
         Simulated d;
         bench::Pictures pictures;
@@ -1268,9 +1495,11 @@ static void ng18(const Material &m) {
 }
 
 int main() {
+    if (getenv("V7_TEST_NATIVE4_CHOICE")) enhance::setSelectionEngine(false);
     // NG8: 220, not 150. The simulated GPU (the kernel as C++) is slower since the overlapped brightness; under TSan
     // only about 30 of 142 pictures reached it, and the hang after 29 was not always reached.
     sessionChecks(W, H, 220, true, true);
+    sessionChecks(W, H, 220, false, true, true);     // NATIVE5: with the choice on the GPU
     sessionChecks(1920, 1080, 44, false, false);
     const Material m;
     const auto want = wanted(m);
@@ -1297,8 +1526,16 @@ int main() {
         Frame odd(324, H);                                    // not whole words in colour
         Material other(324, H);
         REQUIRE(make(other, 0, &p, odd) == 0 && p.stats().unsupported == 1);
-        REQUIRE(run(p, (int) gpu::Painter::RECHECK) == (int) gpu::Painter::RECHECK - 1);   // one compared again
-        REQUIRE(p.stats().compared == (uint64_t) gpu::Painter::CHECKS + 1);
+        const int rechecked = run(p, (int) gpu::Painter::RECHECK);
+        if (simulatedSpeed(p.stats()) == SimSpeed::Slow) {
+            // NG27's rule (simulatedSpeed): TSan's simulated GPU (~37-41 ms a picture since NATIVE5's FINE5 drawing)
+            // is beyond TOO_SLOW, so the painter rightly stops: Slow, judged on a picture's own time
+            printf("  recheck on this build's slow simulated GPU: %d shown, then %s\n", rechecked, p.stats().reason.c_str());
+            REQUIRE(slowVerdict(p.stats()));
+        } else {
+            REQUIRE(rechecked == (int) gpu::Painter::RECHECK - 1);   // one compared again
+            REQUIRE(p.stats().compared == (uint64_t) gpu::Painter::CHECKS + 1);
+        }
         REQUIRE(p.close() && d.inUse() == 0 && p.stats().state == PainterState::Closed);
         REQUIRE(run(p, 2) == 0);
         REQUIRE(p.open(error) && run(p, 1) == 0 && p.stats().state == PainterState::Checking);
@@ -1440,8 +1677,10 @@ int main() {
             }
             for (auto &w: workers) w.join();
             const gpu::PainterStats s = p.stats();
+            // (NG27's rule: on a simulated GPU beyond TOO_SLOW, TSan's, Slow is the right verdict without a fault)
             REQUIRE(fault ? s.state == PainterState::Broken
-                          : s.state == PainterState::Working || s.state == PainterState::Checking);
+                          : s.state == PainterState::Working || s.state == PainterState::Checking
+                            || (simulatedSpeed(s) == SimSpeed::Slow && slowVerdict(s)));
             // NG17-FIX1: a picture that finds every place in use waits for its turn: none goes to the processor
             REQUIRE(fault != 0 || s.busy == 0);
             REQUIRE(fault != 0 || us == 0 || (s.queued.count() > 0 && s.notice.count() > 0));

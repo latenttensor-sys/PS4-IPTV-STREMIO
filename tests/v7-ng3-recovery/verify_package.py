@@ -175,7 +175,63 @@ def main():
     # K2 = the final 4K candidate: K + SDL's sound thread at V7's priority and its feed counted (platform/audio_watch),
     # halved 4K pictures kept on the graphics processor, its conversion tried again after processing, media time
     # against real time (log, Stream information, Validation)
-    ng28fix1k3 = args.checkpoint.startswith("NG28FIX1K3-")
+    # NEXT1 (PRIVATE engineering only, 2026-12-15): 1.0.0 (NG28FIX1K3) + EXPERIMENTAL Smart Audio Matching
+    # (V7_SMART_AUDIO) with its automated Validation, SYNC1-FIX1's Local Media resume. The SYNC1 line's Smart Subtitle
+    # Sync (speech model, v7tap filter) is discontinued: archived in build/checkpoint-v7-sync1val, its markers must be
+    # in no package any more
+    # NEXT1-FIX1 (PRIVATE engineering only, 2026-12-16): NEXT1 + the owner's console findings. In src/player/ also
+    # colour_plan.h (a 4K picture the graphics processor cannot halve, made smaller on the processor: "cpu fit")
+    # NEXT3 (PRIVATE engineering only, 2026-12-16): NEXT2 + L1 / R1 to the saved-source chip, the one-order source
+    # sheet with the quality selector (the filter / sort / personal order removed), Validation A/B steps
+    # NEXT4 (PRIVATE engineering only, 2026-12-17): NEXT3 + Stremio sources without the 60 cap, account / add-on sync
+    # (start, focus, title, by hand), reports never deleted automatically, the EXPERIMENTAL true-peak output stage
+    # NATIVE3 (PRIVATE engineering only, 2026-12-17): NEXT4 + V7_NATIVE (docs/v7-native/ARCHITECTURE.md section 5): the
+    # picture made by src/native on the graphics processor and shown by the video output, no OpenGL (Piglet); its own
+    # title beside V7 Player, category "gd"
+    # NATIVE4 (PRIVATE engineering only, 2026-12-17): NATIVE3 + pictures shown by their own thread at their own time,
+    # V7's motion compensation in FFmpeg's HEVC decoder, hue-kept tone mapping, bicubic enlarging, automatic HDR10
+    # NATIVE5 (PRIVATE engineering only, 2026-12-18): NATIVE4 + automatic HDR (the setting removed) with one colour path,
+    # wide primaries, Dolby Vision recognised (demux-native5.patch), Picture Restoration Off / Auto / Always, the
+    # Selection motion engine (select.cl), the start after the GPU checks, the presenter's catch-up
+    # NATIVE5-FIX1 (PRIVATE engineering only, 2026-12-18): NATIVE5 + the Selection engine's GPU work cut (pruned gather,
+    # shared loads, FINE5 painted 4x2 pixels at a time: bit-exact), the choice in the first slice's submission with each
+    # program timed, the CPU analysis split over the helpers, the motion engine stepping down to NATIVE4's under load and
+    # back when calm, the motion-real Validation steps (docs/v7-native/NATIVE5-FIX1.md)
+    # NATIVE5-FIX2 (PRIVATE engineering only, 2026-12-18): NATIVE5-FIX1 + the choice's memory in the GPU's own memory
+    # (Garlic) with each picture's half pixel planes built once and a landing-cell index (select.cl, bit-exact), the
+    # processor's sources shared between pairs, one source of picture keys, pressure without the warm-up, a pair handed
+    # to NATIVE4 at its deadline, offline capture steps, the report's Selection share and stages, no 400-character cut
+    # (docs/v7-native/NATIVE5-FIX2.md)
+    # NATIVE5-FIX4 (PRIVATE engineering only, 2026-12-18): NATIVE5-FIX3 + the film gate (enhance/select_budget.h
+    # SelectGate: NATIVE4's engine in the grace after a start or a seek, Selection only for a source it keeps up with and a
+    # queue with room, early back to NATIVE4, no swinging, no probes), 4K Original by default (the setting Motion
+    # smoothing for 4K), 4K's give-way on mpv's drops and slow playback for the rest of the video, decoder+vo frame
+    # dropping on the native path, the A/B steps (docs/v7-native/NATIVE5-FIX4.md)
+    # NATIVE5-FIX6 (PRIVATE engineering only, 2026-12-19): NATIVE5-FIX5 + the drawing first (gpu::setDrawFirst: the
+    # search's chunks and the restoration's slices wait while pictures send theirs), the last of 3's measurement
+    # (Stats::lastOf3), the restore-60 A/B against NATIVE5-FIX5's GPU order, SIGPIPE ignored (a write to a closed
+    # connection killed the app) and the user's retry of hardware decoding from the settings
+    # (docs/v7-native/NATIVE5-FIX6.md)
+    # NATIVE6 (PRIVATE engineering only, 2026-12-19): NATIVE5-FIX6 without the drawing first, restore-60's room and
+    # frame pool, no processing above 1080p (the 4K setting gone), hardware decoding's three-strike rule (the user's
+    # retry gone), the graphics processor's automatic check by parts, Settings simplified (removed rows and keys), the
+    # Stremio account's watched episodes, account identity and newer-copy rule (docs/v7-native/NATIVE6.md)
+    native6 = args.checkpoint.startswith("NATIVE6-")
+    native5fix6 = native6 or args.checkpoint.startswith("NATIVE5FIX6-")
+    native5fix5 = native5fix6 or args.checkpoint.startswith("NATIVE5FIX5-")
+    native5fix4 = native5fix5 or args.checkpoint.startswith("NATIVE5FIX4-")
+    native5fix3 = native5fix4 or args.checkpoint.startswith("NATIVE5FIX3-")
+    native5fix2 = native5fix3 or args.checkpoint.startswith("NATIVE5FIX2-")
+    native5fix1 = native5fix2 or args.checkpoint.startswith("NATIVE5FIX1-")
+    native5 = native5fix1 or args.checkpoint.startswith("NATIVE5-")
+    native4 = native5 or args.checkpoint.startswith("NATIVE4-")
+    native3 = native4 or args.checkpoint.startswith("NATIVE3-")
+    next4 = native3 or args.checkpoint.startswith("NEXT4-")
+    next3 = next4 or args.checkpoint.startswith("NEXT3-")
+    next2 = next3 or args.checkpoint.startswith("NEXT2-")
+    next1fix1 = next2 or args.checkpoint.startswith("NEXT1FIX1-")
+    next1 = next1fix1 or args.checkpoint.startswith("NEXT1-")
+    ng28fix1k3 = next1 or args.checkpoint.startswith("NG28FIX1K3-")
     ng28fix1k2 = ng28fix1k3 or args.checkpoint.startswith("NG28FIX1K2-")
     ng28fix1k = ng28fix1k2 or args.checkpoint.startswith("NG28FIX1K-")
     ng28fix1r = ng28fix1k or args.checkpoint.startswith("NG28FIX1R-")
@@ -238,6 +294,12 @@ def main():
     measured = ng5 or args.checkpoint.startswith("NG4-")
     if args.role == "player":
         version, title, content = ("00.99" if ng27fix1 else "00.98" if ng27 else "00.97" if ng26fix2 else "00.96" if ng26fix1 else "00.95" if ng26 else "00.94" if ng25 else "00.93" if ng24 else "00.92" if ng23 else "00.91" if ng22 else "00.90" if ng21 else "00.89" if ng20fix2 else "00.88" if ng20fix1 else "00.87" if ng20 else "00.86" if ng19fix1 else "00.85" if ng19 else "00.84" if ng18fix5 else "00.83" if ng18fix4 else "00.82" if ng18fix3 else "00.81" if ng18fix2 else "00.80" if ng18fix1 else "00.79" if ng18 else "00.78" if ng17fix4 else "00.77" if ng17fix3 else "00.76" if ng17fix2 else "00.75" if ng17fix1 else "00.74" if ng17 else "00.73" if ng16fix1 else "00.72" if ng16 else "00.71" if ng15 else "00.70" if ng14fix3 else "00.69" if fix3 else "00.68" if fix2 else "00.67" if fix1 else "00.65" if ng13 else "00.64" if ng12 else "00.63" if ng11 else "00.62" if ng10 else "00.59" if ng9 else "00.58" if ng8 else "00.57" if ng7 else "00.56" if ng6 else "00.55" if ng5 else "00.54" if measured else "00.53" if followup else "00.52"), "V7 Player ", "IV0001-IPTV00002_00-IPTV000020002000"
+        if native3:
+            content = "IV0001-VNPL00001_00-VNPL000010002000"
+            require(meta_fields.get("CATEGORY") == "gd" and meta_fields.get("ATTRIBUTE") == 0x20000000,
+                    "not the category and attribute the native labs ran with")
+        else:
+            require(meta_fields.get("CATEGORY") == "gde", "unexpected category")
     else:
         version, title, content = ("01.04" if ng5 else "01.03" if measured else "01.02" if followup else "01.01"), "V7 GPU Lab ", "IV0001-VGPU00001_00-VGPU000010100000"
     require(meta_fields.get("TITLE") == title + args.checkpoint, "package title/checkpoint mismatch")
@@ -430,7 +492,16 @@ def main():
                 return bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})\b",
                                                             text[text.index("CODE[CODE_BYTES]"):text.index("};")]))
             fix3_program = program("build/checkpoint-v7-ng13-fix3/source-snapshot.tar.gz")
-            require(len(fix3_program) > 1000 and fix3_program in self_bytes, "the player does not draw with FIX3's paint program")
+            if native5:
+                # NATIVE5 redesigned the motion engine (docs/v7-native/NATIVE5-MOTION.md): the paint program is this
+                # paint.cl's (FINE5, checked against its header by tests/v7-ng6/check_paint.sh), no longer FIX3's
+                text = (REPO / "src/player/gpu/paint_kernel.h").read_text()
+                current = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})\b",
+                                                               text[text.index("CODE[CODE_BYTES]"):text.index("};")]))
+                require(len(current) > 1000 and current in self_bytes and current != fix3_program,
+                        "the player does not draw with NATIVE5's paint program")
+            else:
+                require(len(fix3_program) > 1000 and fix3_program in self_bytes, "the player does not draw with FIX3's paint program")
             for snapshot in ("build/checkpoint-v7-ng14/source-snapshot.tar.gz",
                              "build/checkpoint-v7-ng14-fix3/source-snapshot.tar.gz"):
                 old = program(snapshot)
@@ -716,6 +787,90 @@ def main():
                         "enhance/pull_clock.h", "enhance/pipeline.h", "enhance/pipeline.cpp", "enhance/session.cpp",
                         "playback.cpp")}
                 added, removed = set(), set()
+                if next1:   # EXPERIMENTAL Smart Audio Matching's player glue (Playback's hooks: playback.cpp / .h)
+                    added = {"src/player/smart_audio.h", "src/player/smart_audio.cpp", "src/player/audio_match_job.h",
+                             "src/player/audio_match_job.cpp"}
+                    # next cycle P5: buffering by source and the buffered ranges (buffer_state / buffer_policy, mpv's
+                    # demuxer-cache-state in stat_poll), the processing at other playback speeds (enhance pipeline and
+                    # session: screen-time planning, restoreAtSpeed / smoothAtSpeed)
+                    added |= {"src/player/buffer_state.h", "src/player/buffer_state.cpp", "src/player/buffer_policy.h",
+                              "src/player/buffer_policy.cpp"}
+                    style_files |= {"src/player/" + n for n in (
+                        "stat_poll.h", "stat_poll.cpp", "enhance/pipeline.h", "enhance/pipeline.cpp",
+                        "enhance/session.h", "enhance/session.cpp")}
+                    # next cycle P6 (§11.1): the embedded text track's code page by language (Hebrew 1255, Arabic /
+                    # Persian / Urdu 1256, Baltic 1257) for the NEXT1 libmpv (tracks::subtitleCodepage)
+                    style_files |= {"src/player/tracks.cpp"}
+                    # next cycle P8 (§14): network shares play as "v7smb://" (smb/mpv_bridge.h registered next to the
+                    # torrent protocol; protocols.cpp lets the scheme through)
+                    style_files |= {"src/player/pplay/mpv.cpp", "src/player/protocols.cpp"}
+                if next1fix1:   # NEXT1-FIX1 §7: the DCI picture's processor fit (colour::plan cpuFit, chain options)
+                    style_files |= {"src/player/colour_plan.h"}
+                if next2:   # NEXT2 §3: the 4K start waits for the plan's picture (Playback), EXPERIMENTAL wide fit
+                    style_files |= {"src/player/playback.cpp", "src/player/playback.h", "src/player/colour/colour_gpu.h",
+                                    "src/player/colour/colour_gpu.cpp"}
+                if next3:   # NEXT3 §7: the true-peak limiter class (header only, EXPERIMENTAL, not linked into the player)
+                    added |= {"src/player/tp_limiter.h"}
+                if next4:   # NEXT4 §5: the true-peak output stage (EXPERIMENTAL, off by default), Playback's line
+                    added |= {"src/player/tp_output.h", "src/player/tp_output.cpp"}
+                    style_files |= {"src/player/playback.cpp", "src/player/playback.h"}
+                    # NATIVE3's code beside them, compiled only with V7_NATIVE: the decoded picture handed over
+                    # (pplay/), the plan for it, the data folder; and shared: FramePool::holds()
+                    style_files |= {"src/player/colour_plan.h", "src/player/gpu/frame_pool.h", "src/player/pplay/mpv.cpp",
+                                    "src/player/pplay/video_texture.h", "src/player/pplay/video_texture.cpp",
+                                    "src/player/hwdec/validated/platform.c"}
+                if native4:   # a picture's time on the screen reported later (Ticket), the queue of decoded 4K pictures
+                    style_files |= {"src/player/hwdec/validated/pacing.cpp", "src/player/hwdec/validated/runtime.h",
+                                    "src/player/stability.cpp"}
+                if native5:
+                    # NATIVE5 (docs/v7-native/NATIVE5.md): one colour path (colour.cl's 8-bit reduction at the same
+                    # size, the plan, the bridge, P3 / DCI primaries handed over), Dolby Vision recognised (dovi.h),
+                    # Picture Restoration Off / Auto / Always (presets, pipeline, session, Playback), the Selection
+                    # motion engine (selection.*, select.cl, painter_select.cpp, FINE5 in paint.cl / motion.cl),
+                    # the start after the GPU checks (warm_up), the console steps and the judge (bench/suite)
+                    style_files |= {"src/player/" + n for n in (
+                        "bench/suite.cpp", "bench/suite.h", "colour/colour.cl", "colour/colour_bridge.cpp",
+                        "colour/colour_gpu.cpp", "colour/colour_kernel.h", "colour/colour_layout.h", "colour_plan.h",
+                        "enhance/motion.cpp", "enhance/motion.h", "enhance/pipeline.cpp", "enhance/pipeline.h",
+                        "enhance/presets.h", "enhance/session.cpp", "enhance/session.h", "gpu/motion.cl",
+                        "gpu/motion_kernel.h", "gpu/paint.cl", "gpu/paint_kernel.h", "gpu/painter.cpp", "gpu/painter.h",
+                        "gpu/warm_up.cpp", "gpu/warm_up.h", "playback.cpp", "playback.h", "pplay/video_texture.cpp")}
+                    added |= {"src/player/" + n for n in (
+                        "dovi.h", "enhance/selection.cpp", "enhance/selection.h", "gpu/painter_select.cpp",
+                        "gpu/select.cl", "gpu/select_kernel.h", "gpu/select_layout.h")}
+                if native5fix1:
+                    # NATIVE5-FIX1: a made picture's capture says which engine made it (capture::LIGHT_ENGINE)
+                    style_files |= {"src/player/enhance/capture.h"}
+                if native5fix2:
+                    # NATIVE5-FIX2: one source of picture keys (enhance/image.h newImageKey, the benchmark's pictures)
+                    style_files |= {"src/player/enhance/image.h", "src/player/bench/gpu_bench.cpp"}
+                if native5fix3:
+                    # NATIVE5-FIX3: the Selection time budget (enhance/select_budget.h: the per-pair deadline choice
+                    # with timed probes, no lock-in)
+                    added |= {"src/player/enhance/select_budget.h"}
+                if native5fix5:
+                    # NATIVE5-FIX5: the decoding benchmark's loop-filter setting (software-4k's measurement of the real
+                    # film without deblocking and SAO; never used for playback)
+                    style_files |= {"src/player/bench/decode_bench.cpp", "src/player/bench/decode_bench.h"}
+                if native5fix6:
+                    # NATIVE5-FIX6: the drawing first (gpu/painter*: drawSending, giveDrawingWay, setDrawFirst), the last
+                    # of 3's timing (enhance/motion.h PaintTiming, pipeline.h Stats, session.cpp), its report fields
+                    # (bench/suite.*), the next video's hardware decoding after the user's retry (playback.h)
+                    style_files |= {"src/player/" + n for n in (
+                        "gpu/painter.h", "gpu/painter.cpp", "gpu/painter_motion.cpp", "gpu/painter_restore.cpp",
+                        "enhance/motion.h", "enhance/motion.cpp", "enhance/pipeline.h", "enhance/session.cpp",
+                        "bench/suite.h", "bench/suite.cpp", "playback.h")}
+                if native6:
+                    # NATIVE6: restore-60's room (enhance/session.*) and frame pool (gpu/frame_pool.*), nothing above
+                    # 1080p processed (enhance/pipeline.cpp, playback.cpp), the drawing first off (gpu/painter.cpp),
+                    # the graphics processor's gate and its automatic check by parts (1.0.1's gpu_gate / console_check,
+                    # device_ps4's permission, warm_up's check pictures), the Validation step (bench/suite.*)
+                    style_files |= {"src/player/" + n for n in (
+                        "enhance/session.h", "enhance/session.cpp", "enhance/pipeline.cpp", "playback.cpp",
+                        "gpu/frame_pool.h", "gpu/frame_pool.cpp", "gpu/painter.cpp", "gpu/device_ps4.cpp",
+                        "gpu/warm_up.h", "gpu/warm_up.cpp")}
+                    added |= {"src/player/gpu/" + n for n in (
+                        "gpu_gate.h", "gpu_gate.cpp", "console_check.h", "console_check.cpp")}
             elif ng28fix1:
                 # NG28-FIX1 against NG28's sources: the film pull clock (enhance/pull_clock.h, session), drops told
                 # apart after a wait (pipeline, Playback's call and session log). Everything else in src/player/ stays
@@ -820,6 +975,19 @@ def main():
                             "NG18-FIX5's film / neon pixel hashes still in")
                     require(all(h in new for h in renewed), "NG22 renews a hash this check does not know")
                     new = tuple(renewed.get(h, h) for h in new)
+                if native5:
+                    # NATIVE5's Selection engine (and its dealias stage) renewed the film, the three reference, the
+                    # rain, the neon and the water hashes (tests/v7-native5/motion); the NG22-era ones must be gone
+                    renewed = {0xcde8b4d75f4b513c: 0x36c92f4986520144, 0x5508f1aa0ae5a8f6: 0x864c6677fe908cee,
+                               0xd9a3ca4934462892: 0xf33f55edc6cd9ba6, 0xe9a30dea114a85d3: 0xc3ea1febe668809c,
+                               0xd7fa48bcb46b0cd3: 0x1f065dee10a6ff8b, 0xe9b4aea00b24266a: 0x1f065dee10a6ff8b,
+                               0x718df8d1b7148d3a: 0x0e9e70b144db3fbc}
+                    rain = {0x67553e64a3149466: 0xe21b9a9c216ae186, 0x81bd9b0c4e8901eb: 0xe21b9a9c216ae186}
+                    require(not any(struct.pack("<Q", h) in self_bytes for h in (*renewed, *rain)),
+                            "NATIVE4's pixel hashes still in")
+                    require(all(struct.pack("<Q", h) in self_bytes for h in rain.values()), "NATIVE5's rain hash missing")
+                    require(all(h in new for h in renewed), "NATIVE5 renews a hash this check does not know")
+                    new = tuple(renewed.get(h, h) for h in new)
                 old = (0xea546c00867c1e1b, 0xd4477e2de363f19c, 0xfb167843c26d871d, 0x029f010687272e4d,
                        0xa79b3de8fe9e248c, 0xde8accf78413c4f3, 0xd414f3c514d5b406)
                 require(all(struct.pack("<Q", h) in self_bytes for h in new), "NG17-FIX4's PC pixel hashes missing")
@@ -838,9 +1006,12 @@ def main():
                 require(all(marker in self_bytes for marker in (
                     b"gpu-restore\0", b"play-restore-dark\0", b"play-restore-film\0", b"play-restore-live\0",
                     b"play-restore-60\0", b"play-dark-off\0", b"capture-restore\0", b"ng18-dark-1080p24.mkv\0",
-                    b"enhance.picture.on\0", b"enhance.picture.off\0", b"pictureRestoration\0",
+                    b"enhance.picture.off\0", b"pictureRestoration\0",
                     "Görüntü İyileştirme\0".encode())),
                     "NG18 restoration setting, steps or media missing")
+                # (NATIVE5: its On became Auto, beside Always)
+                require(b"enhance.picture.on\0" in self_bytes or b"enhance.picture.auto\0" in self_bytes,
+                        "NG18 restoration's On (NATIVE5: Auto) missing")
                 for gone in (b"enhance.picture.cinema\0", b"enhance.picture.cleanup\0", b"enhance.picture.crisp\0",
                              b"enhance.picture.sports\0", b"enhance.filter."):
                     require(gone not in self_bytes, f"NG18 removed this, but it is in the player: {gone!r}")
@@ -933,7 +1104,7 @@ def main():
                 manifest = (library.parent / "MANIFEST.txt").read_text()
                 patch = REPO / "scripts/mpv-ps4/msg-pacbrew.patch"
                 require(library.is_file() and f"{digest(library)}  " in manifest and
-                        manifest.startswith("libmpv for V7 Player (NG23)" if ng23 else "libmpv for V7 Player (NG22)" if ng22 else "libmpv for V7 Player (NG20)") and "msg.c.21.o from common/msg.c" in manifest
+                        manifest.startswith("libmpv for V7 Player (NATIVE5)" if native5 else "libmpv for V7 Player (NATIVE)" if native3 else "libmpv for V7 Player (NEXT1)" if next1 else "libmpv for V7 Player (NG23)" if ng23 else "libmpv for V7 Player (NG22)" if ng22 else "libmpv for V7 Player (NG20)") and "msg.c.21.o from common/msg.c" in manifest
                         and f"{digest(patch)}  scripts/mpv-ps4/msg-pacbrew.patch" in manifest
                         and "sd_lavc.c.21.o from sub/sd_lavc.c" in manifest,
                         "the player was not linked with the NG20 libmpv of its manifest")
@@ -1061,9 +1232,11 @@ def main():
             if ng27:
                 # NG27: the torrent engine (libtorrent linked), its settings, notice, errors and downloads
                 require(all(marker in self_bytes for marker in (
-                    b"torrent.notice.title\0", b"settings.torrents\0", b"settings.torrent_upload\0",
-                    b"torrent.error.no_peers\0", b"download.no_torrent\0", b"v7t\0")),
-                    "NG27 torrent settings, notice, errors or the v7t protocol missing")
+                    b"torrent.notice.title\0", b"torrent.error.no_peers\0", b"download.no_torrent\0", b"v7t\0")),
+                    "NG27 torrent notice, errors or the v7t protocol missing")
+                if not native6:   # NATIVE6: the torrent settings are fixed values, no rows
+                    require(all(marker in self_bytes for marker in (b"settings.torrents\0", b"settings.torrent_upload\0")),
+                            "NG27 torrent settings missing")
                 require(b"libtorrent" in self_bytes, "the BitTorrent engine is not linked")
                 require(b"V7-PLAYER-NG26FIX2-" not in self_bytes, "the package still points at the NG26-FIX2 package")
             if ng27fix1:
@@ -1109,6 +1282,141 @@ def main():
                     b"source.recommended\0", b"source.best_4k\0", b"source.high_bitrate\0", b"Recommended for PS4\0")),
                     "the 1.0.0 source recommendations missing")
                 require(b"V7-PLAYER-NG28FIX1K2-" not in self_bytes, "the package still points at the NG28FIX1K2 package")
+            # the discontinued Smart Subtitle Sync (SYNC1 line): in no package (its tap filter, speech model, setting)
+            subtitle_sync = (b"@v7tap:lavfi=[v7tap=id=0]", b"v7tap\0", b"settings.smart_sync\0",
+                             b"Smart subtitle sync (experimental)\0", b"smart subtitle sync", b"silero16k.f32")
+            require(not any(marker in self_bytes for marker in subtitle_sync)
+                    and not any(name.startswith("assets/sync/") for name in actual), "Smart Subtitle Sync found in the package")
+            # Smart Audio Matching and its Validation: in NEXT1 only; never in a 1.0.0 (or any other) package
+            audio_markers = (b"smart audio matching: verdict cache %zu entries", b"settings.smart_audio\0",
+                             b"one constant offset over the film", b"validation-media-audio\0", b"audio-validation/\0",
+                             b"ctest.audio-endure-4k\0", b"smart-audio/metrics.json\0")
+            if next1:
+                require(all(marker in self_bytes for marker in audio_markers),
+                        "Smart Audio Matching or its automated Validation missing")
+                # NEXT1-FIX1 §6: the list is built in parts and ends with an exact seek when the switch is into a dub
+                one_list = ((b"no-osd set aid \0", b"; no-osd seek 0 relative+exact\0",
+                             b"into the matched dub at %.2f s: exact seek to the playing position in the same step")
+                            if next1fix1 else (b"; no-osd set aid ",))
+                require(all(marker in self_bytes for marker in (
+                    b"audio delay %.3f s for %s (track %d): %d (%s)", b"local-resume.json unreadable: ") + one_list),
+                    "the dub delay and track in one command list, or the Local Media resume, missing")
+                # next cycle P2 (§5, §6.3): the film's position written and paused when the system's interface comes
+                # over V7 (a close from the system menu gives no notice), the playing entry's journal, the restore of
+                # a save interrupted between its renames
+                require(all(marker in self_bytes for marker in (
+                    b"system interface over V7: position written, film paused until V7 is in front", b"playing.json\0",
+                    b"the save before was interrupted (V7 was closed): the previous one is used")),
+                    "the system-menu close protection (P2) missing")
+                # next cycle P3 (§15 L1 / R1 sections, §12 speed, §11.2 timing) and P4 (§4 the source sheet's filter,
+                # sort and subtitle evidence, the download's own source pick)
+                # NEXT1-FIX1 §2: L1 / R1 walk the top-level destinations (held: repeated), logged as destinations
+                section = b"%s: destination %d -> %d" if next1fix1 else b"%s: section %d -> %d"
+                # NEXT3 §12: the sheet's filter and sort are gone (one automatic order, a quality selector)
+                sheet_marker = b"sheet: quality %s" if next3 else b"sheet: filter %s, sort %s"
+                require(all(marker in self_bytes for marker in (
+                    section, b"playback speed %.2fx: %d; picture processing %s",
+                    b"subtitle timing %+.2f s", sheet_marker, b"sheet: %zu title subtitles from %zu add-ons",
+                    b"source.subs_verified\0", b"source.download_choose\0", b"sourceDetail\0")),
+                    "L1 / R1 sections, playback speed, subtitle timing (P3) or the source sheet's filters (P4) missing")
+                if next1fix1:
+                    # NEXT1-FIX1 §2 held walk, §3 personal source order with language evidence, §5 read-ahead memory,
+                    # §7 the DCI picture's processor fit
+                    order_markers = (b"sheet: %zu streams, automatic order%s",) if next3 else (
+                        b"sheet: %zu streams, %s order", b"source.sort.console_first\0")
+                    require(all(marker in self_bytes for marker in (
+                        b"%s held: destination %d -> %d", *order_markers,
+                        b"source.audio_confirmed\0", b"source.subs_stated\0", b"languagesIgnored\0",
+                        b"read-ahead %.0f s in %lld MiB", b"demuxer-max-bytes\0", b" 8-bit 4:2:0 on the processor (too large for the graphics processor's halving)")),
+                        "a NEXT1-FIX1 change (held L1 / R1, personal source order, read-ahead memory, DCI processor fit) missing")
+                    # the Validation's focused retest scopes (d-pad right; d-pad left, right in the Smart Audio menu)
+                    require(all(marker in self_bytes for marker in (b"retest\0", b"audio-retest\0", b"ctest.retest\0",
+                                                                     b"ctest.audio_retest\0")),
+                            "the Validation's NEXT1-FIX1 retest scopes missing")
+                if next2:
+                    # NEXT2: the 4K start waits for the plan's own (smaller) picture (§3), the platform capabilities
+                    # (§10), the source sheet's details and preferences (§6), the Smart Audio Validation's fresh store
+                    # and unfinished-analysis reporting (§8)
+                    require(all(marker in self_bytes for marker in (
+                        b"colour: a %dx%d picture from before the plan (its own is %dx%d): the start waits for it",
+                        b"%s; capabilities: %s", b"audio-passthrough\0",
+                        b"source.quality_empty\0" if next3 else b"source.prefs_title\0", b"source.f.console\0",
+                        b"store_erased\0", b"matching_still_running\0", b"analysis processor time NOT MEASURED",
+                        b"play-4k-dci-gpu\0", b" (halved on the graphics processor, EXPERIMENTAL wide)")),
+                        "a NEXT2 change (4K start wait, capabilities, source sheet, Smart Audio Validation) missing")
+                if next3:
+                    # NEXT3: §11 the saved-source chip as a destination, §12 the quality selector and the details
+                    # panel, §6 / §5 the Validation's A/B steps, the removed choices really gone
+                    require(all(marker in self_bytes for marker in (
+                        b"sheet: quality %s", b"source.quality.uhd\0", b"source.quality_empty\0", b"source.hint_details\0",
+                        b"home.switch_source\0", b"play-restore-60-vod\0", b"play-film-vod\0",
+                        b"play-4k-dci-gpu-again\0")),
+                        "a NEXT3 change (source chip, quality selector, Validation A/B steps) missing")
+                    require(not any(marker in self_bytes for marker in (
+                        b"sheet: filter %s, sort %s", b"source.sort.console_first\0", b"source.prefs_title\0",
+                        b"source.filter.all\0")),
+                        "a removed NEXT2 source-sheet choice (filter, sort, personal order) is still in the player")
+                if next4:
+                    # NEXT4: §8 the stage counts and the higher bounds, §9 the account sync coordinator, §10 no automatic
+                    # report deletion, §5 the true-peak output stage and its setting
+                    # NATIVE6: the title's summary names every stage (asked of eligible, per-add-on and total bounds)
+                    summary = (b"sources of the title: %zu shown; asked %zu of %zu add-ons" if native6 else
+                               b"streams of the title: %zu from %zu add-ons asked, %zu duplicates joined, %zu over V7's total bound")
+                    require(all(marker in self_bytes for marker in (
+                        summary,
+                        b"stremio.addons_changed\0", b"stremio.sync_state_stale\0", b"none deleted automatically",
+                        b"true-peak output stage: on, %s")),
+                        "a NEXT4 change (Stremio bounds and sync, report keeping, true-peak stage) missing")
+                    if not native6:   # NATIVE6: the true-peak stage stays off, its row gone
+                        require(b"settings.true_peak\0" in self_bytes, "the true-peak setting is missing")
+                    require(b"%d older went" not in self_bytes, "the automatic report deletion is still in the player")
+                # next cycle P5 (§8 buffering by source, buffered ranges, causes; §7 Stalker empty genres; §11.2 the
+                # timing adjuster without a limit; §12 the processing at other speeds)
+                require(all(marker in self_bytes for marker in (
+                    b"next open: %s, read-ahead %.0f s, resume after %.0f s", b"wait %d at %.1f s: %s; %.1f s ahead",
+                    b"demuxer-cache-state\0", b"info.buffer_waits_title\0", b"buffer.cause.stopped\0",
+                    b"live genre %s: empty in the channel list, %d channels from its own list", b"subtitle.timing_help\0",
+                    b"timing-adjuster\0", b"picture restoration %s at %.2fx (%.1f source pictures a second)")),
+                    "the P5 buffering, Stalker genre, timing or speed work missing")
+                # next cycle P6 (§9 per-source settings, §10 five more languages and localized units, §11.1 the
+                # libmpv of NEXT1: Windows-1255 / 1256 / 1257 for embedded text tracks, sd_ass-next1.patch)
+                require(all(marker in self_bytes for marker in (
+                    b"source %s: playback preference %d %s", b"source %s: every playback preference follows Settings",
+                    b"sourceSettings\0", b"source_prefs.inherit\0", b"format.unit_mb\0",
+                    "Português (Brasil)\0".encode(), "Русский\0".encode(), "Español\0".encode(),
+                    "Français\0".encode(), "Deutsch\0".encode())),
+                    "the P6 per-source settings or the five languages missing")
+                # next cycle P7 (§3): the places' look-alike check and the matcher's version in the verdict cache's key
+                require(all(marker in self_bytes for marker in (
+                    b"look-alike%s set aside: the next window agreed)", b"v7-audio-match-2\0")),
+                    "the P7 Smart Audio matcher changes missing")
+                # next cycle P8 (§14): SMB2 / SMB3 network shares (libsmb2, its stream protocol, the saved servers)
+                require(all(marker in self_bytes for marker in (
+                    b"player: file %d open: %s, %lld bytes", b"v7smb\0", b"network_shares.json\0",
+                    b"smb.error_protocol\0", b"the network share protocol could not be registered: network shares cannot play",
+                    b"libsmb2 6.3\0", b"the server answers without the legacy prefix of the address")),
+                    "the P8 network shares (SMB) or the Jellyfin 12 address fallback missing")
+                # next cycle P10 (§19): the startup report after a start that never reached its first screen
+                require(all(marker in self_bytes for marker in (
+                    b"startup report %d of %d written: console %s, %zu USB drive(s) of %zu",
+                    b"V7-Player-Startup-Report-\0")),
+                    "the P10 startup report missing")
+                # SMB1 is never offered: libsmb2 has no SMB1 at all. libcurl (since 1.0.0) carries its own SMB1 code
+                # ("NT LM 0.12"), unreachable because every curl handle of the app is limited to HTTP / HTTPS: both
+                # limits must stay
+                smb_lib = REPO / "toolchain/libsmb2-ps4/lib/libsmb2.a"
+                require(smb_lib.is_file() and b"NT LM 0.12" not in smb_lib.read_bytes(),
+                        "the PS4 libsmb2 is missing or offers SMB1")
+                for curl_user in ("src/network/http.cpp", "src/downloads/curl_transport.cpp"):
+                    require("curl_easy_setopt(c, CURLOPT_PROTOCOLS, (long) (CURLPROTO_HTTP | CURLPROTO_HTTPS));"
+                            in (REPO / curl_user).read_text(encoding="utf-8"),
+                            f"{curl_user} no longer limits libcurl to HTTP / HTTPS (its SMB1 would be reachable)")
+                next1_patch = REPO / "scripts/mpv-ps4/sd_ass-next1.patch"
+                require(f"{digest(next1_patch)}  scripts/mpv-ps4/sd_ass-next1.patch" in manifest
+                        and "sd_ass.c.21.o from sub/sd_ass.c + scripts/mpv-ps4/sd_ass-v7.patch + scripts/mpv-ps4/sd_ass-next1.patch" in manifest,
+                        "the player was not linked with the NEXT1 libmpv of its manifest (Windows-1255 / 1256 / 1257)")
+            else:
+                require(not any(marker in self_bytes for marker in audio_markers), "Smart Audio Matching found outside NEXT1")
     else:
         require(virtual_bytes(segments, symbols["v7_gpu_data_cookie"], 4) == struct.pack("<I", 0x76374750),
                 "the GPU executable's initialized-data cookie is missing")
@@ -1120,6 +1428,218 @@ def main():
             require(b"V7-NG4-AUDIO-FORMAT.txt\0" in self_bytes and b"Luma p95 upload " in self_bytes
                     and b"AUDIO TIMED OUT." in self_bytes, "NG4 native audio isolation or full transfer timing missing")
     imports = run(["readelf", "-W", "--dyn-syms", oelf], out / "imports.txt")
+    if args.role == "player":
+        needed = run(["readelf", "-W", "-d", exe], out / "needed.txt")
+        native_markers = (b"v7native\0", b"/data/V7NATIVE/",
+                          b"player.dv_profile5\0" if native5 else b"settings.hdr_output\0", b"play-4k-1600p-hdr\0",
+                          b"V7's own: graphics processor + video output", b"V7 native (GNM compute)")
+        link_map = (build / "ps4iptv.map").read_text(errors="replace")
+        if native3:
+            require(all(marker in self_bytes for marker in native_markers), "a part of the native path is missing")
+            if native5:
+                # NATIVE5: no HDR setting any more; its parts (strings, steps, the Dolby Vision switch of its libmpv)
+                require(not any(marker in self_bytes for marker in (b"settings.hdr_output.auto\0", b"hdrOutputMode\0")),
+                        "NATIVE4's HDR setting is still in the package")
+                require(all(marker in self_bytes for marker in (
+                    b"quality.near_limit\0", b"tone mapped on brightness from", b"enhance.picture.always\0",
+                    b"enhance.restore.yielded\0", b"pictureMode\0", b"play-4k-1600p-all\0", b"play-4k-1600p-auto\0",
+                    b"colours untouched", b"left out to catch up", b"display-p3")), "a part of NATIVE5 is missing")
+                require(re.search(r"^v7_dovi_state T ", raw_symbols, re.M) is not None,
+                        "the Dolby Vision switch of the NATIVE5 libmpv is not linked (the player's weak stand-in is)")
+                manifest5 = (Path(re.search(r"^PS4IPTV_MPV_LIBRARY:\w+=(.*)$", (build / "CMakeCache.txt").read_text(),
+                                            re.M)[1]).parent / "MANIFEST.txt").read_text()
+                require(f"{digest(REPO / 'scripts/mpv-ps4/demux-native5.patch')}  scripts/mpv-ps4/demux-native5.patch"
+                        in manifest5, "the libmpv was not built from this demux-native5.patch")
+                select = (REPO / "src/player/gpu/select_kernel.h").read_text()
+                code = select[select.index("CODE[CODE_BYTES]"):]
+                code = bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})\b", code[:code.index("};")]))
+                require(len(code) > 256 and code in self_bytes,
+                        "the Selection engine's GPU program (select.cl) is not in the package as compiled")
+                if native5fix1:
+                    # NATIVE5-FIX1: the choice's and the paint's GPU programs are this tree's (cheaper, bit-exact:
+                    # tests/v7-native5/motion/select_check and paint_gpu_check), not NATIVE5's; the engine's step down
+                    # and back, its line in Stream information and the log, the programs' GPU times, the real-motion steps
+                    import tarfile
+                    def kernel(text):
+                        code = text[text.index("CODE[CODE_BYTES]"):]
+                        return bytes(int(x, 16) for x in re.findall(r"0x([0-9a-fA-F]{2})\b", code[:code.index("};")]))
+                    with tarfile.open(REPO / "build/checkpoint-v7-native5/source-snapshot.tar.gz") as t:
+                        old_select = kernel(t.extractfile("src/player/gpu/select_kernel.h").read().decode())
+                        old_paint = kernel(t.extractfile("src/player/gpu/paint_kernel.h").read().decode())
+                    new_paint = kernel((REPO / "src/player/gpu/paint_kernel.h").read_text())
+                    require(len(old_select) > 256 and old_select != code and old_select not in self_bytes,
+                            "the player still has NATIVE5's choice program")
+                    require(len(old_paint) > 1000 and old_paint != new_paint and old_paint not in self_bytes
+                            and new_paint in self_bytes, "the player does not draw with NATIVE5-FIX1's paint program")
+                    require(all(marker in self_bytes for marker in (
+                        b"enhance.engine.light\0", b"enhance.engine.missed\0", b"enhance.engine.drawing\0",
+                        b"motion engine steps down to NATIVE4's for %.0f s (%s; step ",
+                        b"motion engine back to Selection (%llu step(s) down in this ",
+                        b"the motion engine stepped down %llu times", b"  %s NATIVE5-FIX1 GPU by program: %s",
+                        b"play-motion-real\0", b"play-motion-real-800p\0", b"play-motion-real-all\0",
+                        b"capture-motion-drive\0", b"capture-motion-cuts\0", b"capture-motion-sprint\0",
+                        b"native5fix1/n5f1-motion-1080p30.mkv\0", b"native5fix1/n5f1-motion-800p24.mkv\0")),
+                        "a part of NATIVE5-FIX1 is missing")
+                    require(b"V7-PLAYER-NATIVE5-" not in self_bytes, "the package still points at the NATIVE5 package")
+                if native5fix2:
+                    # NATIVE5-FIX2: the choice's GPU program is this tree's (planes, landing cells: bit-exact with
+                    # Selection::choose, tests/v7-native5/motion/select_check), not NATIVE5-FIX1's; the report's lines
+                    with tarfile.open(REPO / "build/checkpoint-v7-native5fix1/source-snapshot.tar.gz") as t:
+                        fix1_select = kernel(t.extractfile("src/player/gpu/select_kernel.h").read().decode())
+                    require(len(fix1_select) > 256 and fix1_select != code and fix1_select not in self_bytes,
+                            "the player still has NATIVE5-FIX1's choice program")
+                    require(all(marker in self_bytes for marker in (
+                        b"  %s: NATIVE5-FIX2 engine: Selection %llu pairs, NATIVE4 %llu stepped down, %llu at their "
+                        b"deadline; Selection on the processor ms a pair: sources %.1f, start %.1f, fields ",
+                        b"Selection was too late for %llu of %llu pairs", b"; planes built %llu kept %llu",
+                        b", Selection made %llu of %llu pairs (%.1f %%; NATIVE4 %llu stepped down, %llu at their ",
+                        b"offline picture quality: each made picture waited for")),
+                        "a part of NATIVE5-FIX2 is missing")
+                    require(b"V7-PLAYER-NATIVE5FIX1-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX1 package")
+                if native5fix3:
+                    # NATIVE5-FIX3: the budget's and the give-way's report lines, the judge's rule, the new steps and
+                    # their media; the top navigation's nav look is in the interface (not markable by a string)
+                    require(all(marker in self_bytes for marker in (
+                        b"  %s: NATIVE5-FIX3 engine budget: %llu probes (%llu late); smoothing gave way %llu times ",
+                        b"motion smoothing gave way %llu times\0", b" (%llu probes, %llu late)\0",
+                        b"session motion engine: Selection %llu pairs, NATIVE4 %llu stepped down (%llu steps), %llu at ",
+                        (b"motion smoothing goes back to Original for the rest of this video: the source is larger than "
+                         if native5fix4 else
+                         b"motion smoothing gives way: this source is larger than 1080p and pictures were still missed"),
+                        b"play-4k-film\0", b"play-4k-film-60\0", b"audio-eac3-atmos\0", b"audio-eac3-atmos-voices\0",
+                        b"native5fix3/n5f3-4k-film-1600p24.mkv\0",
+                        b"native5fix3/dolby/AVSync_1280x720p_25fps_h264_6ch_640kbps_ddp_joc.mp4\0",
+                        b"native5fix3/dolby/ChID_voices_1280x720p_25fps_h264_6ch_640kbps_ddp_joc.mp4\0")),
+                        "a part of NATIVE5-FIX3 is missing")
+                    require(b"V7-PLAYER-NATIVE5FIX2-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX2 package")
+                if native5fix4:
+                    # NATIVE5-FIX4: the film gate's log and report lines, the grace, 4K Original by default (the
+                    # setting, its stored key, the step), the give-way's reasons, decoder+vo on the native path, the
+                    # A/B steps (NATIVE4 alone, NATIVE5-FIX3's rule) and their report section, the real film in
+                    # software-4k
+                    require(all(marker in self_bytes for marker in (
+                        b"filter session %llu: film engine %s: %s (Selection's time %.1f ms; admitted %llu, gave ",
+                        b"admitted: the source is one Selection keeps up with and the queue had room\0",
+                        b"NATIVE4 for the rest of the video: Selection gave way twice\0",
+                        b", film gate: admitted %llu, gave way %llu (%s)\0",
+                        b", %llu of the missed in the start/seek grace\0",
+                        b", GPU search ms p50 %.1f p95 %.1f (queue p50 %.1f p95 %.1f)\0",
+                        b", back to Original for the rest of the video (missed %llu, mpv drops %llu, slower than ",
+                        b"4K smoothing back to Original\0",
+                        b"play-restore-60-native4\0", b"play-restore-60-fix3\0", b"play-film-all-native4\0",
+                        b"play-film-all-fix3\0", b"play-sub-pgs-native4\0", b"play-sub-pgs-fix3\0",
+                        b"play-4k-film-default\0",
+                        b"\n== A/B of NATIVE5-FIX4 (same file and settings; limit for missed: 0.5 % of made, unchanged)\n",
+                        b"missing (optional, the real film): ")),
+                        "a part of NATIVE5-FIX4 is missing")
+                    if not native6:   # NATIVE6: no 4K setting (nothing larger than 1080p is processed)
+                        require(all(marker in self_bytes for marker in (
+                            b"settings.smooth4k\0", b"settings.smooth4k.desc\0", b"motionSmoothing4k\0")),
+                            "NATIVE5-FIX4's 4K setting is missing")
+                    require(b"V7-PLAYER-NATIVE5FIX3-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX3 package")
+                if native5fix5:
+                    # NATIVE5-FIX5: NATIVE5's drawing as its own GPU program (paint5: the compiled drawing programs of
+                    # gpu/paint_kernel.h, both in it, are in the package byte for byte), the GPU's busy share in the
+                    # report, the loop-filter decoding measurement of the real film
+                    paint_header = (REPO / "src/player/gpu/paint_kernel.h").read_text()
+                    require('{"paint5", ' in paint_header and '{"paint", 0, ' in paint_header,
+                            "gpu/paint_kernel.h has not NATIVE5-FIX5's two drawing programs")
+                    paint_code = bytes(int(x, 16) for x in re.findall(
+                        r"0x([0-9a-f]{2})\b", paint_header.split("CODE[CODE_BYTES] = {", 1)[1].split("};", 1)[0]))
+                    require(len(paint_code) == int(re.search(r"CODE_BYTES = (\d+);", paint_header)[1])
+                            and paint_code in self_bytes, "the drawing programs are not in the package as compiled")
+                    require(all(marker in self_bytes for marker in (
+                        b", GPU busy %.0f %% by its own clock (drawing %.0f, search %.0f, restoration %.0f ms a second)\0",
+                        b"software 4K, %s without the loop filter (measurement only): %s%s\0",
+                        b" (without the loop filter %.1f fps %.2fx)\0")),
+                        "a part of NATIVE5-FIX5 is missing")
+                    require(b"V7-PLAYER-NATIVE5FIX4-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX4 package")
+                if native5fix6:
+                    require(all(marker in self_bytes for marker in (
+                        b"play-restore-60-fix5\0", b"play-restore-60-again\0", b"play-restore-60-fix5-again\0",
+                        # NATIVE6: the same steps' A/B, now NATIVE6's room and frame pool against NATIVE5-FIX5's order
+                        (b"\n== A/B of NATIVE6 (room and frame pool; same file and settings; limit for missed: 0.5 % of "
+                         if native6 else
+                         b"\n== A/B of NATIVE5-FIX6 (drawing first; same file and settings; limit for missed: 0.5 % of "
+                         b"made, unchanged)\n"),
+                        b", last of 3: %llu drawn, %llu late (inputs late %llu, waited %llu), margin ms p5 %.1f p50 %.1f\0",
+                        b"broken connections (SIGPIPE) %s")),
+                        "a part of NATIVE5-FIX6 is missing")
+                    if not native6:
+                        require(all(marker in self_bytes for marker in (
+                            b"settings.hwdec_retry\0",
+                            b"crash guard, hardware decoding: retried from the settings by the user")),
+                            "NATIVE5-FIX6's retry of hardware decoding is missing")
+                    require(b"V7-PLAYER-NATIVE5FIX5-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX5 package")
+                if native6:
+                    # NATIVE6: the graphics processor's automatic check by parts (no viewer-started check), the
+                    # engineering step, the Stremio account's watched episodes / identity / newer copies; the removed
+                    # settings, keys and the user's retry are gone (their texts and stored keys)
+                    require(all(marker in self_bytes for marker in (
+                        b"settings.gpu.pending\0", b"settings.gpu.check_partial\0", b"settings.gpu.part.motion\0",
+                        b"NATIVE6 console check started by the app (attempt %d of at most %d)",
+                        b"gpu-auto-check\0", b"ctest.gpu-auto-check\0",
+                        b"NATIVE6: the check's marker of a run that was closing",
+                        b"a series' watched episodes in the account could not be read",
+                        b"sync: the account is another one than the saved data's",
+                        b"older than the account's copy: not sent",
+                        b"play-restore-60-fix5\0",
+                        # the 4K film: no processing session, no drawing opened (counted); the 1080p film after it
+                        # processed again; the size from the demuxer before any drawing opens
+                        b"play-1080p-after-4k\0", b"ctest.play-1080p-after-4k\0",
+                        b"; no processing session, no drawing opened (no warm-up, no motion search)",
+                        b"after the 4K film the 1080p film was not processed again",
+                        b"picture size from the demuxer: %s",
+                        # Stremio: every eligible add-on asked, the title's summary, another device's ends
+                        b"sources of the title: %zu shown; asked %zu of %zu add-ons",
+                        b"ended on another device",
+                        b"more than %zu add-ons list %s catalogs: the first %zu are read")),
+                        "a part of NATIVE6 is missing")
+                    gone = [m for m in (b"settings.smooth4k\0", b"motionSmoothing4k\0", b"settings.hwdec_retry\0",
+                                        b"settings.true_peak\0", b"settings.torrents\0", b"settings.torrent_upload\0",
+                                        b"settings.retry_stall\0", b"settings.tech_info\0", b"settings.smooth_scrolling\0",
+                                        b"settings.gpu.check_do\0", b"settings.gpu.check_title\0",
+                                        b"storage.partial\0", b"retried from the settings by the user")
+                            if m in self_bytes]
+                    require(not gone, f"NATIVE6 removed these, still in the player: {gone}")
+                    require(b"V7-PLAYER-NATIVE5FIX6-" not in self_bytes,
+                            "the package still points at the NATIVE5-FIX6 package")
+            elif native4:
+                require(all(marker in self_bytes for marker in (b"settings.hdr_output.auto\0", b"quality.near_limit\0",
+                                                                b"tone mapped on brightness from", b"hdrOutputMode\0")),
+                        "a part of NATIVE4 is missing")
+                require("hevc_mc_v7.o" in link_map, "FFmpeg without V7's HEVC motion compensation (--hevc-v7) is linked")
+            require("Piglet" not in needed and not re.search(r"\bUND\s+(?:e?gl[A-Z])", imports),
+                    "OpenGL (Piglet) is still linked: it has no display under the category gd")
+            text = (REPO / "src/native/native_kernels.h").read_text()
+            programs_found = 0
+            for block in re.findall(r"\{((?:\s*0x[0-9a-f]+,?\s*)+)\}", text):
+                words = [x for x in re.findall(r"0x([0-9a-f]+)", block)]
+                if len(words) < 256 or any(len(x) != 2 for x in words):
+                    continue
+                require(bytes(int(x, 16) for x in words) in self_bytes, "a native GPU program is not in the package as compiled")
+                programs_found += 1
+            require(programs_found > 0, "native_kernels.h has no program this check knows")
+            run(["bash", REPO / "scripts/build-native-kernels.sh", "--check"], out / "native-kernels.txt")
+            # NATIVE1: the C library's own heap start asks for a map that category gd refuses
+            require("malloc.lo" not in link_map and re.search(r"^v7_heap_direct_bytes \w ", raw_symbols, re.M) is not None,
+                    "the C library's heap is linked instead of V7's")
+            manifest = (Path(re.search(r"^PS4IPTV_MPV_LIBRARY:\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M)[1]).parent
+                        / "MANIFEST.txt").read_text()
+            for name in ("vo_libmpv-native.patch", "vo_v7native.c"):
+                require(f"{digest(REPO / 'scripts/mpv-ps4' / name)}  scripts/mpv-ps4/{name}" in manifest,
+                        f"the libmpv was not built from this {name}")
+            known = set((REPO / "tests/native-lab/proven_imports.txt").read_text().split())
+            new = set(re.findall(r"\bUND[ \t]+(\w+)", imports)) - known
+            require(not new, f"imports no console run has proven: {sorted(new)}")
+        elif next4:
+            require(not any(marker in self_bytes for marker in native_markers[:2]) and "src/native/" not in link_map,
+                    "the native path is in a package without it")
     require(not re.search(r"\bUND\s+sce(?:Gnm|VideoOut)", imports), "unexpected direct GnmDriver/VideoOut imports")
     run([TOOLS / "cmake/bin/cmake", f"-DSCAN_DIR={payload}",
          f"-DSCAN_FILES={actual['eboot.bin']}",

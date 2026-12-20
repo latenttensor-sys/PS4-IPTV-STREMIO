@@ -1,0 +1,40 @@
+# next cycle §9: a source's own playback preferences: Settings > Sources > Manage, Options on the source, Playback
+# preferences (each row "Like Settings (...)"), an own audio language, the source's details, the note in Settings
+wait 6
+press up 2
+press right 10
+press x 1
+wait 2
+press down 6
+wait 0.5
+press right 1
+press x 1
+wait 1.5
+shot 01-sources
+press options 1
+wait 0.8
+shot 02-options
+press down 2
+press x 1
+wait 0.8
+shot 03-prefs-inherit
+press x 1
+wait 0.8
+shot 04-audio-picker
+press down 3
+press x 1
+wait 0.8
+shot 05-prefs-own-audio
+press o 1
+wait 0.8
+shot 06-source-detail
+press o 1
+wait 1.5
+press options 1
+wait 2
+press down 3
+wait 0.5
+press right 1
+wait 0.8
+shot 07-settings-audio-note
+quit

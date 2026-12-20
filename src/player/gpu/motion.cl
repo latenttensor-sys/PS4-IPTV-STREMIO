@@ -334,7 +334,7 @@ INLINE uint penaltyOf(const Search *s, uint v) {
 // the candidates of one call, in the processor's order
 #define GEN_LIST 0u      // c0 .. c7
 #define GEN_RING 1u      // the 8 around c0: rows -1 .. 1, columns -1 .. 1
-#define GEN_WIDE 2u      // (0, 0), then rows -5 .. 5, columns -8 .. 8 without (0, 0): 187
+#define GEN_WIDE 2u      // (0, 0), then rows -8 .. 8, columns -12 .. 12 without (0, 0): 425 (NATIVE5; 187 before)
 #define GEN_LITTLE 3u    // rows -2 .. 2, columns -2 .. 2: 25
 #define GEN_NEAR 4u      // every second of rows -6 .. 6, columns -12 .. 12 without the little ones: 82
 
@@ -376,8 +376,8 @@ INLINE uint genAt(const Gen *g, uint i) {
         if (i == 0) {
             return 0;
         }
-        const uint r = i - 1 < 93 ? i - 1 : i;
-        return pack((int) (r % 17) - 8, (int) (r / 17) - 5);
+        const uint r = i - 1 < 212 ? i - 1 : i;
+        return pack((int) (r % 25) - 12, (int) (r / 25) - 8);
     }
     if (g->kind == GEN_LITTLE) {
         return pack((int) (i % 5) - 2, (int) (i / 5) - 2);
@@ -642,7 +642,7 @@ KERNEL void wide(__global const uint *restrict ctx, uint t) {
     const int col = i % cols, row = i / cols;
     const Search s = searchAt(a, b, mini(col * 8, a.width - 8), mini(row * 8, a.height - 8), 8, 4, 0);
     Best best = none();
-    const Gen g = generator(GEN_WIDE, 187);
+    const Gen g = generator(GEN_WIDE, 425);
     tryAll(&s, &best, &g);
     if (ITEM() == 0) {
         bufferOf(ctx, d, MB_WIDE_V)[i] = best.v;

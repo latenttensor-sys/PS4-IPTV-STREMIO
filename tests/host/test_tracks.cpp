@@ -270,6 +270,13 @@ TEST(track_subtitle_codepage_and_text_codecs) {
     CHECK_EQ(subtitleCodepage("hun", false), 1250);
     CHECK_EQ(subtitleCodepage("srp", false), 1250);   // Serbian subtitles in this code page are Latin
     CHECK_EQ(subtitleCodepage("gre", false), 1253);
+    CHECK_EQ(subtitleCodepage("heb", false), 1255);   // P6 §11.1
+    CHECK_EQ(subtitleCodepage("ar", false), 1256);
+    CHECK_EQ(subtitleCodepage("per", true), 1256);
+    CHECK_EQ(subtitleCodepage("urd", false), 1256);
+    CHECK_EQ(subtitleCodepage("lt", false), 1257);
+    CHECK_EQ(subtitleCodepage("lav", false), 1257);
+    CHECK_EQ(subtitleCodepage("est", false), 1257);
     CHECK_EQ(subtitleCodepage("eng", true), 1252);    // a known language keeps its own
     CHECK_EQ(subtitleCodepage("fre", true), 1252);
     CHECK_EQ(subtitleCodepage("", true), 1254);       // untagged: the UI language's
@@ -279,4 +286,81 @@ TEST(track_subtitle_codepage_and_text_codecs) {
           && isTextSubtitle("sami"));
     CHECK(!isTextSubtitle("hdmv_pgs_subtitle") && !isTextSubtitle("dvd_subtitle") && !isTextSubtitle("dvb_subtitle")
           && !isTextSubtitle(""));
+}
+
+// §9 (NEXT1): each source's own playback preferences over the global ones
+TEST(settings_source_overrides_inherit_override_and_reset) {
+    SettingsStore s("unused");
+    Settings &g = s.get();
+    g.audioLanguage = "eng";
+    g.subtitleMode = SubtitleMode::Auto;
+    g.subtitleLanguage = "";
+    g.sourcePreference = quality::Preference::Balanced;
+    g.streamFormat = StreamFormat::Auto;
+    // nothing set: every source plays with the global settings (the state every existing installation migrates to)
+    CHECK(g.sourceOverrides.empty() && g.overridesOf("stremio") == nullptr);
+    CHECK(g.forSource("stremio").audioLanguage == "eng" && g.forSource("").audioLanguage == "eng");
+    // the brief's example: Stremio Turkish audio + Turkish subtitles, the IPTV source English subtitles, original audio
+    g.sourceOverrides["stremio"].audioLanguage = "tur";
+    g.sourceOverrides["stremio"].subtitleLanguage = "tur";
+    g.sourceOverrides["stremio"].subtitleMode = SubtitleMode::Always;
+    g.sourceOverrides["iptv"].audioLanguage = "";            // Auto: the file's own default track
+    g.sourceOverrides["iptv"].subtitleLanguage = "eng";
+    g.sourceOverrides["iptv"].streamFormat = StreamFormat::Hls;
+    g.sourceOverrides["jelly"].sourcePreference = quality::Preference::Light;
+    Settings st = g.forSource("stremio");
+    CHECK(st.audioLanguage == "tur" && st.subtitleLanguage == "tur" && st.subtitleMode == SubtitleMode::Always);
+    CHECK(st.streamFormat == StreamFormat::Auto && st.sourcePreference == quality::Preference::Balanced);   // inherited
+    Settings ip = g.forSource("iptv");
+    CHECK(ip.audioLanguage.empty() && ip.subtitleLanguage == "eng" && ip.subtitleMode == SubtitleMode::Auto);
+    CHECK(ip.streamFormat == StreamFormat::Hls);
+    CHECK(g.forSource("jelly").sourcePreference == quality::Preference::Light && g.forSource("jelly").audioLanguage == "eng");
+    // the global setting changes: what a source did not set follows it, what it set stays
+    g.audioLanguage = "deu";
+    CHECK(g.forSource("jelly").audioLanguage == "deu" && g.forSource("stremio").audioLanguage == "tur");
+    CHECK(g.forSource("iptv").audioLanguage.empty());
+    // only the overridden fields are written; everything round-trips
+    const std::string text = s.serialize();
+    CHECK(text.find("\"sourceSettings\"") != std::string::npos);
+    SettingsStore t("unused");
+    std::string err;
+    CHECK(t.deserialize(text, &err));
+    CHECK(t.get().sourceOverrides.size() == 3);
+    const SourceOverrides *o = t.get().overridesOf("iptv");
+    CHECK(o != nullptr && o->audioLanguage && o->audioLanguage->empty() && o->subtitleLanguage == std::string("eng"));
+    CHECK(!o->subtitleMode && !o->sourcePreference && o->streamFormat == StreamFormat::Hls);
+    CHECK(t.get().forSource("stremio").subtitleMode == SubtitleMode::Always);
+    CHECK(t.get().forSource("jelly").sourcePreference == quality::Preference::Light);
+    CHECK(t.serialize() == text);
+    // reset one value, then all: a source with nothing left is not stored
+    t.get().sourceOverrides["jelly"].sourcePreference = std::nullopt;
+    CHECK(t.get().overridesOf("jelly") == nullptr);
+    CHECK(t.serialize().find("\"jelly\"") == std::string::npos);
+    t.get().sourceOverrides.erase("stremio");
+    CHECK(t.get().forSource("stremio").audioLanguage == "deu");
+}
+
+TEST(settings_source_overrides_migration_and_bad_values) {
+    SettingsStore s("unused");
+    std::string err;
+    // a 1.0.0 file: no per-source part, the global choices unchanged, nothing to set again
+    CHECK(s.deserialize(R"({"version":1,"audioLanguage":"tur","subtitleMode":"always","subtitleLanguage":"eng",)"
+                        R"("sourcePreference":"picture","streamFormat":"hls"})", &err));
+    CHECK(s.get().sourceOverrides.empty());
+    for (const char *id: {"a", "b", ""}) {
+        const Settings x = s.get().forSource(id);
+        CHECK(x.audioLanguage == "tur" && x.subtitleMode == SubtitleMode::Always && x.subtitleLanguage == "eng");
+        CHECK(x.sourcePreference == quality::Preference::Picture && x.streamFormat == StreamFormat::Hls);
+    }
+    // unreadable values are left unset (the source follows Settings), never guessed; nothing crashes
+    CHECK(s.deserialize(R"({"sourceSettings":{"a":{"audioLanguage":5,"subtitleMode":"sometimes","sourcePreference":"x",)"
+                        R"("streamFormat":"dash","subtitleLanguage":"TUR"},"b":"text","":{"audioLanguage":"eng"},)"
+                        R"("c":{},"d":{"audioLanguage":"t-u-r!"}}})", &err));
+    CHECK(s.get().sourceOverrides.size() == 2);
+    const SourceOverrides *a = s.get().overridesOf("a");
+    CHECK(a != nullptr && !a->audioLanguage && !a->subtitleMode && !a->sourcePreference && !a->streamFormat);
+    CHECK(a->subtitleLanguage == std::string("tur"));
+    CHECK(s.get().overridesOf("b") == nullptr && s.get().overridesOf("c") == nullptr);
+    CHECK(s.get().overridesOf("d") != nullptr && s.get().overridesOf("d")->audioLanguage == std::string("tur"));
+    CHECK(s.deserialize(R"({"sourceSettings":[1,2,3]})", &err) && s.get().sourceOverrides.empty());
 }

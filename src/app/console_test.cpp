@@ -11,7 +11,9 @@ namespace consoletest {
     namespace {
         const char *const HEADER = "v7-console-test ";   // i18n-exempt: a file's contents
         const char *const SESSION = "#session";            // i18n-exempt: a file's contents
-        constexpr size_t MAX_BYTES = 64 * 1024, MAX_DETAIL = 400;
+        // NATIVE5-FIX2: a step's whole detail (NATIVE5-FIX1's 400 characters cut play-sub-pgs's subtitle counts and the
+        // engine text out of the report); 160 steps of it still fit MAX_BYTES
+        constexpr size_t MAX_DETAIL = 4000, MAX_BYTES = 1024 * 1024;
         const std::string NOTHING;
 
         bool stateFromName(const std::string &name, State &out) {

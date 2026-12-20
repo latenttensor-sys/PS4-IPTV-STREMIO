@@ -68,6 +68,8 @@ namespace {
 
         const char *name() const override { return "live"; }
 
+        int topSection() const override { return (int) screens::Section::Live; }   // §15: L1 / R1 switch sections here
+
         void onPause() override {
             app.images().want(std::vector<std::string>());   // no logo downloads competing with the stream
         }
@@ -127,11 +129,18 @@ namespace {
                     list->moveSelection(1);
                     break;
                 case PadButton::L2:
-                    list->moveSelection(-list->pageSize());
-                    break;
-                case PadButton::R2:
-                    list->moveSelection(list->pageSize());
-                    break;
+                case PadButton::R2: {
+                    // NEXT2 §5: the previous / next category whatever has the focus (L1 / R1 are the navigation's)
+                    const int at = categoryList->selected();
+                    categoryList->moveSelection(e.button == PadButton::L2 ? -1 : 1);
+                    if (categoryList->selected() == at) {
+                        return;   // the first / last category
+                    }
+                    selectCategory(categoryList->selected());
+                    refreshDetails();
+                    moved(e.repeat);
+                    return;
+                }
                 case PadButton::Left:
                     if (focus == 1 && !e.repeat) {
                         setFocus(0);
@@ -142,19 +151,6 @@ namespace {
                         setFocus(1);
                     }
                     return;
-                case PadButton::L1:
-                case PadButton::R1: {
-                    int target = categoryList->selected() + (e.button == PadButton::L1 ? -1 : 1);
-                    if (target >= 0 && target < categoriesAdapter.count()) {
-                        categoryList->setSelected(target);
-                        selectCategory(target);
-                        if (focus == 1 && visible.empty()) {
-                            setFocus(0);
-                        }
-                        moved(e.repeat);
-                    }
-                    return;
-                }
                 case PadButton::Cross:
                     if (e.repeat) {
                         return;
@@ -566,11 +562,11 @@ namespace {
             channelList->setFocused(focus == 1);
             screens::Hints h;
             if (focus == 0) {
-                h = {{A::Confirm, tr("common.open")}, {A::Tabs, tr("live.category")},
+                h = {{A::Confirm, tr("common.open")}, {A::Page, tr("live.category")}, {A::Tabs, tr("nav.sections")},
                      {A::Search, tr("home.search")}};
             } else {
-                h = {{A::Confirm, tr("live.watch")}, {A::Favorite, tr("common.favorite")},
-                     {A::Tabs, tr("live.category")}, {A::Search, tr("home.search")}};
+                h = {{A::Confirm, tr("live.watch")}, {A::Favorite, tr("common.favorite")}, {A::Page, tr("live.category")},
+                     {A::Tabs, tr("nav.sections")}, {A::Search, tr("home.search")}};
             }
             h.push_back({A::Options, tr(playlist ? "m3u.options" : "live.options")});
             h.push_back({A::Back, tr(focus == 0 ? "common.back" : "live.categories")});

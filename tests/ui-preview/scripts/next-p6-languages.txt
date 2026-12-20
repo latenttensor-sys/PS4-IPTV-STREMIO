@@ -1,0 +1,104 @@
+# P6 §10: every Settings category in one language (content top and scrolled), plus Home and the main sections
+wait 6
+shot 00-home
+press options 1
+wait 2
+press right 1
+wait 0.8
+shot 01-cat0-a
+press down 10
+wait 0.6
+shot 01-cat0-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 02-cat1-a
+press down 10
+wait 0.6
+shot 02-cat1-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 03-cat2-a
+press down 10
+wait 0.6
+shot 03-cat2-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 04-cat3-a
+press down 10
+wait 0.6
+shot 04-cat3-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 05-cat4-a
+press down 10
+wait 0.6
+shot 05-cat4-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 06-cat5-a
+press down 10
+wait 0.6
+shot 06-cat5-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 07-cat6-a
+press down 10
+wait 0.6
+shot 07-cat6-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 08-cat7-a
+press down 10
+wait 0.6
+shot 08-cat7-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 09-cat8-a
+press down 10
+wait 0.6
+shot 09-cat8-b
+press left 1
+wait 0.6
+press down 1
+wait 0.5
+press right 1
+wait 0.8
+shot 10-cat9-a
+press down 10
+wait 0.6
+shot 10-cat9-b
+press left 1
+wait 0.6
+quit

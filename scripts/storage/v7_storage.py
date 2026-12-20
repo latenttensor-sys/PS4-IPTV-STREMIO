@@ -21,7 +21,7 @@ Only with --frame-dumps (the owner's choice, never the default):
              experiment builds of their time, so they are not removed automatically.
 
 Never removed: anything outside build/; anything git tracks; symbolic links (and nothing is followed through
-them); the preserved places below; text, logs, scripts and sources anywhere (they are the evidence and they are
+them); the preserved places below; every build/<folder>/<name> path a tracked script or test names; text, logs, scripts and sources anywhere (they are the evidence and they are
 small); every other file (unclassified files stay and are listed in the report).
 """
 
@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -49,8 +50,63 @@ PRESERVED_PREFIXES = [
     'v7-hwdec-player-1-media/',    # validation media and its manifest: an input of the checkpoint builds
     'ng3-host/',                   # the host mpv / FFmpeg the quality checks run (tests/v7-ng8, ng9, ng15)
     'hwtest/',                     # the console test kit and its media (scripts/hwtest)
+    # 2026-12-13 (docs/storage-2026-12-13): launch material, private plans and inputs that no rule may touch
+    'marketing-motion/',           # launch videos, lossless masters, CC films, the published restore demo frames
+    'holiday-2026/',               # the campaign restore workflow (RESTORE.md, due 2027-01-01)
+    'launch-materials-1.0.0/',     # 1.0.0 launch texts and graphics
+    'premium-separation/',         # the Premium 2.0 plan (private)
+    'v7-launch-work/diagnostics-input',   # the owner's console diagnostics (both copies)
+    'checkpoints-archive/',        # the SquashFS archive of the sealed checkpoints and its manifests
+    'ui-preview/art/',             # inputs of tests/ui-preview
+    'ui-preview/hls/',
+    'v7-4k-work/fate-suite/',      # FFmpeg conformance samples (file names matter)
+    'v7-ng26-work/footage/',       # test footage read by tests
+    'v7-ng7-work/validation-media-ng7/',
+    'v7-ng22-work/console/',       # console captures and reports of NG22 (kept whole, even where a copy exists)
+    'v7-ng18fix3-work/evidence-ftp/',
+    'hwdec-investigation-',        # hardware investigations and their inputs
+    'release-v0.',                 # the published v0.x release packages
+    'hwdec-suite-1-assets/',       # hardware-decoder test media
+    'host-ass/',                   # host libass / TLS reference builds read by the subtitle and HTTPS tests
+    'host-tls/',
+    'v7-ng20-host/mpv-net/',       # host mpv/FFmpeg reference build of the network and colour checks
+    'fuzz/corpus-',                # fuzz corpora: grown by every run, cannot be made again
+    # 2026-12-14 (owner brief, Smart Sync engineering phase): the sync research and its evidence, kept whole: frozen
+    # aligner binaries whose sha256 the reports cite (bin/*-r1, frozen-*.sha256), the Silero weights, the open-media
+    # corpus and its derived dubs, truth files, results. The duplicate rule would otherwise take the media copies
+    # shared between the three studies (3.67 GB, audit 2026-12-14)
+    'v7-research-sync-work/',      # R0 (docs/research-sync-2026-12/REPORT.md)
+    'v7-r1-sync-work/',            # R1 (REPORT-R1.md)
+    'v7-r2-sync-work/',            # R2 (REPORT-R2.md, CORPUS-R2.md): dev / holdout protocol and frozen hashes
+    'v7-sync-eng/',                # the engineering phase after R2: validation corpus, results, engineering packages
+    # 2026-12-15 (owner brief, next major development cycle): its work folder whole (validation media, tools,
+    # evidence, engineering packages; the media are copies of build/checkpoint-v7-sync1val's, made by its tool)
+    'v7-next-work/',
+    # 2026-12-16 (NEXT1-FIX1): the package the owner's console retest runs (its ELF and linker map read the reports'
+    # addresses), its checkpoint, its deliverable, the extracted console reports and the validation logs. The
+    # superseded / failed FIX1 builds beside it keep their PKG (packages/) and logs only
+    'v7-next1fix1-work/package-NEXT1FIX1/',
+    'v7-next1fix1-work/checkpoints/',
+    'v7-next1fix1-work/deliverable-',
+    'v7-next1fix1-work/next1-full/',
+    'v7-next1fix1-work/sync1val-full',
+    'v7-next1fix1-work/validation/',
+    'v7-next1fix1-work/cleanup/',
+    # 2026-12-19 (NATIVE5-FIX4 console analysis): NEXT4 is the owner's fallback build and has no build/checkpoint-*
+    # folder: its package folder (PKG, the ELF and linker map that read the console reports' addresses) and its
+    # checkpoint stay whole
+    'v7-next4-work/package-NEXT4b/',
+    'v7-next4-work/checkpoints/',
 ]
+# paths under build/ that a tracked script or test names (build/<folder>/<name>): kept whole, found at run time
+# (test inputs, ground truth, reference builds and outputs that later tests compare against)
+REFERENCED = []
 PRESERVED_PARTS = {'tools', 'evidence', 'docs', 'provenance'}   # a folder of this name anywhere: kept whole
+# 2026-12-19 (NATIVE5-FIX4 console analysis): a folder whose name starts with one of these, anywhere, is kept whole:
+# the console reports a phase backed up from the USB stick and what was made from them (build/v7-n5f3-work/console-n5f3,
+# console-next4, ...). Their captures are often byte-identical across builds, and the duplicate rule would otherwise
+# leave one phase's evidence only inside another phase's folder
+PRESERVED_PART_PREFIXES = ('console-',)
 # install prefixes anywhere under build/ (a folder with lib/ and include/, e.g. build/v7-ng26fix1-work/ffmpeg-hw/prefix,
 # the FFmpeg the checkpoint and release builds link: tests/v7-ng3-recovery/build_inputs.py): kept whole, found at run
 PREFIXES = []
@@ -76,14 +132,39 @@ def find_prefixes():
     return out
 
 
+def find_referenced():
+    """build/<folder>/<name> paths named in tracked scripts, tests and CMake files (existing ones only)."""
+    try:
+        names = subprocess.run(['git', '-C', REPO, 'ls-files', '-z', 'scripts', 'tests', 'cmake', 'CMakeLists.txt'],
+                               capture_output=True, check=True).stdout.decode('utf-8', 'replace').split('\0')
+    except (OSError, subprocess.CalledProcessError):
+        sys.exit('git ls-files failed: refusing to plan without knowing what scripts and tests use')
+    out = set()
+    for n in names:
+        if not n:
+            continue
+        try:
+            with open(os.path.join(REPO, n), errors='replace') as f:
+                text = f.read()
+        except OSError:
+            continue
+        for m in re.finditer(r'build/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)', text):
+            p = m.group(1) + '/' + m.group(2).rstrip('.')
+            if os.path.lexists(os.path.join(BUILD, p)):
+                out.add(p)
+    return sorted(out)
+
+
 def preserved(relpath):
     r = relpath.replace(os.sep, '/')
     if any(r.startswith(p) or r + '/' == p for p in PRESERVED_PREFIXES):
         return True
     if any(r.startswith(p) for p in PREFIXES):
         return True
+    if any(r == p or r.startswith(p + '/') for p in REFERENCED):
+        return True
     parts = r.split('/')[:-1]
-    return any(p in PRESERVED_PARTS for p in parts)
+    return any(p in PRESERVED_PARTS or p.startswith(PRESERVED_PART_PREFIXES) for p in parts)
 
 
 def is_elf(path):
@@ -163,6 +244,7 @@ def plan(frame_dumps=False):
     if tracked is None:
         sys.exit('git ls-files failed: refusing to plan without knowing what git tracks')
     PREFIXES[:] = find_prefixes()
+    REFERENCED[:] = find_referenced()
     files = inventory()
     remove = {}    # path -> (reason, size, detail)
     keep_reason = {}
@@ -263,6 +345,7 @@ def report(files, remove, keep_reason, hashed, applied, before_bytes, after_byte
         'kept_by_folder': dict(sorted(kept.items(), key=lambda x: -sum(x[1].values()))),
         'hashed_bytes': hashed,
         'install_prefixes_kept': PREFIXES,
+        'referenced_paths_kept': REFERENCED,
         'removed': sorted([[rel(p), r, s, d] for p, (r, s, d) in remove.items()], key=lambda x: -x[2]),
     }
     if out:

@@ -14,16 +14,21 @@ mkdir -p "$out/restore-kernel"
 python3 tests/gpu-lab/build_kernels.py toolchain/llvm-12.0.1/bin src/player/gpu/restore.cl "$out/restore-kernel" gpurestore
 cmp "$out/restore-kernel/kernels_gen.h" src/player/gpu/restore_kernel.h || {
     echo "FAIL src/player/gpu/restore_kernel.h is not made from restore.cl: copy $out/restore-kernel/kernels_gen.h"; exit 1; }
+# NATIVE5: the Selection engine's per-picture choice (select.cl), the same way
+mkdir -p "$out/select-kernel"
+python3 tests/gpu-lab/build_kernels.py toolchain/llvm-12.0.1/bin src/player/gpu/select.cl "$out/select-kernel" gpuselect
+cmp "$out/select-kernel/kernels_gen.h" src/player/gpu/select_kernel.h || {
+    echo "FAIL src/player/gpu/select_kernel.h is not made from select.cl: copy $out/select-kernel/kernels_gen.h"; exit 1; }
 FLAGS="-std=c++17 -g -O2 -Wall -Wextra -Werror -Wno-unknown-pragmas -Wno-unused-function -Itests/gpu-lab -pthread"
-SOURCES="src/player/enhance/motion.cpp src/player/enhance/image.cpp src/platform/clock.cpp src/i18n/i18n.cpp
-    src/i18n/strings_en.cpp src/i18n/strings_tr.cpp src/core/utf8.cpp src/core/format.cpp src/platform/log.cpp
+SOURCES="src/player/enhance/motion.cpp src/player/enhance/selection.cpp src/player/enhance/image.cpp src/platform/clock.cpp src/i18n/i18n.cpp
+    src/i18n/strings_en.cpp src/i18n/strings_tr.cpp src/i18n/strings_es.cpp src/i18n/strings_fr.cpp src/i18n/strings_de.cpp src/i18n/strings_pt.cpp src/i18n/strings_ru.cpp src/core/utf8.cpp src/core/format.cpp src/platform/log.cpp
     src/platform/redact.cpp src/platform/fs.cpp src/platform/thread_tuning.cpp src/platform/thread_id.cpp
     src/platform/termination.cpp"
 ASAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"
 CL='-DHOST_CL_FILE="../../src/player/gpu/paint.cl"'
 g++ $FLAGS $ASAN "$CL" tests/v7-ng6/test_paint.cpp $SOURCES -o "$out/test_paint"
 "$out/test_paint"
-PAINTER="tests/v7-ng6/test_painter.cpp src/player/gpu/painter.cpp src/player/gpu/painter_motion.cpp src/player/gpu/painter_restore.cpp src/player/gpu/motion_plan.cpp src/player/gpu/frame_pool.cpp src/player/enhance/pipeline.cpp src/player/enhance/restoration.cpp
+PAINTER="tests/v7-ng6/test_painter.cpp src/player/gpu/painter.cpp src/player/gpu/painter_motion.cpp src/player/gpu/painter_restore.cpp src/player/gpu/painter_select.cpp src/player/gpu/motion_plan.cpp src/player/gpu/frame_pool.cpp src/player/enhance/pipeline.cpp src/player/enhance/restoration.cpp
     src/player/enhance/task_pool.cpp src/player/bench/gpu_bench.cpp src/player/enhance/session.cpp src/player/enhance/capture.cpp src/core/hash.cpp"
 g++ $FLAGS $ASAN "$CL" $PAINTER $SOURCES -o "$out/test_painter"
 "$out/test_painter"

@@ -32,11 +32,15 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
 
 #include "build_info.h"
+#if V7_NATIVE
+#include "../native/screen.h"
+#endif
 #include "common.h"
 #include "../app/edition.h"
 #include "../app/console_test.h"
@@ -48,9 +52,11 @@
 #include "../platform/fs.h"
 #include "../platform/log.h"
 #include "../platform/system_info.h"
+#include "../platform/platform_caps.h"
 #include "../platform/termination.h"
 #include "../platform/thread_tuning.h"
 #include "../player/bench/suite.h"
+#include "../player/buffer_policy.h"
 #include "../player/bench/media_preflight.h"
 #include "../player/bench/subtitle_text_check.h"
 #include "../player/enhance/capture.h"
@@ -71,6 +77,11 @@
 
 #ifdef PS4IPTV_HWDEC_VALIDATED
 #include "../player/hwdec/validated/runtime.h"
+#endif
+#if V7_SMART_AUDIO
+#include "console_audio_validation.h"
+#include "../player/smart_audio.h"
+#include "../sync/validation_kit.h"
 #endif
 
 using namespace c2d;
@@ -145,6 +156,33 @@ namespace {
         // 4K candidate: the "before" of a 4K step, played with NG28FIX1R's frame dropping (mpv's default for 4K too:
         // Playback::setNg28Fix1rFrameDrop)
         bool ng28fix1rFrameDrop = false;
+        // NEXT2 §3 EXPERIMENTAL: the DCI picture halved on the graphics processor to 2048 wide instead of scaled on the
+        // processor (Playback::setWideFit); judged as play-4k-dci is, by the same rules
+        bool wideFit = false;
+        // NEXT3 §6 / §10 A/B: the file read with the network's VOD buffering (NEXT1FIX1's conditions: 30-120 s, up to
+        // 256 MiB) instead of Local Media's (NEXT2 §7: 20 s / 32 MiB): play-restore-60's missed pictures and the heap's
+        // +47-51 MB on local 1080p, measured with the buffering as the only difference
+        bool vodBuffer = false;
+        // V7_NATIVE: the HDR picture sent to the TV as HDR10 (native/screen.h); the output must have been in HDR10
+        bool hdrOutput = false;
+        // NATIVE5-FIX4 A/B: NATIVE4's motion engine alone (enhance::setSelectionEngine(false): no Selection pair, no
+        // probe), and NATIVE5-FIX3's film rule (enhance::setFix3Budget: SelectBudget with its probes, no grace), each
+        // on the same file and settings as the current step
+        bool native4Only = false, fix3Budget = false;
+        // NATIVE6 A/B (NATIVE5-FIX6's steps): NATIVE5-FIX5's room for restored films and its 24-slot frame pool
+        // (enhance::setFix5Lookahead, FramePool::setActiveSlots), and the product's step again (a second round of the
+        // A/B: both historical, never in the verdict)
+        bool fix5Order = false, again = false;
+        // NATIVE5-FIX4: the 4K setting's default (Settings: motion smoothing for 4K off): smoothing asked, nothing made.
+        // NATIVE6: the product's only behaviour for a source larger than 1080p (no setting): smoothing or restoration
+        // asked, nothing made or restored, the source at its own rate
+        bool large4kDefault = false;
+        // NATIVE6: 4K motion smoothing / restoration kept as an engineering measurement (Control::setLargeSmoothing):
+        // the product never does it since the owner's decision of 2026-12-19, so its verdict never counts
+        bool eng4k = false;
+        // NATIVE6: a 1080p film right after the 4K film played as it is: its processing (and the graphics processor's
+        // drawing, when the step uses it) must begin again
+        bool afterLarge = false;
     };
 
     // NG19: what a step must see besides pictures in time
@@ -344,6 +382,72 @@ namespace {
         return p;
     }
 
+    // NATIVE5-FIX4 A/B (see Play::native4Only, Play::fix3Budget)
+    Play native4Only(Play p) {
+        p.native4Only = true;
+        return p;
+    }
+
+    Play fix3Budget(Play p) {
+        p.fix3Budget = true;
+        return p;
+    }
+
+    // NATIVE5-FIX6 A/B (see Play::fix5Order, Play::again)
+    Play fix5Order(Play p) {
+        p.fix5Order = true;
+        return p;
+    }
+
+    Play again(Play p) {
+        p.again = true;
+        return p;
+    }
+
+#if V7_NATIVE
+    Play large4kDefault(Play p) {
+        p.large4kDefault = true;
+        p.passThrough = true;   // judged as a pass-through: nothing made, the source's own rate kept
+        return p;
+    }
+
+    Play eng4k(Play p) {   // NATIVE6 (see Play::eng4k)
+        p.eng4k = true;
+        return p;
+    }
+
+    Play afterLarge(Play p) {   // NATIVE6 (see Play::afterLarge)
+        p.afterLarge = true;
+        return p;
+    }
+
+    Play native6Large(Play p) {   // NATIVE6: the product's 4K policy (the classic build: the step as before)
+        return large4kDefault(p);
+    }
+#else
+    Play eng4k(Play p) { return p; }          // the classic build: its 4K steps as before
+    Play native6Large(Play p) { return p; }
+#endif
+
+    // NEXT3 A/B: the same playback with NEXT1FIX1's VOD buffering (see Play::vodBuffer)
+    Play vodBuffer(Play p) {
+        p.vodBuffer = true;
+        return p;
+    }
+
+    // NEXT2 §3 EXPERIMENTAL: the wide halving on the graphics processor (see Play::wideFit)
+    Play wideFit(Play p) {
+        p.wideFit = true;
+        return p;
+    }
+
+#if V7_NATIVE
+    Play hdrOutput(Play p) {
+        p.hdrOutput = true;
+        return p;
+    }
+#endif
+
     struct Step {
         const char *id;                // also "ctest.<id>" in the languages
         bench::Outcome (*measure)(bench::Context &) = nullptr;
@@ -417,16 +521,30 @@ namespace {
                 // NG18 Picture Restoration (judged on speed and on every source picture being restored; what the
                 // pictures look like: gpu-restore and capture-restore): the low-bitrate dark film Off and On, the
                 // clean film, live sports with 60 FPS (NG18: Match screen), and restoration with 60 FPS smoothing
+                // NATIVE5: restoration steps play "Always" (NATIVE4's On): every source picture restored, never Auto's
+                // giving way when pictures are late, so the steps judge restoration exactly as before
                 {"play-dark-off", nullptr, 0, {m::NG18_DARK, Picture::Original, Off, 8}},
-                {"play-restore-dark", nullptr, 0, {m::NG18_DARK, Picture::Restoration, Off, 8}},
-                {"play-restore-film", nullptr, 0, {m::FILM, Picture::Restoration, Off}},
-                {"play-restore-live", nullptr, 0, {m::PITCH_1080, Picture::Restoration, Fps60, PLAY_SECONDS, false, 0, true}},
-                {"play-restore-60", nullptr, 0, {m::NG18_DARK, Picture::Restoration, Fps60, 8}},
+                {"play-restore-dark", nullptr, 0, {m::NG18_DARK, Picture::Always, Off, 8}},
+                {"play-restore-film", nullptr, 0, {m::FILM, Picture::Always, Off}},
+                {"play-restore-live", nullptr, 0, {m::PITCH_1080, Picture::Always, Fps60, PLAY_SECONDS, false, 0, true}},
+                {"play-restore-60", nullptr, 0, {m::NG18_DARK, Picture::Always, Fps60, 8}},
+                // NEXT3 §6: the same with NEXT1FIX1's VOD buffering (passed there, 8/6/6 missed on NEXT2): only the
+                // buffering differs
+                {"play-restore-60-vod", nullptr, 0, vodBuffer({m::NG18_DARK, Picture::Always, Fps60, 8})},
+                // NATIVE5-FIX4 A/B: NATIVE4's engine alone, and NATIVE5-FIX3's film rule (same file and settings)
+                {"play-restore-60-native4", nullptr, 0, native4Only({m::NG18_DARK, Picture::Always, Fps60, 8})},
+                {"play-restore-60-fix3", nullptr, 0, fix3Budget({m::NG18_DARK, Picture::Always, Fps60, 8})},
+                // NATIVE6 A/B (NATIVE5-FIX6's steps, new sides): NATIVE5-FIX5's room for restored films and its 24-slot
+                // frame pool, then both again (two rounds, alternating: the same file and settings; the product's
+                // play-restore-60 is the first round's NATIVE6 side)
+                {"play-restore-60-fix5", nullptr, 0, fix5Order({m::NG18_DARK, Picture::Always, Fps60, 8})},
+                {"play-restore-60-again", nullptr, 0, again({m::NG18_DARK, Picture::Always, Fps60, 8})},
+                {"play-restore-60-fix5-again", nullptr, 0, fix5Order(again({m::NG18_DARK, Picture::Always, Fps60, 8}))},
                 // NG18-FIX1: restoration at its strongest with 60 FPS smoothing held for half a minute on demanding
                 // real footage, and clean real footage (nothing to restore: no work for the graphics processor) with
                 // 60 FPS, as ng17-water without restoration
-                {"play-restore-60-water", nullptr, 0, {m::NG18FIX1_WATER, Picture::Restoration, Fps60, 28}},
-                {"play-restore-clean-60", nullptr, 0, {m::NG17_WATER, Picture::Restoration, Fps60, 8}},
+                {"play-restore-60-water", nullptr, 0, {m::NG18FIX1_WATER, Picture::Always, Fps60, 28}},
+                {"play-restore-clean-60", nullptr, 0, {m::NG17_WATER, Picture::Always, Fps60, 8}},
                 // NG26-FIX2: the 50 FPS target on the console's 59.94 Hz output (each picture held one or two
                 // refreshes: its cadence, judged by its timestamps): films, PAL TV and live, NTSC rates; the sources
                 // already at a target's rate (or above it) and interlaced broadcasts get nothing made (pass-through);
@@ -442,8 +560,8 @@ namespace {
                 {"play-60-native", nullptr, 0, passThrough({m::REF_60, Picture::Original, Fps60, 10})},
                 {"play-50-1080i", nullptr, 0, passThrough(ng19({ng19media::I1080, Picture::Original, Fps50}, EXPECT_FIELDS))},
                 {"play-60-1080i", nullptr, 0, passThrough(ng19({ng19media::I1080, Picture::Original, Fps60}, EXPECT_FIELDS))},
-                {"play-50-restore", nullptr, 0, {m::NG18_DARK, Picture::Restoration, Fps50, 8}},
-                {"play-50-restore-live", nullptr, 0, {m::PITCH_1080, Picture::Restoration, Fps50, PLAY_SECONDS, false, 0, true}},
+                {"play-50-restore", nullptr, 0, {m::NG18_DARK, Picture::Always, Fps50, 8}},
+                {"play-50-restore-live", nullptr, 0, {m::PITCH_1080, Picture::Always, Fps50, PLAY_SECONDS, false, 0, true}},
                 {"play-colour-p3-50", nullptr, 0, ng20({ng20media::P3, Picture::Original, Fps50, 15}, colourplan::Kind::Mapped)},
                 {"play-sub-standby-50", nullptr, 0, ng22({ng22media::NORMAL, Picture::Original, Fps50}, 1, 7.5)},
                 // the rain over Xiph's real pan at 50 FPS: every made picture at phase 0.5, whose real picture the
@@ -455,7 +573,7 @@ namespace {
                 {"play-sub-cycle", nullptr, 0, subCycle({ng22media::NORMAL, Picture::Original, Fps60}, 1, 3.8, SUB_CYCLE,
                                                         (int) (sizeof(SUB_CYCLE) / sizeof(SUB_CYCLE[0])))},
                 {"play-sub-switch", nullptr, 0, subSwitch({ng26fix2media::TRACKS, Picture::Original, Fps60}, 1, 3.0, 11.0, 2)},
-                {"play-sub-seek-60", nullptr, 0, ng23({ng22media::NORMAL, Picture::Restoration, Fps60, 18}, 1, 12.2, 9.0)},
+                {"play-sub-seek-60", nullptr, 0, ng23({ng22media::NORMAL, Picture::Always, Fps60, 18}, 1, 12.2, 9.0)},
                 // Full only from here
                 {"motion", bench::motionSpeed},
                 {"motion-quality", bench::motionQuality},   // NG8: the film, the same pixels as on the PC
@@ -469,15 +587,21 @@ namespace {
                 // the GPU's pictures and vectors against the processor's (playback checks its first pictures itself)
                 {"gpu-draw", bench::gpuDrawing},
                 {"gpu-motion", bench::gpuMotion},
+                // NATIVE6 (engineering): the automatic check of an untested console (12.50, Pro...), forced here
+                {"gpu-auto-check", bench::gpuAutoCheck},
                 {"play-film", nullptr, 0, {m::FILM, Picture::Original, Off}},
-                {"play-film-all", nullptr, 0, {m::FILM, Picture::Restoration, Fps60, FILM_SECONDS}},
+                // NEXT3 §10: the local 1080p film with NEXT1FIX1's VOD buffering: the heap of the two side by side
+                {"play-film-vod", nullptr, 0, vodBuffer({m::FILM, Picture::Original, Off})},
+                {"play-film-all", nullptr, 0, {m::FILM, Picture::Always, Fps60, FILM_SECONDS}},
+                {"play-film-all-native4", nullptr, 0, native4Only({m::FILM, Picture::Always, Fps60, FILM_SECONDS})},
+                {"play-film-all-fix3", nullptr, 0, fix3Budget({m::FILM, Picture::Always, Fps60, FILM_SECONDS})},
                 {"play-2997-60", nullptr, 0, {m::MOTION_2997, Picture::Original, Fps60}},
                 {"play-pitch-720", nullptr, 0, {m::PITCH_720, Picture::Original, Fps60}},
                 {"play-pitch-1080", nullptr, 0, {m::PITCH_1080, Picture::Original, Fps60}},
                 {"play-pitch-1080-60", nullptr, 0, broadcast({m::PITCH_30, Picture::Original, Fps60})},
                 {"play-gpu-upscale", nullptr, 0, {m::MOTION_720_30, Picture::Original, Fps60, PLAY_SECONDS, false, 0, false, true}},
                 {"play-50fps-software", nullptr, 0, {m::PITCH_50, Picture::Original, Off, PLAY_SECONDS, true}},
-                {"play-50fps-clean", nullptr, 0, {m::PITCH_50, Picture::Restoration, Off}},
+                {"play-50fps-clean", nullptr, 0, {m::PITCH_50, Picture::Always, Off}},
                 {"play-5refs", nullptr, 0, {m::REFS_5, Picture::Original, Off}},
                 {"play-5refs-screen", nullptr, 0, {m::REFS_5, Picture::Original, Fps60}},
                 {"play-40mbps", nullptr, 0, {m::MBPS_40, Picture::Original, Off}},
@@ -491,7 +615,7 @@ namespace {
                 // decoding (a format or a decoder fault)
                 {"play-live-720", nullptr, 0, {m::PITCH_720, Picture::Original, Fps60, PLAY_SECONDS, false, 0, true, false, 0, false, true}},
                 {"play-gpu-software", nullptr, 0, {m::FILM, Picture::Original, Fps60, FILM_SECONDS, true}},
-                {"play-gpu-all", nullptr, 0, {m::FILM, Picture::Restoration, Fps60, FILM_SECONDS}},
+                {"play-gpu-all", nullptr, 0, {m::FILM, Picture::Always, Fps60, FILM_SECONDS}},
                 // NG17-FIX3: engineering frame capture, after every judged step (its copies slow this step only):
                 // 29.97 -> 60 FPS, whose made pictures sit exactly between sources, so motion-1080p5994.mkv has the real
                 // picture of each; and rain over Xiph's real pan (the 50 fps file has the real picture at phase 0.5)
@@ -499,7 +623,7 @@ namespace {
                 {"capture-rain", nullptr, 0, captured({m::NG17_RAIN, Picture::Original, Fps60, 8}, 4.0, 8, 1280, 720)},
                 // NG18: restored source pictures as shown (with their strength), checked on the PC against the
                 // processor's twin of the same program on the same decoded pictures (tests/v7-ng18/check_capture.sh)
-                {"capture-restore", nullptr, 0, captured({m::NG18_DARK, Picture::Restoration, Off, 8}, 4.0, 8, 1920, 1080)},
+                {"capture-restore", nullptr, 0, captured({m::NG18_DARK, Picture::Always, Off, 8}, 4.0, 8, 1920, 1080)},
                 // NG18-FIX1: the same pictures without restoration, as decoded and shown: the "before" of capture-restore
                 {"capture-dark-off", nullptr, 0, captured({m::NG18_DARK, Picture::Original, Off, 8}, 4.0, 8, 1920, 1080)},
                 // NG18-FIX2: the muzzle flashes (gunfire in the church: 13.6-13.9 s, a flash every second picture)
@@ -509,7 +633,7 @@ namespace {
                 // pictures in the same windows
                 {"capture-flashes", nullptr, 0, captured({m::NG17_FLASHES, Picture::Original, Fps60, 18}, 13.6, 24, 1280, 534)},
                 {"capture-flashes-restore", nullptr, 0,
-                 captured({m::NG17_FLASHES, Picture::Restoration, Fps60, 18}, 13.6, 24, 1280, 534)},
+                 captured({m::NG17_FLASHES, Picture::Always, Fps60, 18}, 13.6, 24, 1280, 534)},
                 {"capture-neon", nullptr, 0, captured({m::NG17_NEON, Picture::Original, Fps60, 10}, 4.0, 14, 1920, 1080)},
                 // NG18-FIX5: the sustained gunfire (14.2-15.3 s: a flash nearly every picture, the deformation still
                 // seen on 00.83) and the synthetic football pitch with the live rules (effort.broadcast: the far-vector
@@ -521,6 +645,9 @@ namespace {
                 // smoothing and as a .sup file, DVB, VobSub; SAMI text in Windows-1254), interlaced video, the
                 // renderer's fallback for 4:4:4 and AV1's clear refusal
                 {"play-sub-pgs", nullptr, 0, ng19({ng19media::PGS, Picture::Original, Fps60}, EXPECT_LAYERS, 1)},
+                {"play-sub-pgs-native4", nullptr, 0,
+                 native4Only(ng19({ng19media::PGS, Picture::Original, Fps60}, EXPECT_LAYERS, 1))},
+                {"play-sub-pgs-fix3", nullptr, 0, fix3Budget(ng19({ng19media::PGS, Picture::Original, Fps60}, EXPECT_LAYERS, 1))},
                 {"play-sub-sup", nullptr, 0,
                  ng19({ng19media::PGS, Picture::Original, Off}, EXPECT_LAYERS, 0, ng19media::SUP)},
                 {"play-sub-sami", nullptr, 0,
@@ -547,7 +674,11 @@ namespace {
                 // 1080p50 is at the edge of the console's software decoding: 55 a second in NG20's hevc10 step)
                 {"play-colour-hdr10", nullptr, 0, ng20({ng20media::HDR10, Picture::Original, Off, 10}, colourplan::Kind::Mapped)},
                 {"play-colour-hdr10-nometa", nullptr, 0,
+#if V7_NATIVE   // NATIVE5: the compositor tone maps it (for a 1000 nit master), as every HDR picture
+                 ng20({ng20media::HDR10_NOMETA, Picture::Original, Off, 10}, colourplan::Kind::Mapped)},
+#else
                  ng20({ng20media::HDR10_NOMETA, Picture::Original, Off, 10}, colourplan::Kind::Native)},
+#endif
                 {"play-colour-hlg", nullptr, 0, ng20({ng20media::HLG, Picture::Original, Off, 10}, colourplan::Kind::Mapped)},
                 {"play-colour-hlg-50", nullptr, 0,
                  ng20({ng20media::HLG_50, Picture::Original, Off, 10}, colourplan::Kind::Mapped, true)},
@@ -587,21 +718,67 @@ namespace {
                 {"play-4k-2160p24", nullptr, 0, {m::K4_2160P24, Picture::Original, Off, 30}},
                 {"play-4k-2160p24-before", nullptr, 0, ng28fix1rDrops({m::K4_2160P24, Picture::Original, Off, 30})},
                 {"play-4k-dci", nullptr, 0, {m::K4_DCI, Picture::Original, Off, 15}},
+                // NEXT2 §3 EXPERIMENTAL: the same film halved on the graphics processor (2048x1080), not on the
+                // processor beside the software decoder (play-4k-dci's 2.09 % off rhythm on NEXT1FIX1)
+                {"play-4k-dci-gpu", nullptr, 0, wideFit({m::K4_DCI, Picture::Original, Off, 15})},
+                // NEXT3 §5: at once a second time (NEXT2: failed 1.67 % at the first run, passed twice after; its 4
+                // pictures off rhythm came after the first 5 s, with the main loop waiting for the decoder): is the
+                // first run special, or the decoder's margin thin whatever the run?
+                {"play-4k-dci-gpu-again", nullptr, 0, wideFit({m::K4_DCI, Picture::Original, Off, 15})},
                 {"play-4k-hlg-50", nullptr, 0, {m::K4_HLG_50, Picture::Original, Off, 15}},
-                {"play-4k-1600p-restore", nullptr, 0, {m::K4_1600P, Picture::Restoration, Off, 40}},
-                {"play-4k-1600p-60", nullptr, 0, {m::K4_1600P, Picture::Original, Fps60, 40}},
+                // NATIVE6: the product with restoration Always on 4K: nothing restored, the source as it is; 4K smoothing
+                // is an engineering measurement (Play::eng4k), never the product's
+                {"play-4k-1600p-restore", nullptr, 0, native6Large({m::K4_1600P, Picture::Always, Off, 40})},
+                {"play-4k-1600p-60", nullptr, 0, eng4k({m::K4_1600P, Picture::Original, Fps60, 40})},
+#if V7_NATIVE
+                // NATIVE5: everything at once on the 4K HDR film (Always: made 1080p 8-bit, restored, 60 FPS), and
+                // restoration Auto with 60 FPS on it (the 4K source left as it is, only smoothed)
+                // NATIVE6: both engineering measurements now (Play::eng4k); play-4k-film-default is the product's
+                {"play-4k-1600p-all", nullptr, 0, eng4k({m::K4_1600P, Picture::Always, Fps60, 40})},
+                {"play-4k-1600p-auto", nullptr, 0, eng4k({m::K4_1600P, Picture::Restoration, Fps60, 40})},
+                {"play-4k-1600p-hdr", nullptr, 0, hdrOutput({m::K4_1600P, Picture::Original, Off, 40})},
+                {"play-4k-dci-hdr", nullptr, 0, hdrOutput({m::K4_DCI, Picture::Original, Off, 15})},
+                {"play-4k-hlg-50-hdr", nullptr, 0, hdrOutput({m::K4_HLG_50, Picture::Original, Off, 15})},
+                // NATIVE5-FIX1: demanding real motion (fast camera, action, complex motion, hard cuts; 51 s) with 60
+                // FPS, as 1080p30, as a 2.40:1 film (1920x800 23.976: the owner's NATIVE5 run lost the smoothing on
+                // one) and with restoration; judged as every playback step, and failed when the motion engine steps
+                // down (Selection did not keep up). The captures bring made pictures with their sources: on the PC
+                // each must be the CPU engine's bytes, and is measured against the real picture between them
+                // (tests/v7-native5fix1/check_motion_capture.sh)
+                {"play-motion-real", nullptr, 0, {m::MOTION_REAL, Picture::Original, Fps60, 50}},
+                {"play-motion-real-800p", nullptr, 0, {m::MOTION_REAL_800, Picture::Original, Fps60, 50}},
+                {"play-motion-real-all", nullptr, 0, {m::MOTION_REAL, Picture::Always, Fps60, 50}},
+                {"capture-motion-drive", nullptr, 0, captured({m::MOTION_REAL, Picture::Original, Fps60, 8}, 2.0, 12, 1920, 1080)},
+                {"capture-motion-cuts", nullptr, 0, captured({m::MOTION_REAL, Picture::Original, Fps60, 17}, 13.4, 14, 1920, 1080)},
+                {"capture-motion-sprint", nullptr, 0, captured({m::MOTION_REAL, Picture::Original, Fps60, 36}, 32.5, 12, 1920, 1080)},
+                // NATIVE5-FIX3: real footage as a web 4K film (3840x1600 HEVC Main 10, Dolby Digital Plus 5.1): played as
+                // it is, and with 60 FPS (smoothing gives way when even NATIVE4's engine misses: judged failed, as
+                // every step whose smoothing was not kept)
+                {"play-4k-film", nullptr, 0, {m::FILM_4K, Picture::Original, Off, 40}},
+                {"play-4k-film-60", nullptr, 0, eng4k({m::FILM_4K, Picture::Original, Fps60, 40})},   // NATIVE6: engineering
+                // NATIVE5-FIX4: the product's default for such a source (motion smoothing for 4K off): 60 FPS asked,
+                // nothing made, the film at its own rate (play-4k-film-60 allows smoothing, as the setting does)
+                {"play-4k-film-default", nullptr, 0, large4kDefault({m::FILM_4K, Picture::Original, Fps60, 40})},
+                // NATIVE6: right after it, the 1080p film with 60 FPS: processed again (the 4K film began none)
+                {"play-1080p-after-4k", nullptr, 0, afterLarge({m::FILM, Picture::Original, Fps60, 40})},
+                // NATIVE5-FIX3: Dolby's Dolby Digital Plus with Atmos (JOC) test streams: the 5.1 bed decoded, mixed down
+                // to stereo under the limiter (the A/V sync file; the channel voices with dialogue enhancement). Atmos'
+                // objects are not rendered (FFmpeg decodes the bed only): this checks that such tracks play
+                {"audio-eac3-atmos", nullptr, 0, ng21(m::ATMOS_SYNC, 6, false, false, false)},
+                {"audio-eac3-atmos-voices", nullptr, 0, ng21(m::ATMOS_VOICES, 6, true, false, false)},
+#endif
                 // Endurance (R1 only): ten playbacks in a row, opened and closed as a viewer switching channels and
                 // films would; the free memory of the first and the last is compared.
                 {"endure-01", nullptr, 0, {m::FILM, Picture::Original, Fps60, FILM_SECONDS}},
-                {"endure-02", nullptr, 0, {m::PITCH_1080, Picture::Restoration, Fps60, PLAY_SECONDS, false, 0, true}},
-                {"endure-03", nullptr, 0, {m::FILM_23976, Picture::Restoration, Fps60, 27}},
+                {"endure-02", nullptr, 0, {m::PITCH_1080, Picture::Always, Fps60, PLAY_SECONDS, false, 0, true}},
+                {"endure-03", nullptr, 0, {m::FILM_23976, Picture::Always, Fps60, 27}},
                 {"endure-04", nullptr, 0, {m::PITCH_720, Picture::Original, Fps60, PLAY_SECONDS, false, 0, true}},
                 {"endure-05", nullptr, 0, {m::PITCH_50, Picture::Original, Off}},
-                {"endure-06", nullptr, 0, {m::FILM, Picture::Restoration, Fps60, FILM_SECONDS}},
+                {"endure-06", nullptr, 0, {m::FILM, Picture::Always, Fps60, FILM_SECONDS}},
                 {"endure-07", nullptr, 0, {m::MOTION_2997, Picture::Original, Fps60}},
                 {"endure-08", nullptr, 0, {m::AV_HOLE, Picture::Original, Fps60, 22, false, 0, false, false, 0, true}},
                 {"endure-09", nullptr, 0, {m::REF_30, Picture::Original, Fps60, 10}},
-                {"endure-10", nullptr, 0, {m::PITCH_1080, Picture::Restoration, Fps60, PLAY_SECONDS, false, 0, true}},
+                {"endure-10", nullptr, 0, {m::PITCH_1080, Picture::Always, Fps60, PLAY_SECONDS, false, 0, true}},
                 {"endure-11", nullptr, 0, {m::FILM, Picture::Original, Fps50, FILM_SECONDS}},   // NG26-FIX2: 50 FPS
         };
         // i18n-exempt-end
@@ -613,6 +790,12 @@ namespace {
         for (const Step &s: steps()) {
             out.emplace_back(s.id);
         }
+#if V7_SMART_AUDIO
+        // EXPERIMENTAL Smart Audio validation (console_audio_validation.cpp): its own scopes, in the same journal
+        for (const audioval::StepDef &s: audioval::steps()) {
+            out.emplace_back(s.id);
+        }
+#endif
         return out;
     }
 
@@ -621,7 +804,8 @@ namespace {
     // NG26-FIX2: a historical comparison replays a behaviour the product no longer has (ng16(), ng17Way(), fix1Start(),
     // fix1Lights() above): its verdict describes that older engine, never the product
     bool historical(const Play &p) {
-        return p.ng16Rules || p.ng17Scheduling || p.noWarmUp || p.noLightGuard || p.ng28fix1rFrameDrop;
+        return p.ng16Rules || p.ng17Scheduling || p.noWarmUp || p.noLightGuard || p.ng28fix1rFrameDrop || p.vodBuffer
+               || p.native4Only || p.fix3Budget || p.fix5Order || p.again || p.eng4k;
     }
 
     const Step *stepNamed(const std::string &id) {
@@ -644,6 +828,14 @@ namespace {
         if (p.noWarmUp) return "NG17-FIX1's start without the GPU warm-up (before NG17-FIX2)";
         if (p.noLightGuard) return "NG17-FIX1's cut confirmation for lights (before NG17-FIX2)";
         if (p.ng28fix1rFrameDrop) return "NG28FIX1R's frame dropping for 4K (before the 4K candidate)";
+        if (p.vodBuffer) return "NEXT1FIX1's VOD buffering for a file on the console (before NEXT2 section 7)";
+        if (p.native4Only) return "NATIVE4's motion engine alone (no Selection work, no probe: A/B of NATIVE5-FIX4)";
+        if (p.fix3Budget) return "NATIVE5-FIX3's film rule (SelectBudget with probes, no grace: before NATIVE5-FIX4)";
+        if (p.eng4k) return "4K motion smoothing / restoration: an engineering measurement (NATIVE6's product plays a "
+                            "source larger than 1080p at its own rate, nothing made or restored)";
+        if (p.fix5Order && p.again) return "NATIVE5-FIX5's room and frame pool again (A/B of NATIVE6, second round)";
+        if (p.fix5Order) return "NATIVE5-FIX5's room for restored films and its 24-slot frame pool (A/B of NATIVE6)";
+        if (p.again) return "NATIVE6's room and frame pool again (A/B of NATIVE6, second round; the product's behaviour)";
         return "";
         // i18n-exempt-end
     }
@@ -655,27 +847,49 @@ namespace {
             const Play &p = s.play;
             if (!historical(p) && s.measure == nullptr && p.file != nullptr && strcmp(p.file, h->play.file) == 0
                 && p.picture == h->play.picture && p.smooth == h->play.smooth && p.live == h->play.live
-                && p.captureFrames == 0 && p.seconds == h->play.seconds) {
+                && p.captureFrames == 0 && p.seconds == h->play.seconds && p.subtitle == h->play.subtitle
+                && !p.large4kDefault) {
                 return s.id;
             }
         }
         return "";
     }
 
-    enum class Mode { Quick, Full, Endurance, Historical, FourK };
+    // AudioQuick / AudioFull / AudioEndurance: the EXPERIMENTAL Smart Audio validation's scopes (V7_SMART_AUDIO builds only;
+    // their steps are in no other scope and the other scopes' steps in none of theirs)
+    // NEXT1-FIX1: Retest (d-pad right; it replaces the 4K scope there, which it contains) and AudioRetest (d-pad right in
+    // the Smart Audio menu): the steps the owner's NEXT1 console session failed, with what they depend on
+    enum class Mode { Quick, Full, Endurance, Historical, FourK, AudioQuick, AudioFull, AudioEndurance, Retest, AudioRetest };
+
+    bool audioMode(Mode m) {
+        return m == Mode::AudioQuick || m == Mode::AudioFull || m == Mode::AudioEndurance || m == Mode::AudioRetest;
+    }
 
     // NG17-FIX3: how a run of the screen begins (always inside the journal's session)
     enum class Start { New, Resume, Retry };
 
     // the steps of a mode, in the table's order (one journal for all: a step done in one mode is done in all)
     std::vector<std::string> stepsOf(Mode mode) {
+#if V7_SMART_AUDIO
+        if (audioMode(mode)) {
+            const unsigned scope = mode == Mode::AudioQuick ? audioval::QUICK : mode == Mode::AudioFull ? audioval::FULL
+                                   : mode == Mode::AudioRetest ? audioval::RETEST : audioval::ENDURANCE;
+            std::vector<std::string> out;
+            for (const audioval::StepDef &s: audioval::steps()) {
+                if (s.scopes & scope) out.emplace_back(s.id);
+            }
+            return out;
+        }
+#else
+        if (audioMode(mode)) return {};
+#endif
         // i18n-exempt-begin: diagnostic stage IDs
         // NG17-FIX2: the start of the demanding files and live, and the flashes; films, NG17's pictures.
         // NG17-FIX4: the before steps of every earlier phase run in Full only (NG17-FIX2's failed as designed on the
         // console twice, FIX2 and FIX3); the 29.97 -> 60 FPS capture brings the console's own made pictures, each
         // with its real picture, for a look on the PC
         static const std::vector<std::string> quick = {
-                "system", "play-start-screen", "play-23976-screen", "play-gpu-screen", "play-gpu-live", "ref60-native",
+                "system", "gpu-auto-check", "play-start-screen", "play-23976-screen", "play-gpu-screen", "play-gpu-live", "ref60-native",
                 "ref60-interp", "ref60-quality", "ng17-water", "ng17-rain", "ng17-neon", "ng17-flashes",
                 "ng17-quality", "play-50fps", "play-av-hole", "play-hls-fmp4", "audio", "capture-ref60",
             // NG18 Picture Restoration
@@ -710,8 +924,44 @@ namespace {
         // reports, and 4K), the 4K films with their before, and 1080p playback as before (software HEVC, the GPU)
         static const std::vector<std::string> fourK = {
                 "software", "software-4k", "play-4k-1600p", "play-4k-1600p-before", "play-4k-2160p24",
-                "play-4k-2160p24-before", "play-4k-dci", "play-4k-hlg-50", "play-4k-1600p-restore", "play-4k-1600p-60",
-                "play-film", "play-hevc10", "play-restore-film", "play-gpu-live"};
+                "play-4k-2160p24-before", "play-4k-dci", "play-4k-dci-gpu", "play-4k-hlg-50", "play-4k-1600p-restore",
+                "play-4k-1600p-60", "play-film", "play-hevc10", "play-restore-film", "play-gpu-live"};
+        // NEXT3 (d-pad right, "NEXT3"): the smallest console set for what NEXT3 changed or has to measure (about 6
+        // minutes; NEXT2's playback results stand and are not repeated): play-restore-60 and the local 1080p film each
+        // with Local Media's and with NEXT1FIX1's VOD buffering (§6 / §10), the restoration's parts without 60 FPS,
+        // the DCI film on the processor and twice on the graphics processor (§5), the 2160p24 start (protected), one
+        // network stream and the sound
+#if V7_NATIVE
+        // the native path (d-pad right, "4K / HDR"; about 8 minutes): the 4K films as NEXT4 measured them, by the same
+        // rules, the same films sent to the TV as HDR10, and the 1080p steps that use the graphics processor's other
+        // work, the hardware decoder, subtitles and sound beside it
+        // NATIVE6: the graphics processor's automatic check first; 4K's smoothing steps (play-4k-1600p-60 / -all /
+        // -auto, play-4k-film-60) and NATIVE5-FIX4's A/B trios are engineering history now (Historical scope): a source
+        // larger than 1080p is never smoothed or restored
+        static const std::vector<std::string> retest = {
+                "system", "gpu-auto-check", "software-4k", "play-4k-1600p", "play-4k-2160p24", "play-4k-dci",
+                "play-4k-hlg-50", "play-4k-1600p-restore",
+                "play-4k-1600p-hdr", "play-4k-dci-hdr", "play-4k-hlg-50-hdr", "play-film", "play-film-all", "play-gpu-live",
+                "play-50fps", "play-restore-60", "play-hevc10", "play-colour-hdr10", "play-sub-pgs", "play-sub-sami",
+                "play-1080i", "play-hls-fmp4", "audio",
+                // NATIVE5-FIX1: demanding real motion
+                "play-motion-real", "play-motion-real-800p", "play-motion-real-all", "capture-motion-drive",
+                "capture-motion-cuts", "capture-motion-sprint",
+                // NATIVE5-FIX3: a web 4K film of real footage, and the sound: Dolby's Atmos (JOC) streams beside the
+                // E-AC-3 and TrueHD 5.1 files
+                "play-4k-film", "audio-eac3-atmos", "audio-eac3-atmos-voices", "audio-eac3-dialogue",
+                "audio-truehd",
+                // NATIVE5-FIX4: the 4K default; NATIVE6: the 1080p film right after it is processed again
+                "play-4k-film-default", "play-1080p-after-4k",
+                // NATIVE6: restore-60's room and frame pool against NATIVE5-FIX5's (24 slots, its room), two rounds
+                // (the -fix5 arms are historical: not in the verdict)
+                "play-restore-60-fix5", "play-restore-60-again", "play-restore-60-fix5-again"};
+#else
+        static const std::vector<std::string> retest = {
+                "system", "play-restore-60", "play-restore-60-vod", "play-restore-dark", "play-dark-off", "play-film",
+                "play-film-vod", "play-4k-2160p24", "play-4k-dci", "play-4k-dci-gpu", "play-4k-dci-gpu-again",
+                "play-hls-fmp4", "audio"};
+#endif
         // i18n-exempt-end
         std::vector<std::string> out;
         std::vector<std::string> references;   // NG26-FIX2: Historical: the current steps the comparisons are against
@@ -725,6 +975,7 @@ namespace {
             bool in;
             if (mode == Mode::Quick) in = std::find(quick.begin(), quick.end(), s.id) != quick.end() && !historical(s.play);
             else if (mode == Mode::FourK) in = std::find(fourK.begin(), fourK.end(), s.id) != fourK.end();
+            else if (mode == Mode::Retest) in = std::find(retest.begin(), retest.end(), s.id) != retest.end();
             else if (mode == Mode::Historical) in = historical(s.play)
                                                     || std::find(references.begin(), references.end(), s.id) != references.end();
             else in = endurance(s.id) == (mode == Mode::Endurance) && !historical(s.play);   // NG26-FIX2: Full: the product
@@ -760,6 +1011,12 @@ namespace {
                                       "colour", "audio", "endurance", "capture"};
     // i18n-exempt-end
 
+#if V7_NATIVE
+    const char *const RETEST_NAME = "ctest.native";
+#else
+    const char *const RETEST_NAME = "ctest.retest";
+#endif
+
     const char *category(const std::string &id) {
         // i18n-exempt-begin: category names of the report, step IDs
         auto starts = [&id](const char *p) { return id.compare(0, strlen(p), p) == 0; };
@@ -767,7 +1024,7 @@ namespace {
         if (starts("capture-")) return "capture";
         // the GPU's pictures and vectors are compared with the processor's
         if (id == "gpu-draw" || id == "gpu-motion" || id == "motion-quality" || id == "ref60-quality"
-            || id == "ng17-quality") return "motion-quality";
+            || id == "ng17-quality" || id == "gpu-auto-check") return "motion-quality";   // NATIVE6: the automatic check
         if (id == "system" || starts("play-start-") || id == "play-av-hole") return "stability";
         if (starts("play-sub-")) return "subtitles";   // NG19
         if (starts("play-colour-")) return "colour";   // NG20
@@ -798,6 +1055,8 @@ namespace {
             return "function: whole restored pictures the same as the processor's twin (and their GPU cost)";
         if (id == "gpu-draw" || id == "gpu-motion" || id == "standard" || starts("depth-"))
             return "function: the same pixels as the processor or software decoder";
+        if (id == "gpu-auto-check")   // NATIVE6
+            return "function: the console's automatic graphics processor check passes every part, and the gate opens on it";
         if (starts("play-restore-"))
             return "performance: pictures in time, every source picture restored (not picture quality)";
         // NG19
@@ -919,9 +1178,19 @@ namespace {
                                                 {A::Download, tr("ctest.export")}, {A::TextDone, tr("ctest.export_logs")},
                                                 {A::TextShift, tr("ctest.usb_test")}, {A::Restart, tr("ctest.retry")},
                                                 {A::PreviousEpisode, tr("ctest.resume")},
-                                                {A::OpenDetails, tr("ctest.historical")}, {A::Guide, tr("ctest.fourk")},
+                                                {A::OpenDetails, tr("ctest.historical")}, {A::Guide, scopeText(Mode::Retest)},
                                                 {A::Back, tr("common.back")}});
             runHints = screens::hintBar(this, {{A::Back, tr("ctest.stop")}});
+#if V7_SMART_AUDIO
+            // D-pad left: the Smart Audio validation's own scopes (a second hint bar while its menu is open)
+            audioHints = screens::hintBar(this, {{A::Confirm, tr("ctest.audio_quick")}, {A::Options, tr("ctest.audio_full")},
+                                                {A::NextEpisode, tr("ctest.audio_endurance")},
+                                                {A::Guide, tr("ctest.audio_retest")}, {A::Back, tr("common.back")}});
+            audioHints->setVisibility(Visibility::Hidden);
+            audioEntry = ui::label(this, tr("ctest.audio_entry"), theme::LABEL, theme::SAFE_X, TOP - 40);
+            audioEntry->setMaxWidth(theme::SCREEN_W - 2 * theme::SAFE_X);
+            audioEntry->setMaxLines(1);
+#endif
             video = new VideoTexture(app.playback().backend(), {theme::SCREEN_W, theme::SCREEN_H});
             video->setShowGate([this]() { return app.playback().pictureReady(); });   // NG20: colour plan
             video->setVisibility(Visibility::Hidden);
@@ -967,6 +1236,25 @@ namespace {
             }
             const bool confirming = confirmNew;
             confirmNew = false;
+#if V7_SMART_AUDIO
+            if (audioMenu) {
+                if (e.button == PadButton::Circle && !confirming) {
+                    audioMenu = false;
+                    showIdle();
+                    return;
+                }
+                if (e.button != PadButton::Cross && e.button != PadButton::Options && e.button != PadButton::R1
+                    && e.button != PadButton::Right && e.button != PadButton::Circle) {
+                    confirmNew = confirming;
+                    return;
+                }
+            } else if (e.button == PadButton::Left) {
+                audioMenu = true;
+                status->setText(tr("ctest.audio_menu"));
+                refresh();
+                return;
+            }
+#endif
             if (e.button == PadButton::Circle) {
                 if (confirming) {
                     showIdle();   // the new session is not started
@@ -1018,9 +1306,15 @@ namespace {
                 begin(Start::Resume);
             } else if (e.button == PadButton::Cross || e.button == PadButton::Options || e.button == PadButton::R1
                        || e.button == PadButton::R3 || e.button == PadButton::Right) {
-                const Mode wanted = e.button == PadButton::Cross ? Mode::Quick : e.button == PadButton::Options
-                                    ? Mode::Full : e.button == PadButton::R1 ? Mode::Endurance
-                                    : e.button == PadButton::Right ? Mode::FourK : Mode::Historical;
+                Mode wanted = e.button == PadButton::Cross ? Mode::Quick : e.button == PadButton::Options
+                              ? Mode::Full : e.button == PadButton::R1 ? Mode::Endurance
+                              : e.button == PadButton::Right ? Mode::Retest : Mode::Historical;
+#if V7_SMART_AUDIO
+                if (audioMenu) {
+                    wanted = e.button == PadButton::Cross ? Mode::AudioQuick : e.button == PadButton::Options
+                             ? Mode::AudioFull : e.button == PadButton::Right ? Mode::AudioRetest : Mode::AudioEndurance;
+                }
+#endif
                 // a new session always starts from nothing; with results on screen it needs a second press.
                 // NG26-FIX2: so does a scope with the cold-start step when this start of V7 has processed a video
                 // already (that step would end with its warning: the procedure is to start V7 again first)
@@ -1066,6 +1360,12 @@ namespace {
                 }
                 return;
             }
+#if V7_SMART_AUDIO
+            if (audioStep != nullptr) {
+                tickAudio(now);
+                return;
+            }
+#endif
             if (playing != nullptr) {
                 tickPlay(now);
                 return;
@@ -1075,6 +1375,12 @@ namespace {
                 finish();
                 return;
             }
+#if V7_SMART_AUDIO
+            if (const audioval::StepDef *d = audioval::find(id)) {
+                runAudio(*d, now);
+                return;
+            }
+#endif
             for (const Step &s: steps()) {
                 if (id == s.id) {
                     run(s, now);
@@ -1126,6 +1432,16 @@ namespace {
         bool confirmNew = false;       // a new session waits for its second press
         Mode pendingMode = Mode::Quick;
         ui::Label *sessionLine = nullptr, *verdictLine = nullptr, *coldLine = nullptr;
+#if V7_SMART_AUDIO
+        // the Smart Audio validation: its menu, its media, the step that runs and its driver
+        ui::HintBar *audioHints = nullptr;
+        ui::Label *audioEntry = nullptr;
+        bool audioMenu = false, audioTouched = false;
+        audioval::Media audioMedia;
+        const audioval::StepDef *audioStep = nullptr;
+        std::unique_ptr<audioval::Driver> audioDriver;
+        double audioShown = 0;
+#endif
         bool running = false, stopping = false, changed = false;
         bool timingOut = false;
         double workerDeadline = 0;
@@ -1135,6 +1451,7 @@ namespace {
         bool screenKnownAtStart = false;     // NG12: the screen's refresh rate was measured before this video began
         Worker worker;
         const Step *playing = nullptr;
+        uint64_t stepSessions0 = 0, stepGpuOpens0 = 0;   // NATIVE6: at the step's start (sessionsBegun, gpuDrawingOpens)
         double playStart = 0, firstFrame = -1, firstPosition = 0;
         // of the playback step that runs, from its first picture on
         enhance::Timings loops, renders;   // ms: main loop passes; mpv's render calls (upload and drawing together)
@@ -1196,6 +1513,9 @@ namespace {
         void preflight() {
             media.clear();
             mediaStatus = {};
+#if V7_SMART_AUDIO
+            audioMedia = audioMode(mode) ? audioval::findMedia() : audioval::Media();
+#endif
 #ifdef V7_UI_PREVIEW
             if (const char *dir = getenv("V7_TEST_MEDIA")) {   // the PC preview has no USB drive (i18n-exempt)
                 media = std::string(dir) + "/";
@@ -1215,6 +1535,16 @@ namespace {
         }
 
         void showPreflight() {
+#if V7_SMART_AUDIO
+            if (audioMode(mode)) {
+                if (audioMedia.dir.empty()) status->setText(tr("ctest.no_media", {v7sync::kit::FOLDER}));
+                else if (audioMedia.problems()) {
+                    const auto &first = audioMedia.missing.empty() ? audioMedia.wrongSize.front() : audioMedia.missing.front();
+                    status->setText(tr("ctest.missing", {std::to_string(audioMedia.problems()), first}));
+                } else status->setText(tr("ctest.audio_ready"));
+                return;
+            }
+#endif
             if (media.empty()) status->setText(tr("ctest.no_media", {bench::media::FOLDER}));
             else if (mediaStatus.problems()) {
                 const auto &first = mediaStatus.missing.empty() ? mediaStatus.wrongSize.front() : mediaStatus.missing.front();
@@ -1248,15 +1578,34 @@ namespace {
             }
         }
 
+        // the rows on screen: the Smart Audio scopes' steps in theirs, the table's in the others
+        std::vector<std::string> rowIds() const {
+#if V7_SMART_AUDIO
+            if (audioMode(mode)) {
+                std::vector<std::string> out;
+                for (const audioval::StepDef &s: audioval::steps()) out.emplace_back(s.id);
+                return out;
+            }
+#endif
+            std::vector<std::string> out;
+            for (const Step &s: steps()) out.emplace_back(s.id);
+            return out;
+        }
+
         void refresh() {
+            const std::vector<std::string> shown = rowIds();
             for (size_t i = 0; i < rows.size(); i++) {
-                const char *id = steps()[i].id;
+                if (i >= shown.size()) {
+                    rows[i]->setText("");
+                    continue;
+                }
+                const char *id = shown[i].c_str();
                 const State s = journal.state(id);
                 const std::string detail = journal.detail(id);
                 // i18n-exempt-begin: keys that are put together, and symbols
                 // NG26-FIX2: a historical comparison keeps its state, marked as one and never in the warning colour
                 // of the product's own results (it is not counted in the verdict)
-                const bool old = historical(steps()[i].play);
+                const bool old = historical(shown[i]);
                 const std::string name = tr(("ctest." + std::string(id)).c_str());
                 rows[i]->setText(std::string(s == State::Passed ? "\xE2\x9C\x93 " : s == State::Waiting ? (old ? "\xE2\x97\x8B " : "\xE2\x80\xA2 ")
                                              : s == State::Unsupported ? "\xE2\x80\x93 "
@@ -1270,7 +1619,14 @@ namespace {
                                       ? theme::warning() : theme::textSecondary());
             }
             showTally();
+#if V7_SMART_AUDIO
+            idleHints->setVisibility(running || audioMenu ? Visibility::Hidden : Visibility::Visible);
+            audioHints->setVisibility(!running && audioMenu ? Visibility::Visible : Visibility::Hidden);
+            audioEntry->setText(audioMenu || audioMode(mode) ? tr("ctest.audio_title") : tr("ctest.audio_entry"));
+            audioEntry->setVisibility(running && !audioMode(mode) ? Visibility::Hidden : Visibility::Visible);
+#else
             idleHints->setVisibility(running ? Visibility::Hidden : Visibility::Visible);
+#endif
             runHints->setVisibility(running && playing == nullptr ? Visibility::Visible : Visibility::Hidden);
             app.requestRedraw();
         }
@@ -1298,6 +1654,20 @@ namespace {
                                              "are compared with; never part of the product's verdict)"
                 : mode == Mode::FourK ? "Scope: 4K (the 4K candidate's short test: decoder speed, 4K films with their "
                                         "NG28FIX1R before, 1080p as before)"
+                : mode == Mode::AudioQuick ? "Scope: Smart Audio Quick (EXPERIMENTAL; judged against the media's own truth)"
+                : mode == Mode::AudioFull ? "Scope: Smart Audio Full (EXPERIMENTAL; judged against the media's own truth)"
+                : mode == Mode::AudioEndurance ? "Scope: Smart Audio Endurance (EXPERIMENTAL)"
+#if V7_NATIVE
+                : mode == Mode::Retest ? "Scope: native path (NATIVE6: the graphics processor's automatic check, 4K films "
+                                         "as they are, the same with HDR10 output, 1080p with the graphics processor's "
+                                         "other work, restore-60 against NATIVE5-FIX5's room, hardware decoding, "
+                                         "subtitles, sound)"
+#endif
+                : mode == Mode::Retest ? "Scope: NEXT3 (restore-60 and the local film with Local / VOD buffering, the "
+                                         "restoration's parts, 2160p24, DCI on the processor and twice on the graphics "
+                                         "processor, one network stream, sound)"
+                : mode == Mode::AudioRetest ? "Scope: Smart Audio Retest (EXPERIMENTAL; NEXT1-FIX1: the dub switch, "
+                                              "seek, delay and resume, the matching's start, off means off)"
                 : "Scope: Endurance");
             say(std::string("Cold start (play-start-screen): ")
                 + (coldStartPossible() ? "possible, no video processed since V7 started"
@@ -1310,6 +1680,22 @@ namespace {
                              mediaStatus.missing.size(), mediaStatus.wrongSize.size()));
             for (const auto &file: mediaStatus.missing) say("  missing: " + file);
             for (const auto &file: mediaStatus.wrongSize) say("  wrong size: " + file);
+#if V7_SMART_AUDIO
+            if (audioMode(mode)) {
+                say(diag::format("Smart Audio media (%s): %s, %zu missing, %zu wrong size", v7sync::kit::FOLDER,
+                                 audioMedia.dir.empty() ? "NOT FOUND on a USB drive" : audioMedia.dir.c_str(),
+                                 audioMedia.missing.size(), audioMedia.wrongSize.size()));
+                for (const auto &file: audioMedia.missing) say("  missing: " + file);
+                for (const auto &file: audioMedia.wrongSize) say("  wrong size: " + file);
+                if (how == Start::New) {
+                    // a new session starts without the earlier sessions' result caches and baselines
+                    fs::ensureDir(audioWork());
+                    for (const fs::Entry &e: fs::listDir(audioWork())) {
+                        if (!e.dir) fs::removeFile(audioWork() + e.name);
+                    }
+                }
+            }
+#endif
             // i18n-exempt-end
             refresh();
         }
@@ -1321,7 +1707,21 @@ namespace {
 
         // ... or restores pictures there (NG18): the painter is open
         static bool usesGpu(const Play &p) {
-            return smoothsOnGpu(p) || (p.file != nullptr && p.picture == enhance::Picture::Restoration);
+            return smoothsOnGpu(p) || (p.file != nullptr && p.picture != enhance::Picture::Original);
+        }
+
+        // NATIVE5-FIX4: a step's motion engine and 4K setting (Play::native4Only, fix3Budget, large4kDefault); Play{}
+        // sets the product's back
+        void stepEngine(const Play &p) {
+            static const bool product = enhance::selectionEngine();   // first called before any step changed it
+            enhance::setSelectionEngine(product && !p.native4Only);
+            enhance::setFix3Budget(p.fix3Budget);
+            // NATIVE6: 4K smoothing / restoration only in an engineering step; NEXT4 (classic) as before
+#if V7_NATIVE
+            app.setDiagnosticLargeSmoothing(p.eng4k);
+#else
+            app.setDiagnosticLargeSmoothing(!p.large4kDefault);
+#endif
         }
 
         static bool isGpu(const Step &s) {
@@ -1344,7 +1744,7 @@ namespace {
             const gpu::PainterStats g = app.gpuDrawing();
             const gpu::RestoreStats r = app.gpuRestore();
             return usesGpu(s.play) && g.state == gpu::PainterState::Broken ? g.reason
-                   : s.play.picture == enhance::Picture::Restoration && r.state == gpu::RestoreState::Broken ? r.reason
+                   : s.play.picture != enhance::Picture::Original && r.state == gpu::RestoreState::Broken ? r.reason
                    : std::string();
         }
 
@@ -1411,6 +1811,183 @@ namespace {
                 workerDeadline = now + BENCH_TIMEOUT;
             }
         }
+
+#if V7_SMART_AUDIO
+        // --- EXPERIMENTAL Smart Audio validation (console_audio_validation.cpp: its steps, how each plays and is judged) ---
+
+        static std::string audioWork() { return std::string(APP_DATA_DIR) + "audio-validation/"; }   // i18n-exempt: a folder
+
+        // i18n-exempt-begin: a file name and its contents
+        static std::string audioMetricsPath() { return std::string(APP_DATA_DIR) + "audio-" BUILD_CHECKPOINT_ID "-metrics.jsonl"; }
+        // i18n-exempt-end
+
+        void runAudio(const audioval::StepDef &d, double now) {
+            if (!journal.begin(d.id)) {   // not on disk: a crash could not be noticed
+                status->setText(tr("ctest.not_saved"));
+                say("the journal could not be written: stopped");   // i18n-exempt: log text
+                running = false;
+                restore();
+                refresh();
+                return;
+            }
+            say(std::string("--- ") + d.id);
+            status->setText(tr(("ctest." + std::string(d.id)).c_str()) + " ...");   // i18n-exempt: the key's first part
+            fs::ensureDir(audioWork());
+            if (audioDriver == nullptr) {
+                audioval::Host host;
+                host.app = &app;
+                host.work = audioWork();
+                host.say = [this](const std::string &line) { say(line); };
+                host.prepareDecoder = [this]() {
+                    // as the playback steps: the extended mode allowed, at the proven depth (none after a crash)
+                    hardwareRequested = journal.count(State::Crashed) == 0
+                                        && useDecoder(provenNow(), true, hwdec::MIN_EXTENDED_DEPTH, provenRefsNow());
+                    app.playback().setHardwareDecoding(hardwareRequested);
+                };
+                host.frames = [this]() { return video->getFramesRendered(); };
+                host.passed = [this](const std::string &id) {
+                    const State st = journal.state(id);
+                    return st == State::Passed || st == State::Warning;   // its result cache was made either way
+                };
+                audioDriver.reset(new audioval::Driver(std::move(host)));
+            }
+            // the media folder and the session as they are now (a resumed session may have a stick plugged since)
+            audioMedia = audioval::findMedia();
+            audioval::Host &h = audioHost();
+            h.media = audioMedia.dir;
+            h.session = journal.session().id;
+            audioTouched = true;
+            changed = true;
+            audioStep = &d;
+            audioShown = now;
+            video->resetFrameStats();
+            video->setVisibility(Visibility::Visible);
+            caption->setText(tr(("ctest." + std::string(d.id)).c_str()));   // i18n-exempt: the key's first part
+            caption->setVisibility(Visibility::Visible);
+            refresh();
+            audioDriver->start(d, now);
+            if (!audioDriver->running()) endAudio();
+        }
+
+        audioval::Host &audioHost() { return audioDriver->host(); }
+
+        void tickAudio(double now) {
+            app.playback().setFramesRendered(video->getFramesRendered());
+            if (stopping) {
+                audioDriver->stop("stopped (Circle)");   // i18n-exempt: log text
+            } else {
+                audioDriver->tick(now);
+            }
+            if (!audioDriver->running()) endAudio();
+        }
+
+        void endAudio() {
+            const audioval::StepDef &d = *audioStep;
+            const audioval::Outcome &o = audioDriver->outcome();
+            audioStep = nullptr;
+            video->setVisibility(Visibility::Hidden);
+            caption->setVisibility(Visibility::Hidden);
+            using V = v7sync::val::Verdict;
+            const State state = o.verdict == V::Pass ? State::Passed : o.verdict == V::Warn ? State::Warning
+                                : o.verdict == V::Skip ? State::Skipped : o.verdict == V::TimedOut ? State::TimedOut
+                                : o.verdict == V::Interrupted ? State::Interrupted : State::Failed;
+            // i18n-exempt-begin: a file's contents
+            const std::string line = "{\"session\": \"" + jsonEscape(journal.session().id) + "\", \"step\": \"" + d.id
+                                     + "\", \"verdict\": \"" + v7sync::val::verdictName(o.verdict) + "\", \"detail\": \""
+                                     + jsonEscape(o.detail) + "\", \"metrics\": " + o.metrics.json() + "}\n";
+            // i18n-exempt-end
+            std::string all;
+            fs::readFile(audioMetricsPath(), all, 4u << 20);
+            if (all.size() > (3u << 20)) all.erase(0, all.find('\n', all.size() - (2u << 20)) + 1);
+            fs::writeFileReplace(audioMetricsPath(), all + line);
+            const std::string detail = o.detail.size() > 900 ? o.detail.substr(0, 900) + " ..." : o.detail;
+            if (!journal.finish(d.id, state, detail)) {
+                say("could not persist the final step result; stopped");   // i18n-exempt: log text
+                restore();
+                running = false;
+                status->setText(tr("ctest.not_saved"));
+                refresh();
+                return;
+            }
+            say(std::string(d.id) + ": " + consoletest::stateName(state) + " - " + o.detail);
+            refresh();
+        }
+
+        // the report's Smart Audio part: each step's verdict, what it was judged on, and its measures (this session's)
+        void audioReport(std::string &summary, std::string &json, bool &firstJson, const std::vector<std::string> &inScope,
+                        std::vector<report::File> &files) {
+            // i18n-exempt-begin: the report's contents
+            summary += "\n(Smart Audio, EXPERIMENTAL: every offset and audio delay is judged against the validation media's "
+                       "own truth (how each file was made: src/sync/validation_kit.h), measured from what mpv played and "
+                       "the delay it used; never against the matcher's own estimate. A step that did not finish (no "
+                       "judgement, cancelled, out of time) is never a pass. Measures per step: smart-audio/metrics.json "
+                       "and metrics.csv.)\n\n== smart-audio\n";
+            for (const audioval::StepDef &d: audioval::steps()) {
+                const State state = journal.state(d.id);
+                const std::string stateText = state == State::Waiting ? "not tested" : consoletest::stateName(state);
+                const bool here = std::find(inScope.begin(), inScope.end(), d.id) != inScope.end();
+                const std::string detail = journal.detail(d.id);
+                summary += diag::format("  %-22s %-12s ", d.id, stateText.c_str()) + detail + (here ? "" : " (not in this scope)") + "\n";
+                json += diag::format("%s  {\"id\": \"%s\", \"kind\": \"current\", \"counts_toward_verdict\": %s, "
+                                     "\"in_scope\": %s, \"category\": \"smart-audio\", \"judged_on\": \"the media's own truth\", "
+                                     "\"state\": \"%s\", \"detail\": \"", firstJson ? "" : ",\n", d.id,
+                                     here ? "true" : "false", here ? "true" : "false", stateText.c_str())
+                        + jsonEscape(detail) + "\"}";
+                firstJson = false;
+            }
+            // this session's measures, the newest of each step
+            std::string all;
+            fs::readFile(audioMetricsPath(), all, 4u << 20);
+            const std::string mark = "{\"session\": \"" + jsonEscape(journal.session().id) + "\", \"step\": \"";
+            std::map<std::string, std::string> newest;
+            size_t at = 0;
+            while (at < all.size()) {
+                const size_t nl = all.find('\n', at);
+                const std::string line = all.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+                at = nl == std::string::npos ? all.size() : nl + 1;
+                if (line.compare(0, mark.size(), mark) != 0) continue;
+                const size_t q = line.find('"', mark.size());
+                if (q != std::string::npos) newest[line.substr(mark.size(), q - mark.size())] = line;
+            }
+            std::string metrics = "{\n \"build\": \"" BUILD_CHECKPOINT_ID "\",\n \"session\": \"" + jsonEscape(journal.session().id)
+                                  + "\",\n \"truth\": \"the validation media (src/sync/validation_kit.h), never the engine's own estimate\",\n \"steps\": [\n";
+            std::string csv = "step,metric,value\n", table = "Smart Audio validation: expected against measured\n\n";
+            bool first = true;
+            for (const audioval::StepDef &d: audioval::steps()) {
+                const auto it = newest.find(d.id);
+                if (it == newest.end()) continue;
+                metrics += (first ? "  " : ",\n  ") + it->second;
+                first = false;
+                table += std::string(d.id) + ": " + journal.detail(d.id) + "\n";
+                // the CSV: one row per measure, from the line's own metrics object
+                const size_t m = it->second.find("\"metrics\": {");
+                if (m != std::string::npos) {
+                    std::string body = it->second.substr(m + 12);
+                    if (body.size() >= 3) body.erase(body.size() - 2);   // "}}"
+                    size_t p = 0;
+                    while (p < body.size()) {
+                        const size_t k1 = body.find('"', p), k2 = body.find('"', k1 + 1);
+                        if (k1 == std::string::npos || k2 == std::string::npos) break;
+                        const std::string key = body.substr(k1 + 1, k2 - k1 - 1);
+                        size_t v = body.find(':', k2) + 2, e = v;
+                        if (v < body.size() && body[v] == '"') e = body.find('"', v + 1) + 1;
+                        else e = body.find(',', v);
+                        if (e == std::string::npos || e > body.size()) e = body.size();
+                        std::string value = body.substr(v, e - v);
+                        if (value.size() >= 2 && value.front() == '"') value = value.substr(1, value.size() - 2);
+                        if (value.find(',') != std::string::npos) value = "\"" + value + "\"";
+                        csv += std::string(d.id) + "," + key + "," + value + "\n";
+                        p = e + 1;
+                    }
+                }
+            }
+            metrics += "\n ]\n}\n";
+            files.push_back({"smart-audio/metrics.json", metrics});
+            files.push_back({"smart-audio/metrics.csv", csv});
+            files.push_back({"smart-audio/AUDIO-SUMMARY.txt", table});
+            // i18n-exempt-end
+        }
+#endif
 
         void end(const Step &s, State state, const std::string &detail) {
             if (!journal.finish(s.id, state, detail)) {
@@ -1583,8 +2160,37 @@ namespace {
             enhance::setFix2LightGuard(!s.play.noLightGuard);
             gpu::warmup::setEnabled(!s.play.noWarmUp);
             app.playback().setNg28Fix1rFrameDrop(s.play.ng28fix1rFrameDrop);   // 4K candidate: the before
+            // NATIVE5-FIX5: a capture step's held Selection and offline quality never reach another step (only the
+            // capture branch below sets them; NATIVE5-FIX3/FIX4's play-4k-film-60 ran right after the captures with
+            // both still on: Selection on every pair, each made picture waited for, no 4K give-way)
+            enhance::Control::get().holdSelection(false);
+            enhance::Control::get().setOfflineQuality(false);
+            // NATIVE6 A/B: NATIVE5-FIX5's room for restored films and its 24-slot frame pool (the drawing first of
+            // NATIVE5-FIX6 was rejected on the console: never on in a step)
+            gpu::setDrawFirst(false);
+            enhance::setFix5Lookahead(s.play.fix5Order);
+            gpu::FramePool::shared().setActiveSlots(s.play.fix5Order ? gpu::FramePool::NG11_SLOTS : 0);
+            stepEngine(s.play);   // NATIVE5-FIX4 A/B and the 4K default
+            stepSessions0 = enhance::Control::get().sessionsBegun();   // NATIVE6: this step's processing sessions
+            stepGpuOpens0 = app.gpuDrawingOpens();                      // ... and the drawing's opens (warm-up)
+            if (s.play.native4Only) {
+                say("  A/B: NATIVE4's motion engine alone (no Selection work, no probe)");   // i18n-exempt: log text
+            }
+            if (s.play.fix3Budget) {
+                say("  A/B: NATIVE5-FIX3's film rule (SelectBudget, probes, no grace)");   // i18n-exempt: log text
+            }
+            if (s.play.large4kDefault) {
+                say("  4K: motion smoothing for 4K off (the setting's default): 60 FPS asked, the film at its own rate");   // i18n-exempt: log text
+            }
+            app.playback().setWideFit(s.play.wideFit);   // NEXT2 EXPERIMENTAL
+            if (s.play.wideFit) {
+                say("  EXPERIMENTAL: a 4096 wide picture halved on the graphics processor to 2048 wide (not the processor's scaling)");   // i18n-exempt: log text
+            }
             if (s.play.ng28fix1rFrameDrop) {
                 say("  frame dropping: NG28FIX1R's (mpv's default for 4K too: before the 4K candidate)");   // i18n-exempt: log text
+            }
+            if (s.play.vodBuffer) {
+                say("  A/B: VOD buffering (NEXT1FIX1's conditions), not Local Media's");   // i18n-exempt: log text
             }
             if (s.play.smooth != enhance::Smooth::Off) {
                 say(std::string("  motion rules: ") + (s.play.ng16Rules ? "NG16 (before)" : "NG17")   // i18n-exempt: log text
@@ -1618,15 +2224,30 @@ namespace {
                 const bool armed = enhance::capture::arm(s.play.captureFrom, s.play.captureFrom + 2,
                                                          s.play.captureWidth, s.play.captureHeight,
                                                          one * (size_t) s.play.captureFrames);
+                // NATIVE5-FIX1: the motion engine keeps Selection here (the copies slow this step, never judged on it).
+                // NATIVE5-FIX2: offline picture quality: each made picture is waited for (FIX1's console run held
+                // Selection in real time: 7.7 pictures a second, no made picture captured)
+                enhance::Control::get().holdSelection(true);
+                enhance::Control::get().setOfflineQuality(true);
                 // i18n-exempt-begin: log text
-                say(diag::format("  capture: %s, %d pictures of %dx%d from media %.1f s (engineering only: this step is "
-                                 "not judged on speed)", armed ? "armed" : "NO MEMORY", s.play.captureFrames,
+                say(diag::format("  capture: %s, %d pictures of %dx%d from media %.1f s (offline picture quality: each "
+                                 "made picture waited for; engineering only: this step is not judged on speed)", armed ? "armed" : "NO MEMORY", s.play.captureFrames,
                                  s.play.captureWidth, s.play.captureHeight, s.play.captureFrom));
                 // i18n-exempt-end
             }
             screenKnownAtStart = enhance::Control::get().stats().screenHz > 0;
             app.setDiagnosticPlayback(true, (int) s.play.picture, (int) s.play.smooth, s.play.live, usesGpu(s.play),
                                     true, s.play.broadcast, s.play.captureFrames > 0 && !s.play.colourCapture);
+#if V7_NATIVE
+            if (s.play.hdrOutput) {
+                app.setHdrOutput(1);   // as films play: HDR10 when the screen takes it
+                // i18n-exempt-begin: log text
+                say(diag::format("  HDR10 output: automatic, the screen takes it: %s",
+                                 native::screen::hdrScreen() == native::screen::HdrScreen::Yes ? "yes"
+                                 : native::screen::hdrScreen() == native::screen::HdrScreen::No ? "no" : "not known"));
+                // i18n-exempt-end
+            }
+#endif
             const std::string file = s.play.file;
             // as playback: the extended mode allowed (used only where a stream needs it), at the proven depth
             hardwareRequested = !s.play.software && journal.count(State::Crashed) == 0
@@ -1690,6 +2311,11 @@ namespace {
                 const int sid = s.play.subtitle;
                 options.chooseTracks = [sid](const auto &) { return std::make_pair(-1, sid); };
             }
+            // NEXT2 §7: every step's file is on the console's storage: Local Media's buffering (Kind::Local, the default
+            // preset), set here. Before, the kind was whatever the last playback had left (Vod by default, Torrent after
+            // a torrent): a USB file read with the network's 120 s / up to 256 MiB read-ahead, and conditions that
+            // depended on what had played before the Validation
+            pb.setBufferKind(s.play.vodBuffer ? bufferpolicy::Kind::Vod : bufferpolicy::Kind::Local, StabilityPreset::Balanced);
             pb.open(path, file == bench::media::HLS ? "HLS" : "Local", options);   // i18n-exempt: diagnostic source labels
             pb.probeSubtitleText((s.play.expect & EXPECT_TEXT) != 0);   // NG19-FIX1: after open() (it resets the probe)
             refresh();
@@ -1864,6 +2490,26 @@ namespace {
                                  (unsigned long long) e.cutSubstitutes,
                                  (unsigned long long) e.cuts, (unsigned long long) e.stillPairs, (int) e.quality,
                                  e.load * 100, e.threads, e.queued, e.finished, (unsigned long long) e.waits));
+                if (e.lastOf3 > 0 || e.missedLastOf3 + e.missedOther > 0) {
+                    // NATIVE5-FIX6: the last picture of pairs with three, where its worker drew it (Stats::lastOf3)
+                    // (log text: inside the exempt block above)
+                    say(diag::format("  %s: NATIVE5-FIX6 last of 3: %llu drawn, %llu late (inputs late %llu, waited %llu); "
+                                     "margin ms p5 %.1f p50 %.1f; late by ms p50 %.1f worst %.1f; its time minus the start "
+                                     "of its drawing ms p5 %.1f p50 %.1f, minus the end of the pair's search p5 %.1f p50 "
+                                     "%.1f; place ms p50 %.1f p95 %.1f, first submission to end p50 %.1f p95 %.1f, own "
+                                     "p50 %.1f p95 %.1f; missed first at the last of 3 %llu, elsewhere %llu; drawing "
+                                     "first %s", s.id, (unsigned long long) e.lastOf3, (unsigned long long) e.lastOf3Late,
+                                     (unsigned long long) e.lastOf3InputsLate, (unsigned long long) e.lastOf3Waited,
+                                     e.lastOf3MarginMs.percentile(0.05), e.lastOf3MarginMs.percentile(0.5),
+                                     e.lastOf3LateMs.percentile(0.5), e.lastOf3LateMs.worst(),
+                                     e.lastOf3InputsMs.percentile(0.05), e.lastOf3InputsMs.percentile(0.5),
+                                     e.lastOf3SearchMs.percentile(0.05), e.lastOf3SearchMs.percentile(0.5),
+                                     e.lastOf3PlaceMs.percentile(0.5), e.lastOf3PlaceMs.percentile(0.95),
+                                     e.lastOf3SendMs.percentile(0.5), e.lastOf3SendMs.percentile(0.95),
+                                     e.lastOf3OwnMs.percentile(0.5), e.lastOf3OwnMs.percentile(0.95),
+                                     (unsigned long long) e.missedLastOf3, (unsigned long long) e.missedOther,
+                                     gpu::drawFirst() ? "on" : "off"));
+                }
                 say(diag::format("  %s: NG17 %s rules: %llu pairs kept as one scene (the fine test saw a cut), %llu cuts, "   // i18n-exempt: log text
                                  "%llu source pictures shown at cuts, %llu elsewhere", s.id, s.play.ng16Rules ? "off (NG16)" : "on",
                                  (unsigned long long) e.keptScenes, (unsigned long long) e.cuts,
@@ -1884,6 +2530,18 @@ namespace {
                                      e.stepMs[enhance::STEP_REVERSE], e.stepMs[enhance::STEP_REFINE],
                                      e.stepMs[enhance::STEP_VECTORS], e.stepMs[enhance::STEP_BLOCKS],
                                      e.stepMs[enhance::STEP_PICTURE]));
+                    // NATIVE5-FIX2: each pair's engine, and where the Selection engine's processor time goes
+                    say(diag::format("  %s: NATIVE5-FIX2 engine: Selection %llu pairs, NATIVE4 %llu stepped down, %llu at "   // i18n-exempt: log text
+                                     "their deadline; Selection on the processor ms a pair: sources %.1f, start %.1f, fields "
+                                     "%.1f, consistency %.1f, graphics %.1f (%llu pairs; %llu of %llu sources built by "
+                                     "another pair)", s.id, (unsigned long long) e.selectionPairs,
+                                     (unsigned long long) e.lightPairs, (unsigned long long) e.deadlinePairs,
+                                     e.selectStageMs[0], e.selectStageMs[1], e.selectStageMs[2], e.selectStageMs[3],
+                                     e.selectStageMs[4], (unsigned long long) e.selectStaged,
+                                     (unsigned long long) e.sourcesShared, (unsigned long long) (2 * e.selectStaged)));
+                    say(diag::format("  %s: NATIVE5-FIX3 engine budget: %llu probes (%llu late); smoothing gave way %llu "   // i18n-exempt: log text
+                                     "times (larger than 1080p)", s.id, (unsigned long long) e.selectProbes,
+                                     (unsigned long long) e.selectProbesLate, (unsigned long long) e.motionYields));
                     say(diag::format("  %s: display %.2f Hz (0 unknown), requested/active modes %d/%d, first generated phase p95 %.1f ms",
                                      s.id, e.screenHz, (int) e.wanted.smooth, (int) e.active.smooth, e.firstPhase.percentile(0.95)));
                 }
@@ -1930,6 +2588,8 @@ namespace {
                                  drawing.queued.percentile(0.5), drawing.queued.percentile(0.95), drawing.queued.worst(),
                                  drawing.gpu.percentile(0.5), drawing.gpu.percentile(0.95),
                                  (unsigned long long) drawing.gpu.count()));
+                // NATIVE5-FIX1: the choice's eight programs and the drawing, each on the GPU's own clock
+                say(diag::format("  %s NATIVE5-FIX1 GPU by program: %s", s.id, gpu::drawingPrograms(drawing).c_str()));   // i18n-exempt: log text
                 // NG11: the copies the frame pool saved (each about 3 MB at 1080p), and how often it had no slot
                 const gpu::FramePool::Counts pool = gpu::FramePool::shared().counts();
                 const int S = gpu::FramePool::SOURCE, O = gpu::FramePool::OUTPUT;
@@ -1973,12 +2633,24 @@ namespace {
             playerEnd.audioPlan = pb.audioPlan();
             playerEnd.audioLevels = pb.audioLevels();
             playerEnd.audioDelay = pb.audioDelayMs();
+#if V7_NATIVE
+            const bool nativeHdr = native::screen::stats().hdr;
+            const std::string nativeEnd = native::screen::summary();
+#endif
+            const bool decoderSkips = pb.decoderSkips();   // NATIVE5-FIX4: before the stop sets it back
             pb.stop();
             enhance::setNg17Rules(true);
             gpu::setFix1Scheduling(true);
             enhance::setFix2LightGuard(true);
             gpu::warmup::setEnabled(true);
             pb.setNg28Fix1rFrameDrop(false);
+            pb.setWideFit(false);
+            stepEngine(Play{});   // NATIVE5-FIX4
+            enhance::Control::get().holdSelection(false);   // NATIVE5-FIX5: per step (the capture's, see above)
+            enhance::Control::get().setOfflineQuality(false);
+            gpu::setDrawFirst(false);   // NATIVE6: the product's order after the step
+            enhance::setFix5Lookahead(false);
+            gpu::FramePool::shared().setActiveSlots(0);
             video->stopGpuUpscale();
             video->setVisibility(Visibility::Hidden);
             caption->setVisibility(Visibility::Hidden);
@@ -2068,7 +2740,84 @@ namespace {
                 // target is the source's above MAX_SMOOTH_FPS), and below on nothing having been made
                 played.askedSmooth = played.askedGpu = played.askedGpuMotion = false;
             }
-            played.askedRestore = requested.restore;
+            // NATIVE5 Auto: a source it leaves as it is is judged on nothing being restored
+            played.autoRestore = requested.restore && !requested.restoreAlways;
+            played.autoSourceLeft = played.autoRestore && !e.restoreSource;
+            played.restoreYields = (unsigned long long) e.restoreYields;
+            played.engineStepDowns = (unsigned long long) e.motionStepDowns;
+            played.selectionPairs = (unsigned long long) e.selectionPairs;   // NATIVE5-FIX2
+            played.lightPairs = (unsigned long long) e.lightPairs;
+            played.deadlinePairs = (unsigned long long) e.deadlinePairs;
+            played.selectProbes = (unsigned long long) e.selectProbes;   // NATIVE5-FIX3
+            played.selectProbesLate = (unsigned long long) e.selectProbesLate;
+            played.motionYields = (unsigned long long) e.motionYields;
+            // NATIVE5-FIX4: the film gate, the grace, 4K played Original and why, the cost to the others
+            played.gatePairs = (unsigned long long) e.gatePairs;
+            played.gateAdmissions = (unsigned long long) e.gateAdmissions;
+            played.gateDemotions = (unsigned long long) e.gateDemotions;
+            played.gateWhy = e.gateWhy == enhance::SelectGate::Why::None ? std::string()
+                                                                       : enhance::SelectGate::whyText(e.gateWhy);
+            played.graceMisses = (unsigned long long) e.graceMisses;
+            played.largeOriginal = e.largeOriginal;
+            played.largeFellBack = e.largeFellBack;
+            played.yieldsMissed = (unsigned long long) e.yieldsMissed;
+            played.yieldsDrops = (unsigned long long) e.yieldsDrops;
+            played.yieldsSlow = (unsigned long long) e.yieldsSlow;
+            played.decoderSkips = decoderSkips;
+            if (e.input > 0) {
+                played.workerLoad = e.load;
+            }
+            // NATIVE5-FIX5: only a step that smoothed on the GPU (the stats are the last session's: NATIVE5-FIX4 showed
+            // the step before's search on steps without any)
+            if (played.askedGpu && searching.whole.count() > 0) {
+                played.gpuSearchP50 = searching.whole.percentile(0.5);
+                played.gpuSearchP95 = searching.whole.percentile(0.95);
+                played.gpuQueueP50 = searching.queue.percentile(0.5);
+                played.gpuQueueP95 = searching.queue.percentile(0.95);
+            }
+            if (seconds > 1 && (played.askedGpu || requested.restore)) {
+                // NATIVE5-FIX5: how busy the processing kept the graphics processor, by its own clock (this step's
+                // painter session: it opens with the step; its warm-up and first checks included)
+                const gpu::RestoreStats restoring = app.gpuRestore();
+                const auto perSecond = [&](const enhance::Timings &t) {
+                    return t.count() > 0 ? t.mean() * (double) t.count() / seconds : 0.0;
+                };
+                if (played.askedGpu) {   // each only where this step used it (else the stats are an earlier step's)
+                    played.gpuDrawMsPerS = perSecond(drawing.gpu);
+                    played.gpuSearchMsPerS = perSecond(searching.gpu);
+                }
+                if (requested.restore) {
+                    played.gpuRestoreMsPerS = perSecond(restoring.gpu);
+                }
+            }
+            // NATIVE5-FIX6: the last picture of pairs with three, the misses' first picture, the ready pairs, and the
+            // search / restoration that waited for pictures (gpu::setDrawFirst; the A/B's NATIVE5-FIX5 order)
+            played.lastOf3 = (unsigned long long) e.lastOf3;
+            played.lastOf3Late = (unsigned long long) e.lastOf3Late;
+            played.lastOf3InputsLate = (unsigned long long) e.lastOf3InputsLate;
+            played.lastOf3Waited = (unsigned long long) e.lastOf3Waited;
+            played.lastOf3MarginP5 = e.lastOf3MarginMs.percentile(0.05);
+            played.lastOf3MarginP50 = e.lastOf3MarginMs.percentile(0.5);
+            played.missedLastOf3 = (unsigned long long) e.missedLastOf3;
+            played.missedOther = (unsigned long long) e.missedOther;
+            if (played.askedSmooth && e.input > 0) {
+                played.readyPairs = e.finished;
+            }
+            played.drawFirst = gpu::drawFirst();
+            played.fix5Lookahead = s.play.fix5Order;
+            if (played.askedGpu) {
+                played.searchGaveWay = (unsigned long long) drawing.searchGaveWay;
+                played.restoreGaveWay = (unsigned long long) drawing.restoreGaveWay;
+            }
+            played.askedRestore = requested.restore && !played.autoSourceLeft;
+#if V7_NATIVE
+            if (s.play.large4kDefault) {
+                // NATIVE6: the product asks nothing of a source larger than 1080p: judged on its own rate (the
+                // pass-through check below fails it if anything was made or restored)
+                played.askedRestore = false;
+                played.smooth = (int) enhance::Smooth::Off;
+            }
+#endif
             played.restored = (unsigned long long) e.restored;
             played.unrestored = (unsigned long long) e.unrestored;
             played.clean = (unsigned long long) e.clean;
@@ -2086,19 +2835,76 @@ namespace {
             played.cutRepeats = (unsigned long long) e.cutSubstitutes;
             played.stillPairs = (unsigned long long) e.stillPairs;
             bench::Outcome o = bench::judge(played);
+#if V7_NATIVE
+            say("  native: " + nativeEnd);   // i18n-exempt: log text
+            o.text += nativeHdr ? "; output HDR10" : "; output SDR";   // i18n-exempt: diagnostics
+            if (s.play.hdrOutput && o.state == State::Passed) {
+                // i18n-exempt-begin: diagnostics
+                const bool takes = native::screen::hdrScreen() == native::screen::HdrScreen::Yes;
+                if (takes != nativeHdr) {
+                    o = {State::Failed, std::string(takes ? "the output did not go to HDR10: "
+                                                          : "HDR10 was sent to a screen that does not take it: ") + o.text};
+                } else if (!takes) {
+                    o.text += " (right: this screen does not take HDR10; HDR10 output itself was not tested)";
+                }
+                // i18n-exempt-end
+            }
+#endif
             if (s.play.passThrough && o.state == State::Passed) {
                 // i18n-exempt-begin: diagnostics
-                const bool kept = e.idle == enhance::Idle::AlreadySmooth || e.idle == enhance::Idle::Interlaced;
-                if (e.generated != 0 || !kept) {
+                // NATIVE5-FIX4: the 4K default: the source plays Original, the decoder may skip (decoder+vo)
+                // NATIVE6: and nothing restored (restoration Always asked on 4K)
+                const bool kept = s.play.large4kDefault ? e.largeOriginal && decoderSkips && e.restored == 0
+                                  : e.idle == enhance::Idle::AlreadySmooth || e.idle == enhance::Idle::Interlaced;
+                if (s.play.large4kDefault && e.generated == 0 && !kept) {
+                    o = {State::Failed, std::string(!e.largeOriginal ? "the 4K source was not played Original: "
+                                                    : e.restored > 0 ? "the 4K source was restored: "
+                                                                     : "mpv's frame dropping was not decoder+vo: ")
+                                        + o.text};
+                } else if (e.generated != 0 || !kept) {
                     o = {State::Failed, diag::format("the target was applied to a source that needs nothing made: %llu "
                                                      "pictures made, idle reason %d; ", (unsigned long long) e.generated,
                                                      (int) e.idle) + o.text};
                 } else {
                     o.text += diag::format("; pass-through: nothing made (%s), the source's own rate",
-                                           e.idle == enhance::Idle::Interlaced ? "interlaced" : "already above 31 fps");
+                                           s.play.large4kDefault ? "larger than 1080p: played as it is (NATIVE6)"
+                                           : e.idle == enhance::Idle::Interlaced ? "interlaced" : "already above 31 fps");
                 }
                 // i18n-exempt-end
             }
+#if V7_NATIVE
+            {
+                // i18n-exempt-begin: diagnostics
+                // NATIVE6: nothing at all for a 4K film played as it is (no processing session: no motion search or
+                // restoration; no drawing opened: no warm-up, no comparisons), and the 1080p film after it processed
+                // again (counted from the step's start, not from the statistics an earlier step left)
+                const uint64_t began = enhance::Control::get().sessionsBegun() - stepSessions0;
+                const uint64_t opened = app.gpuDrawingOpens() - stepGpuOpens0;
+                if (s.play.large4kDefault && o.state == State::Passed) {
+                    if (began != 0 || opened != 0) {
+                        o = {State::Failed, diag::format("larger than 1080p, played as it is, yet %llu processing "
+                                                         "session(s) began and the graphics processor's drawing opened "
+                                                         "%llu time(s) (warm-up, comparisons): ",
+                                                         (unsigned long long) began, (unsigned long long) opened) + o.text};
+                    } else {
+                        o.text += "; no processing session, no drawing opened (no warm-up, no motion search)";
+                    }
+                }
+                if (s.play.afterLarge && o.state == State::Passed) {
+                    if (began == 0 || e.generated == 0) {   // a working session (sessionsBegun) and pictures made
+                        o = {State::Failed, diag::format("after the 4K film the 1080p film was not processed again "
+                                                         "(%llu session(s), %llu pictures made): ", (unsigned long long) began,
+                                                         (unsigned long long) e.generated) + o.text};
+                    } else if (usesGpu(s.play) && opened == 0 && drawing.drawn == 0) {
+                        o = {State::Failed, "after the 4K film the graphics processor's drawing did not open again: " + o.text};
+                    } else {
+                        o.text += diag::format("; processed again after the 4K film (%llu session(s), drawing opened %llu "
+                                               "time(s))", (unsigned long long) began, (unsigned long long) opened);
+                    }
+                }
+                // i18n-exempt-end
+            }
+#endif
             if (s.play.live && o.state == State::Passed
                 && (e.maxBuffered > enhance::LIVE_LOOKAHEAD || e.startupBuffered > 0)) {
                 o = {State::Failed, "live smoothing exceeded its lookahead limit"};   // i18n-exempt: diagnostics
@@ -2419,17 +3225,38 @@ namespace {
 
         // everything the test switched, back as the settings say
         void restore() {
+#if V7_SMART_AUDIO
+            if (audioStep != nullptr && audioDriver != nullptr && audioDriver->running()) {
+                audioDriver->stop("the Validation screen closed");   // i18n-exempt: log text
+            }
+            audioStep = nullptr;
+            if (audioTouched) {
+                // the settings' Smart Audio Matching again, with its own verdict cache (as App::applyAudio sets it)
+                audioTouched = false;
+                const Settings &set = app.settings().get();
+                smartaudio::Matcher::get().useValidationCache("", false);
+                app.playback().probeSync(false);
+                app.playback().setSmartAudio(set.smartAudioMatching);
+            }
+#endif
             if (playing != nullptr) {
                 app.playback().stop();
                 playing = nullptr;
             }
             enhance::capture::disarm();
+            enhance::Control::get().holdSelection(false);   // NATIVE5-FIX1
+            enhance::Control::get().setOfflineQuality(false);   // NATIVE5-FIX2
             colourbridge::takeCapture();   // NG20-FIX1: disarms
             enhance::setNg17Rules(true);
             gpu::setFix1Scheduling(true);
             enhance::setFix2LightGuard(true);
             gpu::warmup::setEnabled(true);
             app.playback().setNg28Fix1rFrameDrop(false);
+            app.playback().setWideFit(false);
+            stepEngine(Play{});   // NATIVE5-FIX4
+            gpu::setDrawFirst(false);   // NATIVE6: the product's
+            enhance::setFix5Lookahead(false);
+            gpu::FramePool::shared().setActiveSlots(0);
             if (!changed) {
                 return;
             }
@@ -2476,20 +3303,28 @@ namespace {
         static Mode modeOf(const std::string &scope) {
             // i18n-exempt-begin: ids
             return scope == "full" ? Mode::Full : scope == "endurance" ? Mode::Endurance
-                   : scope == "historical" ? Mode::Historical : scope == "4k" ? Mode::FourK : Mode::Quick;
+                   : scope == "historical" ? Mode::Historical : scope == "4k" ? Mode::FourK
+                   : scope == "audio-quick" ? Mode::AudioQuick : scope == "audio-full" ? Mode::AudioFull
+                   : scope == "audio-endurance" ? Mode::AudioEndurance : scope == "retest" ? Mode::Retest
+                   : scope == "audio-retest" ? Mode::AudioRetest : Mode::Quick;
             // i18n-exempt-end
         }
 
         static const char *scopeId(Mode m) {
             // i18n-exempt-begin: ids
             return m == Mode::Full ? "full" : m == Mode::Endurance ? "endurance" : m == Mode::Historical ? "historical"
-                   : m == Mode::FourK ? "4k" : "quick";
+                   : m == Mode::FourK ? "4k" : m == Mode::AudioQuick ? "audio-quick" : m == Mode::AudioFull ? "audio-full"
+                   : m == Mode::AudioEndurance ? "audio-endurance" : m == Mode::Retest ? "retest"
+                   : m == Mode::AudioRetest ? "audio-retest" : "quick";
             // i18n-exempt-end
         }
 
         static std::string scopeText(Mode m) {
             return tr(m == Mode::Full ? "ctest.full" : m == Mode::Endurance ? "ctest.endurance"
-                      : m == Mode::Historical ? "ctest.historical" : m == Mode::FourK ? "ctest.fourk" : "ctest.quick");
+                      : m == Mode::Historical ? "ctest.historical" : m == Mode::FourK ? "ctest.fourk"
+                      : m == Mode::AudioQuick ? "ctest.audio_quick" : m == Mode::AudioFull ? "ctest.audio_full"
+                      : m == Mode::AudioEndurance ? "ctest.audio_endurance" : m == Mode::Retest ? RETEST_NAME
+                      : m == Mode::AudioRetest ? "ctest.audio_retest" : "ctest.quick");
         }
 
         // NG26-FIX2: the cold start (play-start-screen) is only tested by the first video processing since V7 started
@@ -2553,6 +3388,9 @@ namespace {
                 }
             }
             mode = wanted;
+#if V7_SMART_AUDIO
+            audioMenu = false;
+#endif
             preflight();
             refresh();
             begin(Start::New);
@@ -2825,6 +3663,7 @@ namespace {
                     if (!h.empty()) hosts.push_back(h);
                 }
             }
+            for (const std::string &h: app.shares().hosts()) hosts.push_back(h);   // the NAS addresses too
             std::string summary, json = "{\n \"build\": \"" BUILD_CHECKPOINT_ID "\",\n \"version\": \"" BUILD_PACKAGE_VERSION "\",\n";
             summary += diag::format("V7 Player validation report\nbuild %s (%s), firmware %s, %s, written %s\nmedia: %s, %zu "
                                     "missing, %zu wrong size\nsession %s (%s, %s)\n\n", BUILD_CHECKPOINT_ID, BUILD_PACKAGE_VERSION,
@@ -2834,6 +3673,8 @@ namespace {
                                     journal.session().id.empty() ? "-" : journal.session().id.c_str(),
                                     journal.session().scope.empty() ? "-" : journal.session().scope.c_str(),
                                     consoletest::sessionStatusName(journal.session().status));
+            // NEXT2 §10: what this console gets (the gates' decisions), before the results
+            summary += "capabilities: " + platformcaps::summary({sysinfo::firmwareVersion(), sysinfo::proConsole()}) + "\n\n";
             json += diag::format(" \"session\": \"%s\",\n \"scope\": \"%s\",\n \"session_status\": \"%s\",\n",
                                  journal.session().id.c_str(), journal.session().scope.c_str(),
                                  consoletest::sessionStatusName(journal.session().status));
@@ -2898,6 +3739,7 @@ namespace {
             };
             std::vector<const char *> groups(std::begin(CATEGORIES), std::end(CATEGORIES));
             groups.push_back("other");
+            if (audioMode(scope)) groups.clear();   // a Smart Audio session reports its own steps (below)
             for (const char *c: groups) {
                 const bool other = strcmp(c, "other") == 0;
                 bool any = false;
@@ -2928,10 +3770,14 @@ namespace {
             }
             // NG26-FIX2: the historical comparisons, each with its own result, criteria, what it replays and the
             // current step it is compared with (that step's result beside it)
-            summary += "\n== historical comparisons (older engines replayed on purpose; NOT the current product, NEVER "
+#if V7_SMART_AUDIO
+            std::vector<File> audioFiles;
+            if (audioMode(scope)) audioReport(summary, json, firstJson, inScope, audioFiles);
+#endif
+            if (!audioMode(scope)) summary += "\n== historical comparisons (older engines replayed on purpose; NOT the current product, NEVER "
                        "counted in the totals or the verdict)\n";
             for (const Step &st: steps()) {
-                if (!historical(st.play)) continue;
+                if (!historical(st.play) || audioMode(scope)) continue;
                 const State state = journal.state(st.id);
                 const std::string stateText = state == State::Waiting ? "not tested" : consoletest::stateName(state);
                 const std::string detail = report::maskForReport(journal.detail(st.id), hosts);
@@ -2952,6 +3798,41 @@ namespace {
                         + jsonEscape(detail) + "\"}";
                 firstJson = false;
             }
+            // NATIVE5-FIX4 A/B: each trio side by side (the product's step, NATIVE4's engine alone, NATIVE5-FIX3's rule),
+            // with their whole details (missed, mpv drops, the GPU search and its queue, the restoration feeder, the
+            // engines' pairs); only the product's step counts, as above
+            if (!audioMode(scope)) {
+                static const char *const TRIOS[][3] = {
+                        {"play-restore-60", "play-restore-60-native4", "play-restore-60-fix3"},
+                        {"play-film-all", "play-film-all-native4", "play-film-all-fix3"},
+                        {"play-sub-pgs", "play-sub-pgs-native4", "play-sub-pgs-fix3"}};
+                static const char *const ROLES[3] = {"NATIVE5-FIX4 (product)", "NATIVE4 alone", "NATIVE5-FIX3 rule"};
+                summary += "\n== A/B of NATIVE5-FIX4 (same file and settings; limit for missed: 0.5 % of made, unchanged)\n";
+                for (const auto &trio: TRIOS) {
+                    for (int k = 0; k < 3; k++) {
+                        const State state = journal.state(trio[k]);
+                        const std::string stateText = state == State::Waiting ? "not tested" : consoletest::stateName(state);
+                        summary += diag::format("  %-24s %-24s %-12s ", trio[k], ROLES[k], stateText.c_str())
+                                   + report::maskForReport(journal.detail(trio[k]), hosts) + "\n";
+                    }
+                }
+                // NATIVE6 A/B: the deeper room for restored films and the larger frame pool against NATIVE5-FIX5's (both
+                // in NATIVE5-FIX5's GPU order: NATIVE5-FIX6's drawing first was rejected), two rounds alternating (each
+                // line: missed, mpv drops, the last of 3's late / inputs late / waited and margin, the misses' first
+                // picture, the ready pairs, the GPU busy share); only the product's step counts
+                static const char *const ROUNDS[][2] = {{"play-restore-60", "NATIVE6 (product)"},
+                                                        {"play-restore-60-fix5", "NATIVE5-FIX5 room+pool"},
+                                                        {"play-restore-60-again", "NATIVE6 again"},
+                                                        {"play-restore-60-fix5-again", "NATIVE5-FIX5 again"}};
+                summary += "\n== A/B of NATIVE6 (room and frame pool; same file and settings; limit for missed: 0.5 % of "
+                           "made, unchanged)\n";
+                for (const auto &round: ROUNDS) {
+                    const State state = journal.state(round[0]);
+                    const std::string stateText = state == State::Waiting ? "not tested" : consoletest::stateName(state);
+                    summary += diag::format("  %-26s %-24s %-12s ", round[0], round[1], stateText.c_str())
+                               + report::maskForReport(journal.detail(round[0]), hosts) + "\n";
+                }
+            }
             json += "\n ]\n}\n";
             const gpu::PainterStats g = app.gpuDrawing();
             const Settings &set = app.settings().get();
@@ -2968,6 +3849,9 @@ namespace {
             // i18n-exempt-begin: names in the report
             std::vector<File> files = {{"SUMMARY.txt", summary}, {"results.json", json},
                                        {"config.txt", report::maskForReport(config, hosts)}};
+#if V7_SMART_AUDIO
+            for (File &f: audioFiles) files.push_back(std::move(f));
+#endif
             // NG17-FIX3: this session's captured frames. NG18-FIX3: only their index (.txt) here; the pixels go in their
             // own ZIP after the report (report::startCaptures), so the report stays small whatever was captured
             const std::string mine = journal.session().id + "-";

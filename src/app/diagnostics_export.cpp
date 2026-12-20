@@ -173,12 +173,13 @@ namespace report {
             if (!reportstore::appendIndex(reportsDir(dataDir), r, "saved")) {
                 LOG_W("report", "%s: INDEX.txt line not written (the report itself is saved)", r.name.c_str());
             }
-            const int pruned = reportstore::pruneLocal(reportsDir(dataDir), KEEP_LOCAL, KEEP_LOCAL_BYTES, KEEP_CAPTURES,
-                                                       KEEP_CAPTURE_BYTES);
-            if (pruned > 0) {
-                LOG_I("report", "the console keeps the newest %zu reports (1 GB) and %zu capture sets (1 GB): %d older went",
-                      KEEP_LOCAL, KEEP_CAPTURES, pruned);
-            }
+            // NEXT4 §10: nothing is deleted automatically any more (NEXT3's session removed one older report here);
+            // the old budget only says how much the console holds beyond it (FTP: /data/PS4IPTV/reports/)
+            const reportstore::Budget held = reportstore::localBudget(reportsDir(dataDir), KEEP_LOCAL, KEEP_LOCAL_BYTES,
+                                                                      KEEP_CAPTURES, KEEP_CAPTURE_BYTES);
+            LOG_I("report", "the console holds %d reports and capture sets (%.0f MB); %d of them (%.0f MB) beyond the "
+                            "newest %zu reports (1 GB) and %zu capture sets (1 GB): all kept, none deleted automatically",
+                  held.files, held.bytes / 1048576.0, held.over, held.overBytes / 1048576.0, KEEP_LOCAL, KEEP_CAPTURES);
             {
                 std::lock_guard<std::mutex> g(st->mutex);
                 st->result = r;

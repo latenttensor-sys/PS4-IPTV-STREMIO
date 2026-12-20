@@ -1,0 +1,27 @@
+# name width height step broadcast   (real footage; build/v7-n5-work/footage/clips, local only)
+jockey1 1920 1080 5 0
+jockey2 1920 1080 5 0
+rsg1 1920 1080 5 0
+rsg2 1920 1080 5 0
+rsg3 1920 1080 5 0
+coaster1 1920 1080 2 0
+coaster2 1920 1080 2 0
+drive1 1920 1080 2 0
+drive2 1920 1080 2 0
+tango 1920 1080 2 0
+crosswalk 1920 1080 2 0
+boxing 1920 1080 2 0
+tunnel 1920 1080 2 0
+ritual 1920 1080 2 0
+fountain 1920 1080 2 0
+bbb359 1920 1080 2 0
+bbb447 1920 1080 2 0
+bbb216 1920 1080 2 0
+bbb331 1920 1080 2 0
+bbb190 1920 1080 2 0
+bbb435 1920 1080 2 0
+bbb324 1920 1080 2 0
+parkjoy 1280 720 2 0
+parkrun 1280 720 2 0
+stockholm 1280 720 2 0
+soccer 704 576 2 0

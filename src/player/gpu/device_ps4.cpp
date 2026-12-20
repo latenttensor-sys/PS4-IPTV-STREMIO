@@ -1,6 +1,10 @@
 // The console's graphics driver for painter.cpp, opened like the GPU lab (tests/gpu-lab/platform_ps4.cpp), which ran on
-// a base PS4 with firmware 13.02, the only kind this is used on. Unlike the lab it never calls sceGnmSubmitDone and
-// shares the graphics queue with the app's own drawing while it runs; that has not been on a console yet.
+// a base PS4 with firmware 13.02. Unlike the lab it never calls sceGnmSubmitDone and shares the graphics queue with the
+// app's own drawing while it runs.
+//
+// 1.0.1: where it may be opened is gpu_gate.h's rule: by default 1.0.0's (a base PS4 on 13.02 only); the app widens it
+// only for a console that passed its own check (gpu/console_check.h), or while that check runs. The rule is asked at
+// every open, also after the driver was found: a check that failed closes it for later opens of this run.
 //
 // Nothing of the driver is linked: a program that imported it did not start. Like the hardware decoder
 // (hwdec/validated/platform.c), this takes the module that is already loaded and loads it only if there is none, so
@@ -20,6 +24,7 @@
 #include "../../platform/clock.h"
 #include "../../platform/log.h"
 #include "../../platform/system_info.h"
+#include "gpu_gate.h"
 
 namespace gpu {
 
@@ -27,7 +32,6 @@ namespace gpu {
 
         constexpr size_t ALIGN = 2u << 20;
         constexpr int WB_ONION = 0, WC_GARLIC = 3, ALL_ACCESS = 0x33;   // both processors may read and write
-        constexpr const char *FIRMWARE = "13.02";
 
         std::string failed(const char *what, int rc) { return diag::format("%s: 0x%08x", what, (unsigned) rc); }
 
@@ -73,13 +77,14 @@ namespace gpu {
         class Console : public Device {
         public:
             bool open(std::string &info, std::string &error) override {
+                std::string whyNot;
+                if (!gpugate::permitted({sysinfo::firmwareVersion(), sysinfo::proConsole()}, whyNot)) {
+                    error = whyNot;
+                    return false;
+                }
                 if (send != nullptr) {
                     info = "driver ready";
                     return true;
-                }
-                if (sysinfo::proConsole() || sysinfo::firmwareVersion() != FIRMWARE) {
-                    error = "only tested on a base PS4 with firmware " + std::string(FIRMWARE);
-                    return false;
                 }
                 const char *name = "libSceGnmDriver";
                 int module = loadedModule(name);

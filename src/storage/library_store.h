@@ -14,6 +14,12 @@
 //     (markUpNext), so the series stays in the row after the user exits during the credits, at the end of file,
 //     with auto-play off or after "Watch credits". Opening that episode keeps the pointer until real progress
 //     (MIN_CONTINUE_SECONDS) or the end replaces it. Older versions ignore the field (a position-0 entry).
+// <dataDir>/local-resume.json (FIX1, written only once a Local Media file was played; older versions ignore it): the
+// positions of Local Media files, for the whole console (a drive's files are nobody's profile: Local Media opens before
+// a profile is chosen too). Key: the file's resume id (localmedia::resumeId: "local:" + 16 hex digits, no path, no
+// name); only the position, duration, watched state and time are kept. Never in Recently Watched, Continue Watching or
+// a profile. A file of its own so a film's periodic save while it plays writes a few hundred bytes, never history.json
+// (snapshot(localOnly)), and history.json stays exactly as before.
 // Schema 1 files (history with positions inside) are migrated on load.
 
 #ifndef PS4IPTV_STORAGE_LIBRARY_STORE_H
@@ -90,8 +96,26 @@ public:
     static const size_t HISTORY_LIMIT = 200;        // Recently Watched entries per profile, all types
     static const size_t LIVE_HISTORY_LIMIT = 100;   // of which Live TV channels at most
     static const size_t PROGRESS_LIMIT = 2000;      // remembered movie / episode positions per profile
+    static const size_t LOCAL_LIMIT = 500;          // remembered Local Media positions (whole console)
+    static constexpr const char *LOCAL_FILE = "local-resume.json";   // i18n-exempt: file name
+    static const int LOCAL_VERSION = 1;
+    // the movie / episode of a source that plays now: its entry alone, written with the periodic save while it plays
+    // (history.json's serialization is too slow for the main thread then), removed once history.json holds it. A
+    // process ended without notice (the PS4's close from the system menu) leaves it: load() takes it into history
+    // when it is newer than what history.json has.
+    static constexpr const char *PLAYING_FILE = "playing.json";   // i18n-exempt: file name
+    static const int PLAYING_VERSION = 1;
+
+    // a Local Media file's resume id ("local:" + 16 hex digits): progressOf / updateProgress / resetProgress keep it
+    // in the console's local section (see the file comment)
+    static bool isLocalId(const std::string &id);
 
     explicit LibraryStore(std::string dataDir);
+
+    // removes every file a store in dataDir may have made (each file, its .bak / .tmp and the kept .damaged copies);
+    // true when none of them is left. Only for a store of its own (the console Validation's); never V7's data folder:
+    // load() restores a missing file from its .bak (a save cut short), so removing the files alone is not a fresh store.
+    static bool eraseFiles(const std::string &dataDir);
 
     bool load(std::string *warning = nullptr);
 
@@ -169,13 +193,19 @@ public:
     struct Snapshot {
         std::string favorites;            // content to write when writeFavorites
         std::string history;              // content to write when writeHistory
+        std::string local;                // content to write when writeLocal (local-resume.json)
+        std::string playing;              // content to write when writePlaying (playing.json)
         bool writeFavorites = false;
         bool writeHistory = false;
+        bool writeLocal = false;
+        bool writePlaying = false;
+        bool removePlaying = false;       // history.json holds the playing entry: playing.json goes after it
         unsigned long serial = 0;
     };
 
-    // false: nothing changed since the last snapshot
-    bool snapshot(Snapshot &out);
+    // false: nothing changed since the last snapshot. localOnly: a film's periodic save: only the small files (the
+    // Local Media positions, the playing entry of a source's movie / episode)
+    bool snapshot(Snapshot &out, bool localOnly = false);
 
     bool write(const Snapshot &snapshot, std::string *error = nullptr);
 
@@ -189,6 +219,16 @@ public:
     bool deserializeFavorites(const std::string &text, std::string *error);
 
     bool deserializeHistory(const std::string &text, std::string *error);
+
+    std::string serializeLocal() const;
+
+    bool deserializeLocal(const std::string &text, std::string *error);
+
+    // the playing entry (playing.json); "" when none
+    std::string serializePlaying() const;
+
+    // takes a playing entry into its profile when it is newer than the one there; false: unreadable or older
+    bool applyPlaying(const std::string &text, std::string *error);
 
     static std::string progressKey(iptv::ContentType type, const std::string &id);
 
@@ -215,12 +255,18 @@ private:
     std::string profile;
     std::map<std::string, Favorites> favs;
     std::map<std::string, ProfileData> profiles;
+    std::unordered_map<std::string, HistoryEntry> local;   // resume id -> position (whole console)
+    int64_t localSeq = 0;
     unsigned gen = 0;
 
     // save bookkeeping: what the last snapshot contained (main thread), what was written (writer, under the lock)
     std::string lastFavorites;
     std::string lastHistory;
+    std::string lastLocal;
+    std::string lastPlaying;
     bool snapshotTaken = false;
+    bool localTaken = false;
+    std::string playingProfile, playingKey;   // the source's movie / episode updateProgress saw last
     unsigned long nextSerial = 0;
     struct WriteState {
         std::mutex lock;
@@ -228,6 +274,10 @@ private:
         unsigned long historySerial = 0;
         std::atomic<bool> favoritesFailed{false};   // the next snapshot writes the file again
         std::atomic<bool> historyFailed{false};
+        std::atomic<bool> localFailed{false};
+        unsigned long localSerial = 0;
+        std::atomic<bool> playingFailed{false};
+        unsigned long playingSerial = 0;
     };
     std::shared_ptr<WriteState> writes = std::make_shared<WriteState>();
 };

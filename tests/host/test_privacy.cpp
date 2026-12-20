@@ -11,6 +11,12 @@
 #include "../../src/iptv/m3u.h"
 #include "../../src/platform/fs.h"
 
+#if V7_NATIVE_TEST_TITLE   // the native test title has its own folder (app/app.h)
+#define PLAYLISTS "/data/V7NATIVE/playlists/"
+#else
+#define PLAYLISTS "/data/PS4IPTV/playlists/"
+#endif
+
 TEST(privacy_shown_path_keeps_only_the_root) {
     CHECK_EQ(fs::shownPath("/usb0/Family Holiday/Kids.mkv"), std::string("/usb0/[...]"));
     CHECK_EQ(fs::shownPath("/usb7/a"), std::string("/usb7/[...]"));
@@ -19,7 +25,7 @@ TEST(privacy_shown_path_keeps_only_the_root) {
     CHECK_EQ(fs::shownPath("/mnt/usb3/Movies/x.mkv"), std::string("/mnt/usb3/[...]"));
     CHECK_EQ(fs::shownPath("/disc/BDMV/STREAM/00001.m2ts"), std::string("/disc/[...]"));
     CHECK_EQ(fs::shownPath("/mnt/disc/video.mkv"), std::string("/mnt/disc/[...]"));
-    CHECK_EQ(fs::shownPath("/data/PS4IPTV/playlists/My Secret List.m3u"), std::string("/data/PS4IPTV/playlists/[...]"));
+    CHECK_EQ(fs::shownPath(PLAYLISTS "My Secret List.m3u"), std::string(PLAYLISTS "[...]"));
     // the app's own data paths stay readable (diagnostics); look-alikes are not drives
     CHECK_EQ(fs::shownPath("/data/PS4IPTV/settings.json"), std::string("/data/PS4IPTV/settings.json"));
     CHECK_EQ(fs::shownPath("/usbx/a"), std::string("/usbx/a"));
@@ -32,7 +38,7 @@ TEST(privacy_shown_path_keeps_only_the_root) {
     CHECK(!fs::ensureDir("/usb7/Private Folder/Sub", &err));
     CHECK(err.find("Private") == std::string::npos);
     // addresses in the log: inner segments (credentials, an add-on's configuration) and local playlist names hidden
-    CHECK_EQ(m3u::logUrl("/data/PS4IPTV/playlists/Family Favourites.m3u"), std::string("[local playlist]"));
+    CHECK_EQ(m3u::logUrl(PLAYLISTS "Family Favourites.m3u"), std::string("[local playlist]"));
     std::string addon = m3u::logUrl("https://addon.example.com/eyJ0b2tlbiI6ImV4YW1wbGV0b2tlbiJ9/manifest.json");
     CHECK(addon.find("eyJ0b2tlbiI6") == std::string::npos && addon.find("addon.example.com") == 0);
     std::string xt = m3u::logUrl("http://example.com:8080/get.php?username=exampleuser&password=examplepass&type=m3u");

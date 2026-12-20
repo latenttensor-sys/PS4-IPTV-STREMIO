@@ -6,6 +6,7 @@
 
 #include "clock.h"
 #include "thread_tuning.h"
+#include "../player/tp_output.h"
 
 #ifdef __PS4__
 #include <SDL2/SDL.h>
@@ -130,13 +131,16 @@ extern "C" {
         const int32_t handle = __real_sceAudioOutOpen(user, type, index, length, rate, format);
         if (handle >= 0) {
             audiowatch::opened(handle, length, rate);
+            tpout::global().open(handle, tpout::shapeOf(format, length, rate));   // NEXT4 §5 (off by default)
         }
         return handle;
     }
 
     int32_t __wrap_sceAudioOutOutput(int32_t handle, const void *data) {
+        // NEXT4 §5: the true-peak stage, the last step before the system (off: `data` itself, untouched)
+        const void *given = tpout::global().process(handle, data, clockx::monotonic);
         const double called = clockx::monotonic();
-        const int32_t result = __real_sceAudioOutOutput(handle, data);
+        const int32_t result = __real_sceAudioOutOutput(handle, given);
         audiowatch::output(handle, data != nullptr, called, clockx::monotonic(), result);
         return result;
     }

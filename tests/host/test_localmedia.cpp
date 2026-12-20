@@ -717,3 +717,208 @@ TEST(localmedia_stream_links) {
     }
     CHECK(l.ok && links == 2);   // both .strm files listed (a broken one says so when played)
 }
+
+#ifndef _WIN32
+namespace {
+    std::string bytes(size_t n, unsigned seed) {
+        std::string s(n, '\0');
+        unsigned x = seed * 2654435761u + 1;
+        for (auto &c: s) {
+            x = x * 1103515245u + 12345u;
+            c = (char) (x >> 16);
+        }
+        return s;
+    }
+}
+
+// FIX1: a Local Media file's resume id: the same file anywhere (another USB port, another folder), never a path
+TEST(localmedia_resume_id_is_stable_and_distinct) {
+    std::string d = tree("lm-resumeid");
+    fs::ensureDir(d + "/usb0/Films");
+    fs::ensureDir(d + "/usb1");
+    const std::string film = bytes(300000, 1);
+    CHECK(fs::writeFileAtomic(d + "/usb0/Films/Film.mkv", film));
+    CHECK(fs::writeFileAtomic(d + "/usb1/Film.mkv", film));               // the drive in another port / folder
+    std::string other = film;
+    other[150000 + 17] ^= 1;                                               // another encode: one byte in the middle
+    CHECK(fs::writeFileAtomic(d + "/usb1/Other.mkv", film));
+    fs::ensureDir(d + "/usb1/x");
+    CHECK(fs::writeFileAtomic(d + "/usb1/x/Film.mkv", other));             // the same name, other content
+    CHECK(fs::writeFileAtomic(d + "/usb1/Tiny.mkv", std::string("abc")));
+    const std::string a = localmedia::resumeId(d + "/usb0/Films/Film.mkv");
+    CHECK(localmedia::isResumeId(a) && LibraryStore::isLocalId(a));
+    CHECK(a.find("usb") == std::string::npos && a.find("Film") == std::string::npos);   // no path, no name
+    CHECK_EQ(localmedia::resumeId(d + "/usb1/Film.mkv"), a);
+    CHECK(localmedia::resumeId(d + "/usb1/Other.mkv") != a);              // renamed: another item
+    CHECK(localmedia::resumeId(d + "/usb1/x/Film.mkv") != a);
+    CHECK(localmedia::isResumeId(localmedia::resumeId(d + "/usb1/Tiny.mkv")));
+    CHECK(localmedia::resumeId(d + "/usb1/missing.mkv").empty());          // gone: nothing remembered
+    CHECK(localmedia::resumeId(d + "/usb1").empty());                      // a folder
+    CHECK(!LibraryStore::isLocalId("local:/data/Movies/a.mkv") && !LibraryStore::isLocalId("local:address"));
+    CHECK(!LibraryStore::isLocalId("local:0123456789abcdeg"));
+}
+
+// FIX1: Local Media positions: kept for the whole console, resumed, saved and loaded, never in the rows
+TEST(localmedia_resume_progress_round_trip) {
+    std::string d = tree("lm-resume");
+    const std::string id = localmedia::resumeIdOf("Film.mkv", 1000000, "head", "middle");
+    {
+        LibraryStore store(d);
+        store.setProfile("p1");
+        const std::string before = store.serializeHistory();
+        VodProgress tracker(store);
+        screens::VodItem it;
+        it.type = iptv::ContentType::Movie;
+        it.id = id;
+        it.localPath = "/usb0/Films/Film.mkv";
+        it.localMedia = true;
+        it.title = "Film";
+        it.image = "/usb0/Films/poster.jpg";
+        CHECK_EQ(tracker.begin(it, true, 0), 0.0);
+        bool periodic = false;
+        for (double t = 1; t < 700; t += 1) {
+            tracker.observe(t, 5400, true, t);
+            if (tracker.due(t) == VodProgress::Due::Disk) periodic = true;
+            if (tracker.due(t) != VodProgress::Due::None) tracker.record(t);
+        }
+        CHECK(periodic);                                                    // saved while playing (a crash keeps it)
+        CHECK(tracker.record(800, 734.25));
+        const HistoryEntry *p = store.progressOf(iptv::ContentType::Movie, id);
+        CHECK(p != nullptr && p->position == 734.25 && p->duration == 5400 && progress::inProgress(*p));
+        if (p != nullptr) CHECK(p->name.empty() && p->icon.empty());       // no name or picture of the file
+        CHECK(store.history().empty() && store.continueWatching(50).empty() && store.recentlyWatched(50).empty());
+        CHECK(store.lastActivity(iptv::ContentType::Movie).empty());
+        CHECK(store.serializeHistory() == before);                         // history.json exactly as before
+        const std::string text = store.serializeLocal();
+        CHECK(text.find(id) != std::string::npos && text.find("usb0") == std::string::npos && text.find("Film") == std::string::npos);
+        LibraryStore::Snapshot snap;
+        CHECK(store.snapshot(snap, true));                                  // the periodic save: the local file only
+        CHECK(snap.writeLocal && !snap.writeHistory && !snap.writeFavorites && snap.history.empty());
+        CHECK(store.write(snap));
+        CHECK(!store.snapshot(snap, true));                                 // unchanged: nothing to write
+        CHECK(store.save());
+    }
+    {
+        LibraryStore store(d);                                              // the app started again
+        CHECK(store.load());
+        store.setProfile("p2");                                             // another profile: the same console
+        const HistoryEntry *p = store.progressOf(iptv::ContentType::Movie, id);
+        CHECK(p != nullptr && p->position == 734.25);
+        VodProgress tracker(store);
+        screens::VodItem it;
+        it.type = iptv::ContentType::Movie;
+        it.id = id;
+        it.localMedia = true;
+        CHECK_EQ(tracker.begin(it, true, 0), 734.25);                       // Resume: exactly there
+        CHECK_EQ(tracker.begin(it, false, 0), 0.0);                         // played without Resume
+        store.resetProgress(iptv::ContentType::Movie, id);                  // Start over
+        CHECK(!progress::inProgress(*store.progressOf(iptv::ContentType::Movie, id)));
+        tracker.begin(it, false, 0);
+        tracker.observe(5300, 5400, true, 1);
+        CHECK(tracker.record(2, -1, true));                                 // completed: watched, no Resume offered
+        p = store.progressOf(iptv::ContentType::Movie, id);
+        CHECK(p != nullptr && p->watched && !progress::inProgress(*p));
+        store.removeProfile("p2");                                          // a profile removed: the console keeps it
+        CHECK(store.progressOf(iptv::ContentType::Movie, id) != nullptr);
+        CHECK(store.progressOf(iptv::ContentType::Series, id) == nullptr);
+    }
+    // a store without Local Media positions writes no local file
+    {
+        const std::string e = tree("lm-resume-empty");
+        LibraryStore a(e);
+        a.setProfile("p1");
+        HistoryEntry m;
+        m.type = iptv::ContentType::Movie;
+        m.id = "42";
+        m.position = 100;
+        m.duration = 3600;
+        a.updateProgress(m);
+        CHECK(a.save());
+        CHECK(fs::exists(fs::join(e, "history.json")) && !fs::exists(fs::join(e, LibraryStore::LOCAL_FILE)));
+    }
+    // damaged and duplicate local records are skipped, the rest is read
+    {
+        LibraryStore s(d + "-damaged");
+        const std::string text = std::string("{\"version\":1,\"positions\":[") +
+            "{\"id\":\"" + id + "\",\"position\":10,\"duration\":100,\"activity\":3}," +
+            "{\"id\":\"" + id + "\",\"position\":99,\"duration\":100,\"activity\":4}," +
+            "{\"id\":\"local:/usb0/a.mkv\",\"position\":10}," +
+            "{\"id\":\"local:00000000000000aa\",\"position\":-5}," +
+            "{\"id\":\"local:00000000000000bb\",\"position\":20,\"duration\":200,\"activity\":5}]}";
+        std::string err;
+        CHECK(s.deserializeLocal(text, &err));
+        CHECK(!s.deserializeLocal("{\"version\":7}", &err));            // another version: not read
+        const HistoryEntry *p = s.progressOf(iptv::ContentType::Movie, id);
+        CHECK(p != nullptr && p->position == 10);
+        CHECK(s.progressOf(iptv::ContentType::Movie, "local:00000000000000aa") == nullptr);
+        CHECK(s.progressOf(iptv::ContentType::Movie, "local:00000000000000bb") != nullptr);
+    }
+}
+
+TEST(localmedia_resume_positions_are_bounded) {
+    LibraryStore store(tree("lm-resume-bound"));
+    for (size_t i = 0; i < LibraryStore::LOCAL_LIMIT + 20; i++) {
+        HistoryEntry e;
+        e.type = iptv::ContentType::Movie;
+        e.id = localmedia::resumeIdOf("f" + std::to_string(i), (int64_t) i, "", "");
+        e.position = 60;
+        e.duration = 600;
+        store.updateProgress(e);
+    }
+    // the oldest went, the newest stayed
+    CHECK(store.progressOf(iptv::ContentType::Movie, localmedia::resumeIdOf("f0", 0, "", "")) == nullptr);
+    CHECK(store.progressOf(iptv::ContentType::Movie,
+                           localmedia::resumeIdOf("f" + std::to_string(LibraryStore::LOCAL_LIMIT + 19),
+                                                  (int64_t) LibraryStore::LOCAL_LIMIT + 19, "", "")) != nullptr);
+}
+
+// NEXT2: the console's audio-resume-local step removed the three files but not their .bak copies. load() restores a
+// missing file from its .bak (a save cut short), so the second session on a console resumed the first one's position
+// ("a fresh store resumed somewhere"). Not a defect of the store: the step now erases every file of its own store.
+TEST(localmedia_validation_store_is_fresh_only_after_every_copy_is_gone) {
+    std::string d = tree("lm-fresh-store");
+    const std::string id = localmedia::resumeIdOf("Film.mkv", 1000000, "head", "middle");
+    auto session = [&](double stopAt) {
+        LibraryStore store(d);
+        store.load();
+        VodProgress tracker(store);
+        screens::VodItem it;
+        it.type = iptv::ContentType::Movie;
+        it.id = id;
+        it.localPath = "/usb0/Film.mkv";
+        it.localMedia = true;
+        const double resumed = tracker.begin(it, true, 0);
+        for (double t = 1; t <= stopAt; t += 1) {
+            tracker.observe(t, 5400, true, t);
+            if (tracker.due(t) != VodProgress::Due::None) {
+                tracker.record(t);
+                LibraryStore::Snapshot snap;
+                if (store.snapshot(snap, true)) store.write(snap);
+            }
+        }
+        tracker.record(stopAt + 1, stopAt);
+        LibraryStore::Snapshot snap;
+        if (store.snapshot(snap, true)) store.write(snap);
+        store.resetProgress(iptv::ContentType::Movie, id);                 // the step's last check: start over
+        if (store.snapshot(snap, true)) store.write(snap);
+        return resumed;
+    };
+    CHECK_EQ(session(49.9), 0.0);
+    CHECK(fs::exists(d + "/local-resume.json.bak"));                       // the save before start over, kept
+    // the old clean-up: the three files only
+    for (const char *n: {"local-resume.json", "history.json", "favorites.json"}) fs::removeFile(d + "/" + n);
+    {
+        LibraryStore store(d);
+        store.load();
+        const HistoryEntry *e = store.progressOf(iptv::ContentType::Movie, id);
+        CHECK(e != nullptr && progress::inProgress(*e));                   // restored from .bak: what the console saw
+    }
+    CHECK(LibraryStore::eraseFiles(d));
+    for (const char *n: {"local-resume.json", "local-resume.json.bak", "playing.json", "history.json.bak"})
+        CHECK(!fs::exists(d + "/" + n));
+    CHECK_EQ(session(49.9), 0.0);                                           // fresh again, from a used state
+    CHECK(LibraryStore::eraseFiles(d));
+    CHECK_EQ(session(30), 0.0);                                             // and a third time
+    CHECK(LibraryStore::eraseFiles(d + "/missing"));                        // nothing there: nothing left
+}
+#endif

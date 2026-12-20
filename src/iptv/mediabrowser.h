@@ -38,6 +38,11 @@ namespace mediabrowser {
     // ("http://host:8096/web/index.html#!/home") loses its "/web/..." part. "" + error when it is not an address.
     std::string serverBase(const std::string &input, std::string &error);
 
+    // next cycle P8 (§16): Jellyfin 12 no longer answers under the legacy "/emby" and "/mediabrowser" prefixes (Emby
+    // still does). The base without such a last part ("http://nas:8096/emby" -> "http://nas:8096"), "" when it has none:
+    // the sign-in asks there once when the address as typed is not a media server.
+    std::string withoutLegacyPrefix(const std::string &base);
+
     // a stable device id for this console and source (no console identifier: derived from the profile id)
     std::string deviceId(const std::string &profileId);
 

@@ -54,7 +54,7 @@ namespace actions {
         Edit,           // edit a profile
         Download,
         PauseResume,    // pause / resume a download
-        MoreOptions,    // a second menu on Triangle (Downloads)
+        MoreOptions,    // a second menu on Triangle (Downloads; an episode's other actions in Series details)
         Refresh,        // rescan / refresh (Local Media)
         Restart,        // restart the diagnostics lines
         Info,           // the player's technical info

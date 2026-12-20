@@ -118,12 +118,22 @@ void initialize(const std::string&dir,const std::string&build){
 #ifdef __PS4__
  // musl's bits/signal.h still contains Linux SIGBUS/SIGSYS numbers. Native PS4
  // uses FreeBSD10/12; install by native number, not those two incorrect macros.
- const int fatal[]={4,5,6,8,10,11,12,13};
+ const int fatal[]={4,5,6,8,10,11,12};   // NATIVE5-FIX6: 13 (SIGPIPE) is ignored below
 #else
- const int fatal[]={SIGILL,SIGTRAP,SIGABRT,SIGFPE,SIGBUS,SIGSEGV,SIGSYS,SIGPIPE};
+ const int fatal[]={SIGILL,SIGTRAP,SIGABRT,SIGFPE,SIGBUS,SIGSEGV,SIGSYS};
 #endif
  for(int sig:fatal)if(sigaction(sig,&action,nullptr)){record(9,(uint32_t)sig);LOG_W("lifecycle","fault breadcrumb signal%d unavailable errno%d",sig,errno);}
- LOG_I("lifecycle","HW3 signal handlers installed: quit requests deferred to main; faults re-raised; trace internal=%d",fds[0]>=0);
+ // NATIVE5-FIX6: SIGPIPE (13 on FreeBSD/PS4 and POSIX hosts) is ignored, not a fault: a write to a connection the
+ // other side has closed then fails with EPIPE, which the network code handles (FFmpeg reconnects, libcurl reports an
+ // error). Until now it killed the app: the PS4's headers give MSG_NOSIGNAL Linux's 0x4000 (FreeBSD's is 0x20000) and
+ // no SO_NOSIGPIPE, so FFmpeg's and mbed TLS's writes were never kept from raising it. NATIVE5-FIX5's console: a
+ // series paused 280 s with 120 s read ahead, the server closed the idle TLS connection, FFmpeg reconnected on resume
+ // and closed the old session (mbedtls_ssl_close_notify writes to the socket): fatal signal 13 0.2 s later, and the
+ // crash guards paused hardware decoding and GPU drawing, which were only in use.
+ struct sigaction ignore{};sigemptyset(&ignore.sa_mask);ignore.sa_handler=SIG_IGN;
+ const bool pipeIgnored=sigaction(13,&ignore,nullptr)==0;
+ if(!pipeIgnored){record(9,13u);LOG_W("lifecycle","SIGPIPE could not be ignored errno%d: a write to a closed connection ends the app",errno);}
+ LOG_I("lifecycle","HW3 signal handlers installed: quit requests deferred to main; faults re-raised; broken connections (SIGPIPE) %s; trace internal=%d",pipeIgnored?"ignored (EPIPE)":"NOT ignored",fds[0]>=0);
 }
 }
 

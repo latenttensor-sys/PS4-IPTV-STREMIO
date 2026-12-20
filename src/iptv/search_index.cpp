@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <unordered_map>
 
 #include "search_index.h"
 #include "../core/utf8.h"
@@ -230,7 +231,16 @@ namespace search {
         auto view = [this](const Span &s) { return std::string_view(blob.data() + s.at, s.len); };
         items.resize(n);
         keys.resize(n);
-        std::vector<std::pair<std::string_view, int32_t>> pairs;
+        // next cycle P9 (§18): the word lists without sorting every (word, item) pair by its text. Each distinct word
+        // gets a number (a hash map), only the distinct words are sorted, and the pairs are placed by a counting sort.
+        // The pairs arrive item by item, so every word's items stay in increasing order and a repeat of the same item
+        // (a word twice in a title, or in the title and its alias) is the one just placed: the result is the same as
+        // sorting and removing repeats (tests/next-p9/catalog_bench.cpp compares 600 queries' results; host: about 40 %
+        // less time for 60,000 movies).
+        std::unordered_map<std::string_view, uint32_t> wordId;
+        wordId.reserve(n);
+        std::vector<std::string_view> found;
+        std::vector<std::pair<uint32_t, int32_t>> pairs;   // (word number, item)
         pairs.reserve(n * 5);
         for (size_t i = 0; i < n; i++) {
             ItemKeys &k = items[i];
@@ -239,26 +249,54 @@ namespace search {
             k.compact = view(spans[i * 4 + 2]);
             k.compactAlias = view(spans[i * 4 + 3]);
             keys[i] = k.key;
-            for (std::string_view w: words(k.key)) {
-                pairs.emplace_back(w, (int32_t) i);
-            }
-            for (std::string_view w: words(k.alias)) {
-                pairs.emplace_back(w, (int32_t) i);
+            for (std::string_view text: {k.key, k.alias}) {
+                for (std::string_view w: words(text)) {
+                    auto it = wordId.try_emplace(w, (uint32_t) found.size()).first;
+                    if (it->second == found.size()) {
+                        found.push_back(w);
+                    }
+                    pairs.emplace_back(it->second, (int32_t) i);
+                }
             }
         }
-        std::sort(pairs.begin(), pairs.end());
-        pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
-        postItems.reserve(pairs.size());
-        for (size_t i = 0; i < pairs.size(); i++) {
-            if (i == 0 || pairs[i].first != pairs[i - 1].first) {
-                dict.push_back(pairs[i].first);
-                postStart.push_back((uint32_t) postItems.size());
-            }
-            postItems.push_back(pairs[i].second);
+        std::vector<uint32_t> order(found.size());
+        for (uint32_t w = 0; w < (uint32_t) order.size(); w++) {
+            order[w] = w;
         }
-        postStart.push_back((uint32_t) postItems.size());
+        std::sort(order.begin(), order.end(), [&found](uint32_t a, uint32_t b) { return found[a] < found[b]; });
+        std::vector<uint32_t> rank(found.size());
+        dict.resize(found.size());
+        for (uint32_t r = 0; r < (uint32_t) order.size(); r++) {
+            rank[order[r]] = r;
+            dict[r] = found[order[r]];
+        }
+        // counts per word (repeats of an item included), then each word's place
+        std::vector<uint32_t> next(found.size() + 1, 0);
+        for (const auto &p: pairs) {
+            next[rank[p.first] + 1]++;
+        }
+        for (size_t w = 1; w < next.size(); w++) {
+            next[w] += next[w - 1];
+        }
+        std::vector<int32_t> placed(pairs.size());
+        std::vector<uint32_t> fill(next.begin(), next.end() - 1);
+        for (const auto &p: pairs) {
+            placed[fill[rank[p.first]]++] = p.second;
+        }
         pairs.clear();
         pairs.shrink_to_fit();
+        postItems.reserve(placed.size());
+        postStart.reserve(dict.size() + 1);
+        for (size_t w = 0; w < dict.size(); w++) {
+            postStart.push_back((uint32_t) postItems.size());
+            for (uint32_t at = next[w]; at < next[w + 1]; at++) {
+                if (at == next[w] || placed[at] != placed[at - 1]) {
+                    postItems.push_back(placed[at]);
+                }
+            }
+        }
+        postStart.push_back((uint32_t) postItems.size());
+        postItems.shrink_to_fit();   // reserved for the repeats too
 
         // trigram -> dictionary words (fuzzy candidates)
         std::vector<std::pair<uint32_t, uint32_t>> grams;

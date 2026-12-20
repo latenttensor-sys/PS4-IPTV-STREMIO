@@ -9,5 +9,5 @@ g++ -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-f
     -I "$REPO/src" -I "$A/libass/include" "$REPO/tests/subtitles/ass_bench.cpp" "$REPO/src/platform/log.cpp" \
     "$REPO/src/platform/redact.cpp" "$REPO/src/platform/fs.cpp" "$REPO/src/player/mpv_log_filter.cpp" \
     "$REPO/src/platform/clock.cpp" "$REPO/src/i18n/i18n.cpp" "$REPO/src/i18n/strings_en.cpp" \
-    "$REPO/src/i18n/strings_tr.cpp" -o "$1" \
+    "$REPO/src/i18n/strings_tr.cpp" "$REPO/src/i18n/strings_es.cpp" "$REPO/src/i18n/strings_fr.cpp" "$REPO/src/i18n/strings_de.cpp" "$REPO/src/i18n/strings_pt.cpp" "$REPO/src/i18n/strings_ru.cpp" -o "$1" \
     "$A/libass/lib/libass.a" "$A/fribidi/lib/libfribidi.a" "$A/freetype/lib/libfreetype.a" -lm -pthread

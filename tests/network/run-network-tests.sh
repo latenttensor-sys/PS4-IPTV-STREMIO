@@ -29,7 +29,7 @@ openssl x509 -req -in "$c/leaf.csr" -CA "$c/ca.crt" -CAkey "$c/ca.key" -CAcreate
 s="$REPO/src"
 srcs=("$REPO/tests/host/test_main.cpp" "$REPO/tests/network/http_it.cpp" "$s/network/http.cpp" "$s/network/http_policy.cpp"
       "$s/network/jobs.cpp" "$s/platform/clock.cpp" "$s/platform/log.cpp" "$s/platform/redact.cpp" "$s/platform/fs.cpp"
-      "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp")
+      "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" "$s/i18n/strings_es.cpp" "$s/i18n/strings_fr.cpp" "$s/i18n/strings_de.cpp" "$s/i18n/strings_pt.cpp" "$s/i18n/strings_ru.cpp")
 flags=(-std=c++17 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -pthread
        -I "$s" -I "$inc")
 g++ "${flags[@]}" -o "$OUT/http_it" "${srcs[@]}" "$libcurl"

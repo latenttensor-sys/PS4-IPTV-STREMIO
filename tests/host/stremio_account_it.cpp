@@ -19,6 +19,7 @@
 #include "../../src/core/json.h"
 #include "../../src/i18n/i18n.h"
 #include "../../src/iptv/archive_org.h"
+#include "../../src/iptv/stremio_watched.h"
 #include "../../src/network/http.h"
 #include "../../src/platform/clock.h"
 #include "../../src/platform/fs.h"
@@ -185,8 +186,9 @@ TEST(stremio_account_it_sign_in_sync_and_play) {
     const hub::Addon *local = data.find("http://127.0.0.1:11470/local-addon/manifest.json");
     CHECK(local != nullptr && hub::unusableReason(*local) == "stremio.addon_local_only");
     const hub::Addon *cfg = data.find(server() + "/addoncfg/manifest.json");
-    CHECK(cfg != nullptr && hub::unusableReason(*cfg) == "stremio.addon_needs_configuration");
-    CHECK_EQ(data.activeAddons(40).size(), (size_t) 4);   // catalog, streams, subtitles, Internet Archive
+    // NATIVE6: an account add-on whose manifest says configurationRequired is asked (stremio-core asks it)
+    CHECK(cfg != nullptr && hub::unusableReason(*cfg).empty() && hub::configurationNote(*cfg).empty());
+    CHECK_EQ(data.activeAddons(40).size(), (size_t) 5);   // catalog, streams, subtitles, configured, Internet Archive
     // saved: read again by a fresh object
     {
         StremioAccount again(jobs, dir);
@@ -225,7 +227,8 @@ TEST(stremio_account_it_sign_in_sync_and_play) {
     });
     // NG27 refused an add-on without streams (Cinemeta): the catalog-only add-on is the source's lists now
     CHECK(auth && auth->result.status == iptv::AuthStatus::Ok);
-    CHECK(auth && auth->result.account.message.find("3") == 0);
+    // NATIVE6: 4 (the add-on whose manifest says configurationRequired is used as stremio-core uses it)
+    CHECK(auth && auth->result.account.message.find("4") == 0);
     CHECK_EQ(requests("/manifest.json"), manifestsBefore);   // the account's manifests were used, none read again
     auto movies = wait<sources::MoviesOutcome>(jobs, [&](std::function<void(const sources::MoviesOutcome &)> cb) {
         svc.loadMovies(*profiles.find(id), fs::join(dir, "cache/"), sources::Source::Network,
@@ -286,6 +289,48 @@ TEST(stremio_account_it_sign_in_sync_and_play) {
     });
     CHECK(found && found->asked == 1 && found->movies.size() == 11);
 
+    // ------------------------------------------------------------------ 1.1.0: the account's board order (read only)
+    CHECK(sync && sync->board.board.empty());   // no Stremio Premium: no catalog order of the account
+    control("/_stremioboard");
+    auto arranged = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(key, cb); });
+    CHECK(arranged && arranged->ok && arranged->board.board.size() == 2);
+    if (arranged && arranged->ok) {
+        account.applySync(*arranged, clockx::unixNow());
+    }
+    {
+        StremioAccount again(jobs, dir);   // saved with the source's data
+        again.open(id);
+        CHECK_EQ(again.data().boardWeights.board.size(), (size_t) 2);
+    }
+    svc.setBoardOrder([&account](const iptv::Profile &p) {
+        account.open(p.id);
+        return account.data().boardLooks();
+    });
+    const int seriesAsked = requests("/addonmeta/catalog/series/shows");
+    auto renamed = wait<sources::MoviesOutcome>(jobs, [&](std::function<void(const sources::MoviesOutcome &)> cb) {
+        svc.loadMovies(*profiles.find(id), fs::join(dir, "cache/"), sources::Source::Network,
+                       [cb](sources::MoviesOutcome &o) { cb(o); });
+    });
+    CHECK(renamed && renamed->ok && renamed->catalog);
+    if (renamed && renamed->catalog) {
+        const auto &cats = renamed->catalog->categories();
+        CHECK(cats.size() == 2 && cats[1].name == "My films");   // the account's name for the movie list
+    }
+    auto hiddenShows = wait<sources::SeriesListOutcome>(jobs, [&](std::function<void(const sources::SeriesListOutcome &)> cb) {
+        svc.loadSeriesList(*profiles.find(id), fs::join(dir, "cache/"), sources::Source::Network,
+                           [cb](sources::SeriesListOutcome &o) { cb(o); });
+    });
+    CHECK(hiddenShows != nullptr);
+    if (hiddenShows && hiddenShows->catalog) {
+        for (const auto &c: hiddenShows->catalog->categories()) {
+            CHECK(c.name != "Shows");   // hidden in the account: not listed
+        }
+    }
+    CHECK_EQ(requests("/addonmeta/catalog/series/shows"), seriesAsked);   // ... and not even asked
+    CHECK_EQ(requests("saveCatalogWeights") + requests("SaveCatalogWeights") + requests("premiumPrefs/"), 0);   // never written
+    std::printf("  the account's board: %zu weights read, the movie list renamed, the series list hidden, nothing sent\n",
+                arranged ? arranged->board.board.size() : (size_t) 0);
+
     // ------------------------------------------------------------------ the account's library on the console
     LibraryStore store(dir);
     store.setProfile(iptv::ADDON_LIBRARY_ID);
@@ -323,11 +368,22 @@ TEST(stremio_account_it_sign_in_sync_and_play) {
     CHECK_EQ(accountItem(key, "tt1000005")["state"]["timeOffset"].asInt(0), 110000);
     // the end of an episode: watched, and the series moves on to the next one (stremio-core's unload)
     StremioAccount::Title episode{"tt2000000", "series", "Show 0", "", "tt2000000:1:2"};
+    // NATIVE6: the series' details are known: the finished episode is marked in the account's watched episodes
+    account.setSeriesVideos("tt2000000", {"tt2000000:1:1", "tt2000000:1:2", "tt2000000:1:3", "tt2000000:1:4"});
     account.progress(episode, StremioAccount::Moment::Playing, 2650, 2700, "tt2000000:1:3", 2000);
     account.progress(episode, StremioAccount::Moment::Finished, 2700, 2700, "tt2000000:1:3", 2010);
     CHECK(pumpUntil(jobs, [&]() { return account.data().pendingItems().empty(); }));
     json::Value series = accountItem(key, "tt2000000");
     CHECK_EQ(series["state"]["video_id"].asString(), std::string("tt2000000:1:3"));
+    {
+        stremiowatched::Bitfield marks;
+        CHECK(stremiowatched::Bitfield::read(series["state"]["watched"].asString(),
+                                             {"tt2000000:1:1", "tt2000000:1:2", "tt2000000:1:3", "tt2000000:1:4"}, marks));
+        CHECK(marks.watched("tt2000000:1:2") && marks.count() == 1);
+        CHECK(series["state"]["watched"].asString().rfind("tt2000000:1:2:2:", 0) == 0);
+        const std::vector<std::string> shown = account.watchedEpisodes("tt2000000");
+        CHECK(shown.size() == 1 && shown[0] == "tt2000000:1:2");
+    }
     CHECK_EQ(series["state"]["timeOffset"].asInt(-1), 1);
     CHECK_EQ(series["state"]["timesWatched"].asInt(0), 2);
     // a new title: a library entry the first time it plays
@@ -401,6 +457,272 @@ TEST(stremio_account_it_sign_in_sync_and_play) {
 
 // Builds before NG27-FIX1 saved one source per Stremio add-on: they become one Stremio source holding those add-ons
 // in their order (its id the first one's; the active source stays active); nothing to do the second time.
+// NEXT4 §8 / §9: a change made on another device reaches V7 at the next pull (installed, removed, reconfigured,
+// updated add-ons), and a title's sources are the add-on's whole answer (V7 cut every add-on at 60 before)
+TEST(stremio_account_it_cross_device_changes) {
+    if (server().empty()) {
+        std::printf("  (skipped: PS4IPTV_TEST_SERVER not set)\n");
+        return;
+    }
+    control("/_reset");
+    setenv("V7_STREMIO_API", (server() + "/stremioapi").c_str(), 1);
+    setenv("V7_STREMIO_LINK", (server() + "/stremiolink").c_str(), 1);
+    std::string dir = tmpDir("stremio-cross-device-it");
+    http::globalInit("", "PS4IPTV-test");
+    JobSystem jobs;
+    jobs.setWorkerExitHook(http::releaseThreadResources);
+    jobs.start(4);
+    StremioAccount account(jobs, dir);
+    using Login = StremioAccount::LoginOutcome;
+    auto login = wait<Login>(jobs, [&](std::function<void(const Login &)> cb) { account.login(EMAIL, PASSWORD, cb); });
+    CHECK(login && login->ok);
+    if (!login || !login->ok) {
+        jobs.stop();
+        return;
+    }
+    ProfileStore profiles(dir);
+    std::string id = account.createSource(profiles, clockx::unixNow(), false);
+    iptv::Profile source = *profiles.find(id);
+    source.password = login->key;
+    profiles.upsert(source, clockx::unixNow());
+    using Sync = StremioAccount::SyncOutcome;
+    auto first = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(login->key, cb); });
+    CHECK(first && first->ok);
+    account.applySync(*first, clockx::unixNow());
+    CHECK(account.data().find(server() + "/addonstreams/manifest.json") != nullptr);
+    CHECK(account.data().find(server() + "/addonsubs/manifest.json") != nullptr);
+
+    StremioService svc(jobs);
+    svc.setSource([&account](const iptv::Profile &p) {
+        account.open(p.id);
+        std::vector<StremioService::Member> out;
+        for (const hub::Addon *a: account.data().activeAddons(StremioService::MAX_ADDONS)) {
+            StremioService::Member m;
+            m.profileId = p.id;
+            m.name = a->name;
+            m.manifestUrl = a->url;
+            m.key = p.id + "-" + hub::addonKey(a->url);
+            m.manifestJson = a->manifestJson;
+            out.push_back(m);
+        }
+        return out;
+    }, [&account](std::vector<iptv::Movie> &movies, std::vector<iptv::Series> &series) {
+        hub::libraryMovies(account.data(), StremioService::libraryCategory("movie"), movies);
+        hub::librarySeries(account.data(), StremioService::libraryCategory("series"), series);
+    }, [&account](const std::string &url, const std::string &manifest) {
+        account.data().setManifest(url, manifest);
+    });
+    int asked = 0;
+    svc.setOnTitleStreams([&asked]() { asked++; });
+    using Update = StremioService::StreamsUpdate;
+    auto before = wait<Update>(jobs, [&](std::function<void(const Update &)> cb) {
+        svc.streams(*profiles.find(id), false, "tt1000005", [cb](const Update &u) {
+            if (u.done) cb(u);
+        });
+    });
+    CHECK(before && before->options.size() == 2);   // the streams add-on's two
+    CHECK_EQ(asked, 1);                              // the app is told a title's sources were asked for
+
+    // ------------------------------------------------------------------ changed on another device
+    control("/_stremiochange");
+    const int manifestsBefore = requests("/manifest.json");
+    auto second = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(login->key, cb); });
+    CHECK(second && second->ok);
+    int added = 0, removed = 0;
+    account.applySync(*second, clockx::unixNow(), &added, &removed);
+    CHECK_EQ(added, 1);     // the reconfigured add-on (a new address)
+    CHECK_EQ(removed, 2);   // the old streams add-on and the subtitles add-on
+    const std::string many = server() + "/addonmany/cfg=hevc|sort=size/manifest.json";
+    CHECK(account.data().find(many) != nullptr);
+    CHECK(account.data().find(server() + "/addonstreams/manifest.json") == nullptr);
+    CHECK(account.data().find(server() + "/addonsubs/manifest.json") == nullptr);
+    const hub::Addon *meta = account.data().find(server() + "/addonmeta/manifest.json");
+    CHECK(meta != nullptr && meta->manifestJson.find("\"1.1.0\"") != std::string::npos);
+
+    const int oldStreams = requests("/addonstreams/stream");
+    auto after = wait<Update>(jobs, [&](std::function<void(const Update &)> cb) {
+        svc.streams(*profiles.find(id), false, "tt1000005", [cb](const Update &u) {
+            if (u.done) cb(u);
+        });
+    });
+    // the whole answer: 750 torrents and 50 direct streams (V7 kept 60 before NEXT4)
+    CHECK(after && after->options.size() == 800);
+    int torrents = 0;
+    if (after) {
+        for (const auto &o: after->options) torrents += o.isTorrent() ? 1 : 0;
+    }
+    CHECK_EQ(torrents, 750);
+    CHECK_EQ(requests("/addonmany/cfg=hevc%7Csort=size/stream/movie/tt1000005.json")
+             + requests("/addonmany/cfg=hevc|sort=size/stream/movie/tt1000005.json"), 1);
+    CHECK_EQ(requests("/addonstreams/stream"), oldStreams);   // the removed add-on is never asked again
+    CHECK_EQ(requests("/manifest.json"), manifestsBefore);    // the account's manifests: none read again
+    jobs.stop();
+}
+
+// NATIVE6: what the owner changes in the Stremio account on another device reaches V7 at the next pull: the add-on
+// order, a film marked watched there (stremio-core LibraryItemMarkAsWatched: times_watched + 1, time_offset 0), a
+// title removed from the library (RemoveFromLibrary: removed, not temp), one added, a position moved on, the series
+// advanced with an episode marked in its watched field; while the account service is down the pull fails and the
+// console keeps everything it had. The phone's changes are written straight to the stand-in (datastorePut), as
+// another client writes them.
+TEST(stremio_account_it_changes_made_elsewhere) {
+    if (server().empty()) {
+        std::printf("  (skipped: PS4IPTV_TEST_SERVER not set)\n");
+        return;
+    }
+    control("/_reset");
+    setenv("V7_STREMIO_API", (server() + "/stremioapi").c_str(), 1);
+    setenv("V7_STREMIO_LINK", (server() + "/stremiolink").c_str(), 1);
+    std::string dir = tmpDir("stremio-elsewhere-it");
+    http::globalInit("", "PS4IPTV-test");
+    JobSystem jobs;
+    jobs.setWorkerExitHook(http::releaseThreadResources);
+    jobs.start(4);
+    StremioAccount account(jobs, dir);
+    using Login = StremioAccount::LoginOutcome;
+    auto login = wait<Login>(jobs, [&](std::function<void(const Login &)> cb) { account.login(EMAIL, PASSWORD, cb); });
+    CHECK(login && login->ok);
+    if (!login || !login->ok) {
+        jobs.stop();
+        return;
+    }
+    const std::string key = login->key;
+    ProfileStore profiles(dir);
+    std::string id = account.createSource(profiles, clockx::unixNow(), false);
+    iptv::Profile source = *profiles.find(id);
+    source.password = key;
+    profiles.upsert(source, clockx::unixNow());
+    using Sync = StremioAccount::SyncOutcome;
+    auto first = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(key, cb); });
+    CHECK(first && first->ok);
+    if (!first || !first->ok) {
+        jobs.stop();
+        return;
+    }
+    account.applySync(*first, clockx::unixNow());
+    std::vector<std::string> order;
+    for (const auto &a: account.data().addons) {
+        if (a.origin == hub::Origin::Account) order.push_back(a.url);
+    }
+    CHECK_EQ(order.size(), (size_t) 5);
+    LibraryStore store(dir);
+    store.setProfile(iptv::ADDON_LIBRARY_ID);
+    account.applyLibrary(store);
+    CHECK(store.favorites(iptv::ContentType::Movie).count("tt1000005") == 1);
+    CHECK(store.favorites(iptv::ContentType::Movie).count("tt1000009") == 1);
+    const HistoryEntry *five = store.progressOf(iptv::ContentType::Movie, "tt1000005");
+    CHECK(five != nullptr && progress::inProgress(*five));
+    const HistoryEntry *seven = store.progressOf(iptv::ContentType::Movie, "tt1000007");
+    CHECK(seven != nullptr && seven->position > 299 && seven->position < 301);
+
+    // ------------------------------------------------------------------ the phone changes the account
+    const char *LATER = "2030-01-02T03:04:05.000Z";
+    auto put = [&key](std::vector<json::Value> items) {
+        json::Value body = json::Value::makeObject();
+        body.set("authKey", json::Value::makeString(key));
+        body.set("collection", json::Value::makeString("libraryItem"));
+        json::Value changes = json::Value::makeArray();
+        for (auto &i: items) changes.push(std::move(i));
+        body.set("changes", std::move(changes));
+        http::Request r;
+        r.url = server() + "/stremioapi/api/datastorePut";
+        r.post = true;
+        r.body = json::write(body, false);
+        r.headers.push_back("Content-Type: application/json");
+        return http::get(r).ok();
+    };
+    auto changed = [&key, LATER](const std::string &itemId, std::function<void(json::Value &, json::Value &)> edit) {
+        json::Value item = accountItem(key, itemId);
+        json::Value state = item["state"];
+        edit(item, state);
+        item.set("state", state);
+        item.set("_mtime", json::Value::makeString(LATER));
+        return item;
+    };
+    std::vector<json::Value> phone;
+    phone.push_back(changed("tt1000005", [LATER](json::Value &, json::Value &s) {   // marked watched
+        s.set("timesWatched", json::Value::makeInt(1));
+        s.set("timeOffset", json::Value::makeInt(0));
+        s.set("lastWatched", json::Value::makeString(LATER));
+    }));
+    phone.push_back(changed("tt1000009", [](json::Value &i, json::Value &) {   // removed from the library
+        i.set("removed", json::Value::makeBool(true));
+        i.set("temp", json::Value::makeBool(false));
+    }));
+    phone.push_back(changed("tt1000007", [LATER](json::Value &, json::Value &s) {   // watched on to 33:20
+        s.set("timeOffset", json::Value::makeInt(2000000));
+        s.set("lastWatched", json::Value::makeString(LATER));
+    }));
+    phone.push_back(changed("tt2000000", [LATER](json::Value &, json::Value &s) {   // episode 2 finished there
+        stremiowatched::Bitfield marks({"tt2000000:1:1", "tt2000000:1:2", "tt2000000:1:3", "tt2000000:1:4"});
+        marks.set("tt2000000:1:1", true);
+        marks.set("tt2000000:1:2", true);
+        s.set("watched", json::Value::makeString(marks.text()));
+        s.set("video_id", json::Value::makeString("tt2000000:1:3"));
+        s.set("timeOffset", json::Value::makeInt(1));
+        s.set("lastWatched", json::Value::makeString(LATER));
+    }));
+    json::Value added = accountItem(key, "tt1000005");   // a title added to the library there
+    added.set("_id", json::Value::makeString("tt1000050"));
+    added.set("name", json::Value::makeString("Film 50"));
+    added.set("_ctime", json::Value::makeString(LATER));
+    added.set("_mtime", json::Value::makeString(LATER));
+    {
+        json::Value s = json::Value::makeObject();
+        s.set("timeOffset", json::Value::makeInt(0));
+        s.set("duration", json::Value::makeInt(0));
+        added.set("state", s);
+    }
+    phone.push_back(added);
+    CHECK(put(phone));
+    control("/_stremioreorder");
+
+    // ------------------------------------------------------------------ the next pull
+    auto second = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(key, cb); });
+    CHECK(second && second->ok);
+    if (second && second->ok) {
+        int plus = 0, minus = 0;
+        account.applySync(*second, clockx::unixNow(), &plus, &minus);
+        CHECK(plus == 0 && minus == 0);
+        std::vector<std::string> now;
+        for (const auto &a: account.data().addons) {
+            if (a.origin == hub::Origin::Account) now.push_back(a.url);
+        }
+        std::vector<std::string> reversed(order.rbegin(), order.rend());
+        CHECK(now == reversed);   // the account's order
+        account.setSeriesVideos("tt2000000", {"tt2000000:1:1", "tt2000000:1:2", "tt2000000:1:3", "tt2000000:1:4"});
+        account.applyLibrary(store);
+    }
+    const auto &films = store.favorites(iptv::ContentType::Movie);
+    CHECK(films.count("tt1000005") == 1 && films.count("tt1000050") == 1 && films.count("tt1000009") == 0);
+    five = store.progressOf(iptv::ContentType::Movie, "tt1000005");
+    CHECK(five != nullptr && five->watched && !progress::inProgress(*five));   // watched there: out of the row
+    seven = store.progressOf(iptv::ContentType::Movie, "tt1000007");
+    CHECK(seven != nullptr && seven->position > 1999 && seven->position < 2001);
+    const HistoryEntry *show = store.seriesContinueEntry("tt2000000");
+    CHECK(show != nullptr && show->id == "tt2000000:1:3" && show->upNext);
+    const std::vector<std::string> marked = account.watchedEpisodes("tt2000000");
+    CHECK(marked.size() == 2 && marked[0] == "tt2000000:1:1" && marked[1] == "tt2000000:1:2");
+    bool fiveInRow = false;
+    for (const auto *e: store.continueWatching(20)) fiveInRow |= e->id == "tt1000005";
+    CHECK(!fiveInRow);
+    std::printf("  after the phone's changes: %zu films in the library, Continue Watching %zu, %zu episodes marked\n",
+                films.size(), store.continueWatching(20).size(), marked.size());
+
+    // ------------------------------------------------------------------ the account service down: nothing is lost
+    control("/_stremiodown");
+    const size_t addonsBefore = account.data().addons.size(), libraryBefore = account.data().library.size();
+    auto down = wait<Sync>(jobs, [&](std::function<void(const Sync &)> cb) { account.sync(key, cb); });
+    CHECK(down && !down->ok);
+    CHECK_EQ(account.data().addons.size(), addonsBefore);
+    CHECK_EQ(account.data().library.size(), libraryBefore);
+    account.applyLibrary(store);
+    CHECK(store.favorites(iptv::ContentType::Movie).count("tt1000050") == 1);
+    jobs.stop();
+    unsetenv("V7_STREMIO_API");
+    unsetenv("V7_STREMIO_LINK");
+}
+
 TEST(stremio_account_it_migration) {
     std::string dir = tmpDir("stremio-migration-it");
     JobSystem jobs;

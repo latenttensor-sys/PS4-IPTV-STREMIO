@@ -11,7 +11,11 @@
 
 namespace m3u {
 
+#if V7_NATIVE_TEST_TITLE
+    const char *const LOCAL_PLAYLIST_DIR = "/data/V7NATIVE/playlists/";
+#else
     const char *const LOCAL_PLAYLIST_DIR = "/data/PS4IPTV/playlists/";
+#endif
 
     namespace {
 

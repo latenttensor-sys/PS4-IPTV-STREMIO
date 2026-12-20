@@ -13,7 +13,17 @@
 #         read (v7_sub_keep_text_streams: a language change needs no refresh seek, which cleared the whole buffer), and
 #         a log line per subtitle stream (tests/v7-ng23/NG23.md)
 #
-#   build-libmpv-v7.sh <new output directory> [NG19|NG20|NG22|NG23]   ->  <out>/libmpv.a, <out>/MANIFEST.txt   (default NG19)
+#   NEXT1 NG23's four, sd_ass.c with sd_ass-next1.patch after sd_ass-v7.patch: Windows-1255 / 1256 / 1257 for embedded
+#         text tracks that are not UTF-8 and Windows-1253's undefined bytes as U+FFFD (P6 §11.1, docs/v7-next/TRACKER.md)
+#
+#   NATIVE  NEXT1's, and video/out/vo_libmpv.c + vo_libmpv-native.patch + vo_v7native.c: the render API's "v7native"
+#         backend, which hands the decoded picture to the player's own compositor (src/native) instead of drawing it
+#
+#   NATIVE5 NATIVE's, and demux.c + demux-native5.patch after demux-v7.patch: Dolby Vision told by the RPU in an HEVC
+#         stream's first packets (only the profile field read: profile 5 has no base layer V7 can show), for the
+#         player's v7_dovi_state(); vo_v7native.c hands the source's primaries as chromaticities (P3, BT.470M, ...)
+#
+#   build-libmpv-v7.sh <new output directory> [NG19|NG20|NG22|NG23|NEXT1|NATIVE|NATIVE5]   ->  <out>/libmpv.a, <out>/MANIFEST.txt   (default NG19)
 #
 # What it proves before it writes the library, for every rebuilt member:
 #   1. the inputs are the expected ones (mpv 0.34.1 release tarball = PacBrew's source, the PacBrew libmpv.a);
@@ -29,7 +39,7 @@
 set -euo pipefail
 export LC_ALL=C
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 <new output directory> [NG19|NG20|NG22|NG23]" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 <new output directory> [NG19|NG20|NG22|NG23|NEXT1|NATIVE|NATIVE5]" >&2; exit 2; }
 out="$(realpath -m "$1")"
 generation="${2:-NG19}"
 case "$generation" in
@@ -37,6 +47,8 @@ case "$generation" in
     NG20) members=(sd_lavc msg) ;;
     NG22) members=(sd_lavc msg sd_ass) ;;
     NG23) members=(sd_lavc msg sd_ass demux) ;;
+    NEXT1) members=(sd_lavc msg sd_ass demux) ;;
+    NATIVE|NATIVE5) members=(sd_lavc msg sd_ass demux vo_libmpv) ;;
     *) echo "unknown libmpv generation: $generation" >&2; exit 2 ;;
 esac
 mkdir "$out"
@@ -48,6 +60,10 @@ layers_patch="$repo/scripts/mpv-ps4/sd_lavc-layers.patch"
 msg_patch="$repo/scripts/mpv-ps4/msg-pacbrew.patch"
 ass_patch="$repo/scripts/mpv-ps4/sd_ass-v7.patch"
 demux_patch="$repo/scripts/mpv-ps4/demux-v7.patch"
+next1_ass_patch="$repo/scripts/mpv-ps4/sd_ass-next1.patch"
+native_patch="$repo/scripts/mpv-ps4/vo_libmpv-native.patch"
+native5_demux_patch="$repo/scripts/mpv-ps4/demux-native5.patch"
+native_sources=("$repo/scripts/mpv-ps4/vo_v7native.c" "$repo/scripts/mpv-ps4/v7_native_picture.h")
 
 echo "32ded8c13b6398310fa27767378193dc1db6d78b006b70dbcbd3123a1445e746  $tarball" | sha256sum -c --quiet -
 echo "a3b7b0808b93a4db3bd5a9b26c229a881626cc6ff962380019f0f92f6b3abff3  $lib" | sha256sum -c --quiet -
@@ -133,6 +149,9 @@ for m in "${members[@]}"; do
             cc "$src" -c ../sub/sd_ass.c -o "$work/sd_ass.unpatched.o"
             identical "$member" "$work/sd_ass.unpatched.o" "the unpatched sd_ass.c"
             (cd "$src" && patch -s -p1 < "$ass_patch")
+            if [[ "$generation" == NEXT1 || "$generation" == NATIVE || "$generation" == NATIVE5 ]]; then
+                (cd "$src" && patch -s -p1 < "$next1_ass_patch")
+            fi
             cc "$src" -Werror=implicit-function-declaration -c ../sub/sd_ass.c -o "$work/$member"
             # the same symbols as PacBrew's, and one more: the player's code page setter
             extra="$(diff <("$ll/llvm-nm" --defined-only "$work/pacbrew/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}') \
@@ -147,15 +166,35 @@ for m in "${members[@]}"; do
             cc "$src" -c ../demux/demux.c -o "$work/demux.unpatched.o"
             identical "$member" "$work/demux.unpatched.o" "the unpatched demux.c"
             (cd "$src" && patch -s -p1 < "$demux_patch")
+            want="> T v7_sub_keep_text_streams "
+            if [[ "$generation" == NATIVE5 ]]; then
+                (cd "$src" && patch -s -p1 < "$native5_demux_patch")
+                want="> T v7_dovi_reset > T v7_dovi_state > T v7_sub_keep_text_streams "
+            fi
             cc "$src" -Werror=implicit-function-declaration -c ../demux/demux.c -o "$work/$member"
-            # the same symbols as PacBrew's, and one more: the player's switch for keeping text subtitle tracks read
+            # the same symbols as PacBrew's, and the player's: the switch for keeping text subtitle tracks read
+            # (NATIVE5: and the Dolby Vision state)
             extra="$(diff <("$ll/llvm-nm" --defined-only "$work/pacbrew/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}') \
-                          <("$ll/llvm-nm" --defined-only "$work/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}') | grep '^[<>]' | tr '\n' ' ' || true)"
-            [[ "$extra" == "> T v7_sub_keep_text_streams " ]] || { echo "demux.c exports differ: $extra" >&2; exit 1; }
+                          <("$ll/llvm-nm" --defined-only "$work/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}' | sort -k2) | grep '^[<>]' | tr '\n' ' ' || true)"
+            [[ "$extra" == "$want" ]] || { echo "demux.c exports differ: $extra" >&2; exit 1; }
             # and no new import: the patch uses only what demux.c already links (atomics are compiled inline)
             imports="$(diff <("$ll/llvm-nm" -u "$work/pacbrew/$member" | awk '{print $2}' | sort) \
                             <("$ll/llvm-nm" -u "$work/$member" | awk '{print $2}' | sort) | grep '^[<>]' | tr '\n' ' ' || true)"
             [[ -z "$imports" ]] || { echo "demux.c imports differ: $imports" >&2; exit 1; }
+            ;;
+        vo_libmpv)
+            member=vo_libmpv.c.21.o
+            # config.h: its headers test HAVE_STDATOMIC only; the unpatched source must rebuild into PacBrew's object
+            src="$(tree vo_libmpv $'#define HAVE_STDATOMIC 1\n')"
+            cc "$src" -c ../video/out/vo_libmpv.c -o "$work/vo_libmpv.unpatched.o"
+            identical "$member" "$work/vo_libmpv.unpatched.o" "the unpatched vo_libmpv.c"
+            (cd "$src" && patch -s -p1 < "$native_patch")
+            cp "${native_sources[@]}" "$src/video/out/"
+            cc "$src" -I"$repo/toolchain/ffmpeg-5.0-tls/include" -Wno-tentative-definition-incomplete-type \
+                -Werror=implicit-function-declaration -c ../video/out/vo_libmpv.c -o "$work/$member"
+            cmp <("$ll/llvm-nm" --defined-only "$work/pacbrew/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}') \
+                <("$ll/llvm-nm" --defined-only "$work/$member" | awk '$2 ~ /^[A-Z]$/ {print $2, $3}') > /dev/null \
+                || { echo "vo_libmpv.c exports other symbols than PacBrew's" >&2; exit 1; }
             ;;
     esac
     rebuilt+=("$member")
@@ -201,8 +240,17 @@ PY
         case "$member" in
             sd_lavc.c.21.o) echo "  sd_lavc.c.21.o from sub/sd_lavc.c + scripts/mpv-ps4/sd_lavc-layers.patch" ;;
             msg.c.21.o) echo "  msg.c.21.o from common/msg.c as mpv 0.34.1 ships it (PacBrew's patch, scripts/mpv-ps4/msg-pacbrew.patch, not applied)" ;;
-            sd_ass.c.21.o) echo "  sd_ass.c.21.o from sub/sd_ass.c + scripts/mpv-ps4/sd_ass-v7.patch" ;;
-            demux.c.21.o) echo "  demux.c.21.o from demux/demux.c + scripts/mpv-ps4/demux-v7.patch" ;;
+            sd_ass.c.21.o) if [[ "$generation" == NEXT1 || "$generation" == NATIVE || "$generation" == NATIVE5 ]]; then
+                               echo "  sd_ass.c.21.o from sub/sd_ass.c + scripts/mpv-ps4/sd_ass-v7.patch + scripts/mpv-ps4/sd_ass-next1.patch"
+                           else
+                               echo "  sd_ass.c.21.o from sub/sd_ass.c + scripts/mpv-ps4/sd_ass-v7.patch"
+                           fi ;;
+            vo_libmpv.c.21.o) echo "  vo_libmpv.c.21.o from video/out/vo_libmpv.c + scripts/mpv-ps4/vo_libmpv-native.patch + vo_v7native.c" ;;
+            demux.c.21.o) if [[ "$generation" == NATIVE5 ]]; then
+                              echo "  demux.c.21.o from demux/demux.c + scripts/mpv-ps4/demux-v7.patch + scripts/mpv-ps4/demux-native5.patch"
+                          else
+                              echo "  demux.c.21.o from demux/demux.c + scripts/mpv-ps4/demux-v7.patch"
+                          fi ;;
         esac
     done
     echo "All other members are PacBrew's, byte for byte."
@@ -211,10 +259,15 @@ PY
         files+=("$msg_patch" "$work/msg.pacbrew.o" "$work/pacbrew/msg.c.21.o" "$work/msg.c.21.o")
     fi
     if [[ " ${rebuilt[*]} " == *" sd_ass.c.21.o "* ]]; then
+        [[ "$generation" == NEXT1 || "$generation" == NATIVE || "$generation" == NATIVE5 ]] && files+=("$next1_ass_patch")
         files+=("$ass_patch" "$work/sd_ass.unpatched.o" "$work/pacbrew/sd_ass.c.21.o" "$work/sd_ass.c.21.o")
     fi
     if [[ " ${rebuilt[*]} " == *" demux.c.21.o "* ]]; then
+        [[ "$generation" == NATIVE5 ]] && files+=("$native5_demux_patch")
         files+=("$demux_patch" "$work/demux.unpatched.o" "$work/pacbrew/demux.c.21.o" "$work/demux.c.21.o")
+    fi
+    if [[ " ${rebuilt[*]} " == *" vo_libmpv.c.21.o "* ]]; then
+        files+=("$native_patch" "${native_sources[@]}" "$work/vo_libmpv.unpatched.o" "$work/pacbrew/vo_libmpv.c.21.o" "$work/vo_libmpv.c.21.o")
     fi
     sha256sum "${files[@]}" "$out/libmpv.a" | sed "s|$out/||; s|$repo/||"
 } > "$out/MANIFEST.txt"

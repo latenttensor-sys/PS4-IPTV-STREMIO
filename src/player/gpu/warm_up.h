@@ -16,13 +16,27 @@
 #ifndef PS4IPTV_PLAYER_GPU_WARM_UP_H
 #define PS4IPTV_PLAYER_GPU_WARM_UP_H
 
+#include <cstdint>
 #include <string>
+
+#include "../enhance/image.h"
+#include "../enhance/motion.h"
 
 namespace gpu {
 
     class Painter;
 
     namespace warmup {
+
+        // NATIVE5-FIX2: the keys of its made-up pictures (a video's count from 1)
+        constexpr uint64_t MADE_UP_KEY = uint64_t(1) << 63;
+
+        inline bool madeUp(uint64_t key) { return key >= MADE_UP_KEY; }
+
+        // 1.0.1: the made-up pictures of start(), for the console check (console_check.h): the scene in motion at
+        // width x height, keys at MADE_UP_KEY onwards (never a video's). false: no memory
+        constexpr int SCENE_PICTURES = 3;
+        bool scene(int width, int height, enhance::Buffer pictures[SCENE_PICTURES], enhance::Pyramid small[SCENE_PICTURES]);
 
         // after a successful open(): starts the checks (nothing when off, or when its work of an earlier start runs)
         void start(Painter &painter, int width = 1920, int height = 1080);
@@ -34,6 +48,11 @@ namespace gpu {
         void setEnabled(bool on);
 
         bool enabled();
+
+        // NATIVE5: its checks still run (started, not stopped, the painter still checking). On the native path a film
+        // waits for them before its clock starts (Playback::pictureReady, at most COLOUR_HOLD_MAX): NATIVE4's
+        // play-gpu-live began 0.2 s before they ended and missed 7 pictures in its first seconds
+        bool busy();
 
         // finished made-up pairs since the last start() (tests, diagnostics)
         int pairsDone();

@@ -4,6 +4,7 @@
 #define PS4IPTV_STORAGE_SETTINGS_STORE_H
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -29,10 +30,27 @@ const std::vector<int> &nextCardChoices();
 // a stored / chosen value -> one of nextCardChoices() (the nearest; 45 when it is not a number of seconds)
 int clampNextCardSeconds(int seconds);
 
+// §9 (NEXT1): what one source sets for itself; what it leaves unset follows Settings (the global defaults). Only the
+// preferences that depend on what a provider offers belong here: its audio and subtitle languages, whether subtitles
+// show, how its streams are chosen and (live sources) its stream format. The look of subtitles, the picture, the sound
+// processing, the audio delay (the TV / receiver's own) and everything about the app stay global.
+struct SourceOverrides {
+    std::optional<std::string> audioLanguage;                // ISO 639-2, "" = Auto (the file's default track)
+    std::optional<tracks::SubtitleMode> subtitleMode;
+    std::optional<std::string> subtitleLanguage;             // "" = the same as the audio preference
+    std::optional<quality::Preference> sourcePreference;
+    std::optional<StreamFormat> streamFormat;                // Live TV sources (Xtream, M3U, Stalker)
+
+    bool empty() const {
+        return !audioLanguage && !subtitleMode && !subtitleLanguage && !sourcePreference && !streamFormat;
+    }
+};
+
 struct Settings {
     StreamFormat streamFormat = StreamFormat::Auto;
     // NG15: fixed (Balanced): buffering is no longer a choice. Older files' values are not taken over.
     StabilityPreset stability = StabilityPreset::Balanced;
+    // NATIVE6: FIXED (no row, never read from or written to the file; see settings_store.cpp): reconnect on a stall
     bool retryOnStall = true;
     // Settings > Playback > Preferred sources: which of an add-on title's streams plays (app/stream_choice.h)
     quality::Preference sourcePreference = quality::Preference::Balanced;
@@ -48,13 +66,16 @@ struct Settings {
     // drawing on the graphics processor, video processing. Another build's state is not taken over.
     crashguard::Feature hwGuard, extGuard, gpuGuard, fxGuard;
     // video processing (player/enhance/presets.h): Picture Restoration 0 Off, 1 On (NG18; stored as
-    // "pictureRestoration"); Motion smoothing = enhance::Smooth: 0 Off, 1 50 FPS, 2 60 FPS (NG26-FIX2 default; stored as
+    // "pictureRestoration"; NATIVE5: 1 is Auto, 2 Always, stored as "pictureMode" "off" / "auto" / "always" next to the
+    // true / false older builds read, where Always is their On); Motion smoothing = enhance::Smooth: 0 Off, 1 50 FPS, 2 60 FPS (NG26-FIX2 default; stored as
     // "motionTarget" "off" / "50" / "60"). Files before NG26-FIX2 have only the number "motionSmoothing" (0 Off, 1 60 FPS,
     // 2 Match Screen): Match Screen becomes 60 FPS; that number is still written for older builds (50 FPS as their
     // 60 FPS). A crash during processing turns both off. Files of NG7-NG17 have "videoPicture" (0 Original, 1-4 Cinema, TV clean-up, Crisp, Sports): any of
     // the four becomes On, Original Off. It is no longer written (older builds then read Original).
     int pictureRestoration = 0;
     int motionSmoothing = 2;
+    // NATIVE6: no setting for a source larger than 1080p (NATIVE5-FIX4's "motionSmoothing4k" is neither read nor
+    // written): it always plays at its own rate, neither smoothed nor restored
     bool resumeVod = true;
     // Settings > Playback > Auto-play next episode: the Next Episode card's 7 s countdown (app/auto_next.h).
     // Stored as "autoPlayNext"; files without it get ON - including v0.2.0 files, whose "autoPlayNextEpisode"
@@ -63,16 +84,24 @@ struct Settings {
     // Settings > Playback > Show the Next Episode card: seconds before the end of an episode (one of
     // nextCardChoices(), default 45). Stored as "nextEpisodeCardSeconds"; older builds ignore it.
     int nextCardSeconds = 45;
-    bool showTechnicalInfo = false;
+    bool showTechnicalInfo = false;   // NATIVE6: FIXED off (Triangle in the player shows the technical information)
     bool loadImages = true;
-    // lists and grids glide to their new position (off: they jump row by row, as before Checkpoint 3.2)
+    // lists and grids glide to their new position (off: they jump row by row, as before Checkpoint 3.2).
+    // NATIVE6: FIXED on (the stable default since Checkpoint 3.2)
     bool smoothScrolling = true;
     // movies / episodes
     std::string audioLanguage;                    // ISO 639-2 code, "" = Auto (the file's default track)
     // NG21: Settings > Audio & subtitles (player/audio_fx.h). Off / 0 = the sound as before (no filter for stereo).
     bool dialogueEnhancement = false;
     bool nightMode = false;
+    // NEXT4 §5 EXPERIMENTAL: the true-peak stage at the sound output (player/tp_output.h). NATIVE6: FIXED off
+    bool truePeakLimiter = false;
+#if V7_NATIVE
+#endif
     int audioDelayMs = 0;                         // one of audiofx::delayChoices(); positive = the sound later
+#if V7_SMART_AUDIO
+    bool smartAudioMatching = false;              // EXPERIMENTAL (player/smart_audio.h), private engineering builds
+#endif
     tracks::SubtitleMode subtitleMode = tracks::SubtitleMode::Auto;
     std::string subtitleLanguage;                 // "" = same as the audio preference
     // NG16-FIX1: the text subtitles' look (replaces subtitleSize / subtitlePosition / subtitleShadow, read once)
@@ -85,11 +114,13 @@ struct Settings {
     // offline downloads
     bool retryDownloads = true;          // network loss: retry automatically with backoff
     bool resumeDownloadsOnStart = true;  // interrupted downloads continue when the app starts
-    // NG27: torrents (Settings > Storage, Torrents rows; torrent/engine.h). Nothing is shared before the viewer has
-    // read the notice about peer-to-peer sharing once (torrentsAllowed).
+    // NG27: torrents (torrent/engine.h). Nothing is shared before the viewer has read the notice about peer-to-peer
+    // sharing once (torrentsAllowed, still stored). NATIVE6: the other four are FIXED (no rows, not stored): 128 KiB/s
+    // upload while a torrent plays, none after it stopped, 8 GiB for played torrents (the oldest removed first, and
+    // never past the free space the engine keeps), peers found without trackers too (never for private torrents)
     bool torrentsAllowed = false;
-    int torrentUploadKiB = 128;          // while a torrent plays: one of torrentUploadChoices(); 0 = no limit
-    int torrentCacheGiB = 8;             // what played torrents may keep: one of torrentCacheChoices()
+    int torrentUploadKiB = 128;          // while a torrent plays (0 would be no limit)
+    int torrentCacheGiB = 8;             // what played torrents may keep
     bool torrentDht = true;              // find peers without trackers (never for private torrents)
     bool torrentKeepSharing = false;     // keep uploading a torrent after it stopped playing (until the app closes)
     // application UI language: "en" (default for every installation) or "tr". Never derived from the account,
@@ -108,6 +139,32 @@ struct Settings {
     // shown as Live TV groups. Files not listed come after the listed ones and are shown.
     std::vector<std::string> playlistOrder;
     std::set<std::string> hiddenPlaylists;
+    // §9: per source (profile id), only the sources that set something. Files without it (every build before NEXT1):
+    // none, so every source follows the global settings as before (nothing to set again). An older build reading a
+    // file with it ignores it and drops it when it saves.
+    std::map<std::string, SourceOverrides> sourceOverrides;
+
+    // these settings as one source plays with them: its overrides over the global values ("" = the global settings)
+    Settings forSource(const std::string &profileId) const {
+        Settings s = *this;
+        auto it = sourceOverrides.find(profileId);
+        if (profileId.empty() || it == sourceOverrides.end()) {
+            return s;
+        }
+        const SourceOverrides &o = it->second;
+        if (o.audioLanguage) s.audioLanguage = *o.audioLanguage;
+        if (o.subtitleMode) s.subtitleMode = *o.subtitleMode;
+        if (o.subtitleLanguage) s.subtitleLanguage = *o.subtitleLanguage;
+        if (o.sourcePreference) s.sourcePreference = *o.sourcePreference;
+        if (o.streamFormat) s.streamFormat = *o.streamFormat;
+        return s;
+    }
+
+    // the source's overrides (nullptr = it follows the global settings in everything)
+    const SourceOverrides *overridesOf(const std::string &profileId) const {
+        auto it = sourceOverrides.find(profileId);
+        return it == sourceOverrides.end() || it->second.empty() ? nullptr : &it->second;
+    }
 
     // the geometry every playback starts with (centred)
     display::Geometry defaultGeometry() const {
@@ -118,10 +175,6 @@ struct Settings {
         return g;
     }
 };
-
-// NG27: the choices of the torrent rows (the first value of each is used for anything else read from a file)
-const std::vector<int> &torrentUploadChoices();   // KiB/s: 32, 64, 128, 256, 512, 1024, 0 (no limit)
-const std::vector<int> &torrentCacheChoices();    // GiB: 2, 4, 8, 16, 32
 
 class SettingsStore {
 

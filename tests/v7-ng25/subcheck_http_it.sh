@@ -26,7 +26,7 @@ s="$repo/src"
     "$s/app/subtitle_check_service.cpp" "$s/player/subtitle_check.cpp" "$s/media/mkv_subscan.cpp" \
     "$s/network/netguard.cpp" "$s/network/http.cpp" "$s/network/http_policy.cpp" "$s/network/jobs.cpp" \
     "$s/player/tracks.cpp" "$s/platform/fs.cpp" "$s/platform/log.cpp" "$s/platform/redact.cpp" "$s/platform/clock.cpp" \
-    "$s/core/json.cpp" "$s/core/utf8.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" \
+    "$s/core/json.cpp" "$s/core/utf8.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" "$s/i18n/strings_es.cpp" "$s/i18n/strings_fr.cpp" "$s/i18n/strings_de.cpp" "$s/i18n/strings_pt.cpp" "$s/i18n/strings_ru.cpp" \
     "$libcurl" "$libz"
 portfile="$(mktemp "$out/tmp/films-port.XXXXXX")"
 : > "$portfile"

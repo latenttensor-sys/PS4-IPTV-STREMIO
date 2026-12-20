@@ -254,7 +254,6 @@ struct Simulated : gpu::Device {
         uint32_t regs[0x400] = {};
         bool dropped = false, waiting = false, needDrop = false, labelled = false, motion = false, painted = false;
         bool flip = false;
-        const gpukernels::Kernel &paint = gpukernels::paint;
         const std::string e = pm4::walk(list.data(), list.size(), [&](uint32_t op, const uint32_t *d, size_t n, uint32_t h) -> std::string {
             if (labelled) return "work after the label";
             if (((h & 2) != 0) != (op == pm4::DISPATCH_DIRECT)) return "a wrong compute mark";
@@ -286,10 +285,20 @@ struct Simulated : gpu::Device {
                         motion = true;
                         return dispatchMotion(regs, code - (uint64_t) (uintptr_t) block, d, waiting, needDrop);
                     }
-                    if (!mapped(code, gpukernels::CODE_BYTES)
-                        || memcmp(reinterpret_cast<void *>((uintptr_t) code), gpukernels::CODE, gpukernels::CODE_BYTES) != 0) {
+                    // NATIVE5-FIX5: paint (NATIVE4's drawing) or paint5 (NATIVE5's), by where it starts in the code
+                    const gpukernels::Kernel *kp = nullptr;
+                    for (const gpukernels::Kernel *c: gpukernels::ALL) {
+                        const uint64_t base = code - c->start;
+                        if (code >= c->start && mapped(base, gpukernels::CODE_BYTES)
+                            && memcmp(reinterpret_cast<void *>((uintptr_t) base), gpukernels::CODE, gpukernels::CODE_BYTES) == 0) {
+                            kp = c;
+                            break;
+                        }
+                    }
+                    if (kp == nullptr) {
                         return "another program";
                     }
+                    const gpukernels::Kernel &paint = *kp;
                     if (regs[pm4::PGM_RSRC1] != paint.rsrc1 || regs[pm4::PGM_RSRC1 + 1] != paint.rsrc2) return "a wrong set-up";
                     if (!painted) {
                         painted = true;
@@ -302,13 +311,15 @@ struct Simulated : gpu::Device {
                     memcpy(&a, reinterpret_cast<void *>((uintptr_t) at), sizeof(a));
                     const size_t bytes = (size_t) a.pitch * a.height;
                     if (!mapped(a.from, bytes) || !mapped(a.to, bytes) || !mapped(a.out, bytes)
-                        || !mapped(a.blocks, (size_t) a.blocksX * a.blocksY * 8) || a.firstRow + d[1] > a.height
+                        || !mapped(a.blocks, (size_t) a.blocksX * a.blocksY * 8)
+                        || ((a.flags & 8u) != 0 && a.shift == 0 ? (a.firstRow & ~1u) + 2 * d[1] : a.firstRow + d[1]) > a.height
                         || (a.from | a.to | a.out) % 256 != 0) {
                         return "pictures outside of the memory";
                     }
+                    if (((a.flags & 8u) != 0) != (kp == &gpukernels::paint5)) return "the wrong drawing program for its flags";
                     auto *out = reinterpret_cast<uint32_t *>((uintptr_t) a.out);
                     hostcl::dispatch(d[0], d[1], [&] {
-                        hostcl::paint(reinterpret_cast<uint8_t *>((uintptr_t) a.from),
+                        (kp == &gpukernels::paint5 ? hostcl::paint5 : hostcl::paint)(reinterpret_cast<uint8_t *>((uintptr_t) a.from),
                                       reinterpret_cast<uint8_t *>((uintptr_t) a.to),
                                       reinterpret_cast<uint32_t *>((uintptr_t) a.blocks), out, a.pitch, a.width,
                                       a.height, a.outWords, a.blocksX, a.blocksY, a.shift, (int) a.phase,
@@ -424,7 +435,6 @@ struct Frame {
 
 // a moving texture, stripes (a pattern that repeats) and an object of its own, number t
 static void scene(Frame &f, int t) {
-    static std::atomic<uint64_t> keys{0};
     for (int i = 0; i < 3; i++) {
         const Plane &p = f.image.p[i];
         const int s = i ? 2 : 1;
@@ -438,7 +448,7 @@ static void scene(Frame &f, int t) {
             }
         }
     }
-    f.image.key = ++keys;
+    f.image.key = newImageKey();   // NATIVE5-FIX2: as the session's (one source of keys)
 }
 
 constexpr int W = 320, H = 184, PICTURES = 7;
@@ -569,7 +579,39 @@ struct Shown {
     bool operator==(const Shown &o) const { return time == o.time && hash == o.hash; }
 };
 
-static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats *stats) {
+static size_t sameExceptLate(const std::vector<Shown> &got, const std::vector<Shown> &want, const Stats &with,
+                             const Stats &alone) {
+    REQUIRE(got.size() == want.size());
+    size_t differ = 0;
+    for (size_t i = 0; i < got.size() && i < want.size(); i++) {
+        REQUIRE(got[i].time == want[i].time);
+        differ += got[i].hash != want[i].hash;
+    }
+    REQUIRE(with.generated + with.lateReplaced == alone.generated + alone.lateReplaced
+            && with.repeated - with.lateReplaced == alone.repeated - alone.lateReplaced);
+    REQUIRE(alone.lateReplaced > 0 ? differ <= with.lateReplaced + alone.lateReplaced : differ == with.lateReplaced);
+    // a late pair may end before its search does
+    REQUIRE(with.searched <= alone.searched + alone.lateReplaced && with.searched + with.lateReplaced >= alone.searched);
+    if (differ > 0 || with.lateReplaced > 0) {
+        printf("  %zu pictures differ, %llu late with the GPU, %llu alone (shown as their nearer source)\n", differ,
+               (unsigned long long) with.lateReplaced, (unsigned long long) alone.lateReplaced);
+    }
+    return differ;
+}
+
+// NATIVE5: what the session gave back with the GPU against the processor alone. NG28-FIX1 (pull_clock.h): a film's
+// picture not made by its time is the nearer source picture instead (Stats::lateReplaced): every time stays, and every
+// other picture is the same. A hang (work that never ends) makes some late; so do the sanitizers' slow builds (both
+// sides: `want` may have late pictures of its own). This test is only built with sanitizers; NG28-FIX1 to NATIVE4
+// still asked for every picture the same and failed (the same 8 checks with NATIVE4's own source).
+struct Shown;
+static size_t sameExceptLate(const std::vector<Shown> &got, const std::vector<Shown> &want, const Stats &with,
+                             const Stats &alone);
+
+// NATIVE5-FIX1: hold: the motion engine keeps Selection (Control::holdSelection), so the sessions compared draw with one
+// engine: late pictures would make it step down to NATIVE4's in one of them and not in the other
+static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats *stats, bool hold = true) {
+    Control::get().holdSelection(hold);
     Settings settings;
     // one picture between two (NG15-NG26: Match screen with the screen's rate not known, 0.19 s apart; NG26-FIX2:
     // 50 FPS from 25 fps). The quality is fixed in playback now, however slow the simulated GPU is (TSan): the same
@@ -609,6 +651,7 @@ static std::vector<Shown> playSession(int w, int h, int count, int seekAt, Stats
     }
     v7video_close(session);
     if (stats) *stats = Control::get().stats();
+    Control::get().holdSelection(false);
     return shown;
 }
 
@@ -630,13 +673,19 @@ static void sessionChecks(int w, int h, int count) {
         Control::get().setMaker(&painter);
         const std::vector<Shown> got = playSession(w, h, count, count / 2, &with);
         Control::get().setMaker(nullptr);
-        REQUIRE(got == want);
-        REQUIRE(with.generated == alone.generated && with.quality == PLAYBACK_QUALITY && with.searched == alone.searched);
+        sameExceptLate(got, want, with, alone);
+        REQUIRE(with.quality == PLAYBACK_QUALITY);
         const gpu::MotionStats ms = painter.motionStats();
         const gpu::PainterStats ps = painter.stats();
         if (fault == 0) {
             REQUIRE(ms.state == MotionState::Working && ms.compared >= (uint64_t) gpu::Painter::MOTION_CHECKS);
-            REQUIRE(with.searchedElsewhere <= ms.used && with.searchedElsewhere > 0);   // (a seek drops some)
+            // (a seek drops some). NATIVE6, the TSan investigation: on the PC's clock a slow build (TSan: NATIVE5-FIX6's
+            // and NATIVE6's runs, "0 of 6 pairs searched by the GPU, 9 compared") makes most pairs late, so few pairs
+            // are searched at all, and every one of them may fall in the GPU's first comparisons (each such pair is
+            // searched by the processor as well, and its vectors are the processor's). Then none can be the GPU's.
+            // Whether the GPU's search is used is asked without the clock below (offline): every pair waited for
+            REQUIRE(with.searchedElsewhere <= ms.used);
+            REQUIRE(with.searchedElsewhere > 0 || with.searched <= ms.compared);
             REQUIRE(painter.close() && d.inUse() == 0);
         } else if (fault == 1) {
             REQUIRE(ms.state == MotionState::Broken && ms.reason.find("a wrong vector") == 0);
@@ -652,6 +701,59 @@ static void sessionChecks(int w, int h, int count) {
                w, h, fault, got.size(), (unsigned long long) with.searchedElsewhere, (unsigned long long) with.searched,
                (unsigned long long) ms.compared, gpu::motionStateName(ms.state), ms.reason.empty() ? "" : ": ",
                ms.reason.c_str());
+    }
+    // NATIVE6: without the clock (NATIVE5-FIX2's offline quality: every made picture waited for, none late, however
+    // slow the build): the GPU's search is used once its comparisons passed, and every picture is the processor's
+    {
+        Control::get().setOfflineQuality(true);
+        Stats offAlone{}, offWith{};
+        const std::vector<Shown> offWant = playSession(w, h, count, count / 2, &offAlone);
+        Simulated d;
+        gpu::Painter painter(d);
+        painter.setMotionLimits(1e9, 1e9);
+        painter.setMotionSearch(true);
+        std::string error;
+        REQUIRE(painter.open(error));
+        Control::get().setMaker(&painter);
+        const std::vector<Shown> got = playSession(w, h, count, count / 2, &offWith);
+        Control::get().setMaker(nullptr);
+        Control::get().setOfflineQuality(false);
+        const gpu::MotionStats ms = painter.motionStats();
+        REQUIRE(offAlone.lateReplaced == 0 && offWith.lateReplaced == 0);
+        REQUIRE(got.size() == offWant.size());
+        size_t differ = 0;
+        for (size_t i = 0; i < got.size() && i < offWant.size(); i++) {
+            REQUIRE(got[i].time == offWant[i].time);
+            differ += got[i].hash != offWant[i].hash;
+        }
+        REQUIRE(differ == 0);
+        REQUIRE(ms.state == MotionState::Working && ms.compared >= (uint64_t) gpu::Painter::MOTION_CHECKS);
+        REQUIRE(offWith.searchedElsewhere > 0 && offWith.searchedElsewhere <= ms.used);
+        REQUIRE(painter.close() && d.inUse() == 0 && d.firstProblem().empty());
+        printf("session %dx%d without the clock: %zu pictures (%zu differ), %llu of %llu pairs searched by the GPU, "
+               "%llu compared, late %llu / %llu\n", w, h, got.size(), differ,
+               (unsigned long long) offWith.searchedElsewhere, (unsigned long long) offWith.searched,
+               (unsigned long long) ms.compared, (unsigned long long) offWith.lateReplaced,
+               (unsigned long long) offAlone.lateReplaced);
+    }
+    // NATIVE5-FIX1: not held, the engine may step down to NATIVE4's when pictures are late (and back): the same pictures
+    // at the same times, every one made or shown, nothing lost or stuck
+    {
+        Simulated d;
+        gpu::Painter painter(d);
+        painter.setMotionLimits(1e9, 1e9);
+        painter.setMotionSearch(true);
+        std::string error;
+        REQUIRE(painter.open(error));
+        Control::get().setMaker(&painter);
+        const std::vector<Shown> got = playSession(w, h, count, count / 2, &with, false);
+        Control::get().setMaker(nullptr);
+        REQUIRE(got.size() == want.size());
+        for (size_t i = 0; i < got.size() && i < want.size(); i++) REQUIRE(got[i].time == want[i].time);
+        REQUIRE(with.generated + with.lateReplaced == alone.generated + alone.lateReplaced);
+        REQUIRE(painter.close() && d.inUse() == 0 && d.firstProblem().empty());
+        printf("session %dx%d, the engine free to step down: %zu pictures, %llu step(s) down, %llu late\n", w, h,
+               got.size(), (unsigned long long) with.motionStepDowns, (unsigned long long) with.lateReplaced);
     }
 }
 
@@ -694,7 +796,7 @@ static void warmUp(int w, int h, int count) {
         Control::get().setMaker(&painter);
         const std::vector<Shown> got = playSession(w, h, count, count / 2, &with);
         Control::get().setMaker(nullptr);
-        REQUIRE(got == want && with.generated == alone.generated && with.searched == alone.searched);
+        sameExceptLate(got, want, with, alone);
         const gpu::PainterStats after = painter.stats();
         const gpu::MotionStats searched = painter.motionStats();
         if (fault == 0) {
@@ -713,7 +815,11 @@ static void warmUp(int w, int h, int count) {
             REQUIRE(with.searchedElsewhere > 0 && with.generatedElsewhere > 0);
         }
         if (fault == 3) {
-            REQUIRE(after.compared >= (uint64_t) gpu::Painter::CHECKS && searched.compared >= (uint64_t) gpu::Painter::MOTION_CHECKS);
+            // the video's own pairs do the checks; NG28-FIX1: a pair late meanwhile is ended unfinished (counted), so on
+            // the sanitizers' slow builds not all of them may end within this short video
+            REQUIRE((after.compared >= (uint64_t) gpu::Painter::CHECKS
+                     && searched.compared >= (uint64_t) gpu::Painter::MOTION_CHECKS)
+                    || (with.lateReplaced > 0 && after.compared > 0 && searched.compared > 0));
         }
         REQUIRE(painter.close() && d.inUse() == 0);
         REQUIRE(d.firstProblem().empty());

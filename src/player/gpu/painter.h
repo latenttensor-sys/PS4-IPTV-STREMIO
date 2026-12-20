@@ -77,6 +77,18 @@ namespace gpu {
 
     bool fix1Scheduling();
 
+    // NATIVE5-FIX6: the drawing first. While a picture sends its slices, the motion search's chunks and the
+    // restoration's slices are not sent (each waits, at most DRAW_FIRST_WAIT): a made picture's slices then queue behind
+    // the work already sent, not behind every pair's search and every source's restoration in between. The pictures are
+    // the earliest due work on the graphics processor (a pair's pictures are drawn only after its search; the sources
+    // being restored are for pairs after it). NATIVE5-FIX5's console run (play-restore-60, 1080p24 -> 60 with
+    // restoration): a picture's slices took 21 ms from the first submission to the end for 6.1 ms of its own work, and
+    // every wait was for the last picture of a pair with three. On in playback; off only for the Validation's A/B
+    // (NATIVE5-FIX5's order).
+    void setDrawFirst(bool on);
+
+    bool drawFirst();
+
     struct PainterStats {
         PainterState state = PainterState::Closed;
         std::string reason;            // Slow, Broken, or why it could not be opened
@@ -94,7 +106,28 @@ namespace gpu {
         // (each slice: from the last look that saw it running to the look that saw its end; the whole picture's sum)
         enhance::Timings queued, notice;
         enhance::Timings gpu;          // NG18-FIX4: ms of the graphics processor's own clock a picture (its rate known)
+        // NATIVE5: pictures whose choice it made too (shown / compared with the processor's), the ms of a choice on its
+        // own clock, why it does not choose (empty: it does, or was not asked to)
+        uint64_t selected = 0, selectCompared = 0;
+        enhance::Timings select;
+        std::string selectReason;
+        // NATIVE5-FIX1: the choice's programs (select.cl) one by one on the clock: their summed ms over selectTimed
+        // pictures, and the drawing of the slice behind them (paintGpu)
+        // NATIVE5-FIX2: planes (0 ms when both pictures' planes were kept), landing cells, then NATIVE5-FIX1's eight
+        static constexpr int SELECT_PROGRAMS = 10;
+        double selectProgramMs[SELECT_PROGRAMS] = {};
+        uint64_t selectTimed = 0;
+        enhance::Timings paintGpu;
+        // NATIVE5-FIX2: source pictures whose planes the choice built / found already built
+        uint64_t planesBuilt = 0, planesKept = 0;
+        // NATIVE5-FIX6 (setDrawFirst): motion search chunks / restoration slices that waited for pictures sending their
+        // slices, and ms they waited (each wait)
+        uint64_t searchGaveWay = 0, restoreGaveWay = 0;
+        enhance::Timings gaveWay;
     };
+
+    // NATIVE5-FIX1: a line for the log: the choice's programs and the drawing on the graphics processor's own clock
+    std::string drawingPrograms(const PainterStats &s);
 
     // NG18 restoration: Off = not open; Broken = a wrong pixel, a refused command, or work that did not end
     enum class RestoreState { Off, Checking, Working, Broken };
@@ -168,6 +201,8 @@ namespace gpu {
         // a picture expected to wait longer does not start: NG17 (and setFix1Scheduling(false)) drew it on the
         // processor, NG17-FIX1 waits until the work before it is less
         static constexpr double LONGEST_WAIT = 0.020;
+        // NATIVE5-FIX6: no search chunk or restoration slice waits longer for pictures (setDrawFirst)
+        static constexpr double DRAW_FIRST_WAIT = 0.020;
         static constexpr double TOO_SLOW = 0.030;    // average seconds for a whole picture
 
         explicit Painter(Device &device) : device(device) {}
@@ -208,13 +243,21 @@ namespace gpu {
         enum : unsigned { RESTORE_FINE = 1, RESTORE_GRIDS = 2, RESTORE_APPLY = 4 };
         static constexpr int RESTORE_SLICES = 2;
         static constexpr int RESTORE_ARGUMENT_SLOTS = 8;      // dispatches in one submission (at most 3)
-        static constexpr size_t RESTORE_CODE_AT = 32 * 1024;   // in the program memory, after the drawing's program
+        static constexpr size_t RESTORE_CODE_AT = 40 * 1024;   // in the program memory, after the drawing's program (NATIVE5-FIX1: 35 KB)
 
         bool restore(const enhance::RestoreJob &job, const enhance::Stop *stop) override;
 
         bool usable() const override;
 
         RestoreStats restoreStats() const;
+
+        // ---- NATIVE5: the choice of motion smoothing (painter_select.cpp, select.cl)
+        // Before open(): whether it makes Selection's choice too (its memory is mapped then). Off by default.
+        void setSelection(bool on) { selectionWanted.store(on); }
+
+        bool selects() const override;
+
+        static size_t selectMemoryBytes();   // what open() maps for it: part of the frame pool's budget
 
         // ---- the motion search (painter_motion.cpp)
         static constexpr int MOTION_JOBS = 2;            // pairs at a time
@@ -241,8 +284,11 @@ namespace gpu {
 
         bool drawing() const override;
 
+        // NATIVE5-FIX1: the average whole picture TOO_SLOW judges, over TOO_SLOW (after 8 pictures; Slow: 1)
+        double pressure() const override;
+
         // NG17-FIX2: the drawing or the motion search still compares its first pictures or pairs (warm_up.h)
-        bool checking() const;
+        bool checking() const override;
 
         MotionStats motionStats() const;
 
@@ -262,7 +308,8 @@ namespace gpu {
 
         static constexpr size_t COMMAND_BYTES = 8 * 1024, ARGUMENT_SLOT = 256,
                 ARGUMENT_BYTES = Painter::RESTORE_ARGUMENT_SLOTS * ARGUMENT_SLOT,   // NG18: 3 (the drawing's)
-                LABEL_BYTES = 256, JOB_BYTES = 16 * 1024, CODE_BYTES = 64 * 1024;
+                LABEL_BYTES = 256, JOB_BYTES = 16 * 1024, CODE_BYTES = 128 * 1024;
+        static constexpr size_t SELECT_CODE_AT = 64 * 1024;   // NATIVE5: after the restoration's program
 
         Device &device;
         FramePool *pool = nullptr;     // NG11
@@ -294,6 +341,10 @@ namespace gpu {
                       Usable usable, Free free, double &queued);
         double wholeAverage = 0;
         int wholeCount = 0;
+        // NATIVE5-FIX2: the same average over the video's own pictures (pressure()): not the made-up ones of the
+        // warm-up (gpu/warm_up.h), which run as a burst beside the first real pictures
+        double liveAverage = 0;
+        int liveCount = 0;
         std::mutex sending;            // one thread at a time gives commands to the driver
 
         // frames 0 .. FRAMES - 1 are its own; FRAMES + n is slot n of the pool (NG11: a source read where it is)
@@ -313,8 +364,15 @@ namespace gpu {
 
         // notice: adds the seconds its end went unseen (NG17-FIX1)
         // NG18-FIX4 ticks: adds the graphics processor's clock for the slice (both stamps written)
+        // NATIVE5-FIX2: what a picture's choice uses: the pair's place, the planes' places, which it builds
+        struct SelectUse {
+            int pair = -1, planes[2] = {-1, -1};
+            uint32_t build = 0;        // SL_PL_FROM | SL_PL_TO
+        };
+
+        // NATIVE5-FIX1 select (the first slice of a picture with the choice, else nullptr): the choice's programs first
         bool sendSlice(int job, const enhance::PaintJob &p, const Layout &layout, int from, int to, uint8_t *out,
-                       int slice, double &notice, uint64_t &ticks, std::string &error);
+                       int slice, const SelectUse *select, double &notice, uint64_t &ticks, std::string &error);
 
         void fail(PainterState state, const std::string &reason);   // without the mutex
 
@@ -322,6 +380,7 @@ namespace gpu {
         struct Hold {
             Painter &painter;
             int job, frame[2] = {-1, -1};
+            SelectUse select;          // NATIVE5: the pair's place (NATIVE5-FIX2: and planes; given back with the frames)
             bool keepJob = false;      // until checked()
 
             Hold(Painter &painter, int job) : painter(painter), job(job) {}
@@ -367,6 +426,13 @@ namespace gpu {
         // less than RESTORING_SPAN ago: the feeder restores every source, 24 to 60 a second)
         static constexpr double RESTORING_SPAN = 0.5;
         double restoredAt = -1;        // device seconds a restoration last took a place
+        // NATIVE5-FIX6: pictures between their first slice and the end of their last (with the mutex); see setDrawFirst
+        int drawSending = 0;
+
+        // NATIVE5-FIX6: without the mutex, before a motion search chunk (restoration false) or a restoration slice is
+        // sent: with the drawing first, waits while pictures send their slices (at most DRAW_FIRST_WAIT, or a stop). The
+        // caller counts the wait as its thread's waiting, not as its own work (the search's Slow guard judges that)
+        double giveDrawingWay(bool restoration, const enhance::Stop *stop);   // seconds it waited
         bool drawingAdmitted() const {
             const int busy = drawingBusy();
             const bool restoring = restoredAt >= 0 && device.seconds() - restoredAt < RESTORING_SPAN;
@@ -379,6 +445,81 @@ namespace gpu {
         static size_t restoreGridBytes();
 
         void restoreFail(const std::string &reason);   // without the mutex: Broken for this run of the app
+
+        // ---- NATIVE5: the choice
+        static constexpr int SELECT_PAIRS = JOBS;   // pairs whose data it keeps
+        struct SelectSlot {
+            uint64_t key = 0, lastUse = 0;
+            int users = 0;
+            bool ready = false;
+        };
+        // NATIVE5-FIX2: the planes of a source picture (select_layout.h SL_PL_*), kept by its key and size: each source
+        // is half a pair twice, and in each pair's pictures. Two a picture in use at most, the others the latest.
+        static constexpr int SELECT_PLANES = 2 * JOBS + 4;
+        struct PlaneSlot {
+            uint64_t key = 0, lastUse = 0;
+            int width = 0, height = 0, users = 0;
+            bool sent = false;         // a submission that builds them was sent (the queue runs in order, each
+                                       // submission ends with a wait for its work: those sent later read them)
+        };
+        std::atomic<bool> selectionWanted{false};
+        // each pair place's data, then each job's work and landing cells, then the planes (select_layout.h).
+        // NATIVE5-FIX2: in the graphics processor's own memory (the console's NATIVE5-FIX1 run: gather 10-14 ms and
+        // costs 1-10 ms a picture reading the shared memory; NG9's refine likewise). The processor writes the pairs'
+        // data (written straight through) and reads only the rows' counts (a few hundred bytes).
+        Memory selectMemory;
+        size_t selectPairBytes = 0, selectWorkBytes = 0, selectLandBytes = 0, selectPlaneBytes = 0;
+        SelectSlot selectSlots[SELECT_PAIRS];
+        PlaneSlot planeSlots[SELECT_PLANES];
+        bool selectBroken = false;     // a compared choice was wrong, or its commands failed: for this run of the app
+        std::string selectBrokenReason;
+
+        uint8_t *selectPairData(int slot) const { return selectMemory.data + (size_t) slot * selectPairBytes; }
+
+        uint8_t *selectWorkData(int job) const {
+            return selectMemory.data + (size_t) SELECT_PAIRS * selectPairBytes + (size_t) job * selectWorkBytes;
+        }
+
+        uint8_t *selectLandData(int job) const {
+            return selectWorkData(JOBS) + (size_t) job * selectLandBytes;
+        }
+
+        uint8_t *selectPlaneData(int slot) const {
+            return selectLandData(JOBS) + (size_t) slot * selectPlaneBytes;
+        }
+
+        // NATIVE5-FIX2: the places of the planes of the job's two sources. Those not sent yet are dispatched for;
+        // planeMask() then leaves out what a submission sent before this one builds.
+        void takePlanes(const enhance::PaintJob &p, SelectUse &use);
+
+        // with the mutex and `sending`, just before the first slice is sent: the planes it builds (the rest: skipped)
+        uint32_t planeMask(const SelectUse &use) const;
+
+        // ... after it was sent
+        void planesSent(const SelectUse &use, uint32_t mask);
+
+        bool openSelect(std::string &error);   // with the mutex held
+
+        // a place holding the pair's data (copied in if needed); -1: none is free
+        int takeSelectPair(const enhance::Selection::GpuPair &p);
+
+        // NATIVE5-FIX1: the eight programs of select.cl for the job's picture, added to the commands of its first
+        // slice (before the drawing, which reads the block words they write); arguments: one argument slot
+        bool appendSelect(pm4::Commands &c, const enhance::PaintJob &p, const Layout &layout, int from, int to,
+                          const SelectUse &use, int job, uint8_t *arguments, uint8_t *label, uint8_t *blocks,
+                          std::string &error);
+
+        // after its slices: the count of uncertain blocks its choice found
+        long selectUncertain(int job, const enhance::PaintJob &p);
+
+        // the times of the programs from the stamps the first slice wrote (with the mutex)
+        void learnSelect(const uint64_t *stamps, uint64_t start, uint64_t end);
+
+        // NATIVE5-FIX1: in the job's label memory behind the slice's two stamps: one after each program of the choice
+        static constexpr size_t SELECT_STAMPS_AT = 80;
+        static constexpr const char *SELECT_ERROR = "the choice: ";   // an error of appendSelect() (nothing sent)
+
+        void selectFail(const std::string &reason);   // without the mutex: it stops choosing for this run of the app
 
         // ---- the motion search
         class Motion : public enhance::MotionMaker {
@@ -431,6 +572,7 @@ namespace gpu {
             double hidden = 0;           // seconds of `processor` while a submission was in flight
             double flight = 0, lastSeen = 0;   // seconds with a submission out (sent .. seen, overlaps counted once)
             double notice = 0;           // NG17-FIX1: seconds ends went unseen (from the last look that saw it running)
+            double gaveWay = 0;          // NATIVE5-FIX6: seconds its chunks waited for pictures (giveDrawingWay)
             int submissions = 0, dispatches = 0;
             bool unclocked = false;      // a submission without its clock stamps
         };

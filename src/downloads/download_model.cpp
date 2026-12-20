@@ -200,6 +200,10 @@ namespace dl {
                 o.set("torrent", json::Value::makeString(it.torrent));
                 o.set("torrentFile", json::Value::makeInt(it.torrentFile));
                 o.set("torrentName", json::Value::makeString(it.torrentName));
+                if (!it.sourceLabel.empty() || !it.sourceDetail.empty()) {
+                    o.set("sourceLabel", json::Value::makeString(it.sourceLabel));
+                    o.set("sourceDetail", json::Value::makeString(it.sourceDetail));
+                }
             }
             list.push(std::move(o));
         }
@@ -282,6 +286,8 @@ namespace dl {
             }
             it.torrentFile = (int) std::max<int64_t>(-1, std::min<int64_t>(o["torrentFile"].asInt(-1), 100000));
             it.torrentName = o["torrentName"].asString().substr(0, 500);
+            it.sourceLabel = o["sourceLabel"].asString().substr(0, 300);
+            it.sourceDetail = o["sourceDetail"].asString().substr(0, 300);
             if (it.state == State::Cancelled) {
                 continue;
             }
@@ -568,7 +574,7 @@ namespace dl {
             bytes = 0;
         }
         const std::string &point = i18n::tr("format.decimal_point");
-        auto fixed = [&point](double v, int decimals, const char *unit) {
+        auto fixed = [&point](double v, int decimals, const std::string &unit) {
             char buf[48];
             snprintf(buf, sizeof(buf), "%.*f", decimals, v);
             std::string s = buf;
@@ -579,15 +585,15 @@ namespace dl {
             return s + " " + unit;
         };
         if (bytes < 1024) {
-            return std::to_string(bytes) + " B";
+            return std::to_string(bytes) + " " + i18n::tr("format.unit_b");
         }
         if (bytes < 1024 * 1024) {
-            return std::to_string((bytes + 1023) / 1024) + " KB";
+            return std::to_string((bytes + 1023) / 1024) + " " + i18n::tr("format.unit_kb");
         }
         if (bytes < 1024ll * 1024 * 1024) {
-            return fixed((double) bytes / (1024.0 * 1024.0), 1, "MB");
+            return fixed((double) bytes / (1024.0 * 1024.0), 1, i18n::tr("format.unit_mb"));
         }
-        return fixed((double) bytes / (1024.0 * 1024.0 * 1024.0), 2, "GB");
+        return fixed((double) bytes / (1024.0 * 1024.0 * 1024.0), 2, i18n::tr("format.unit_gb"));
     }
 
     int percent(int64_t done, int64_t total) {

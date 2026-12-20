@@ -109,7 +109,15 @@ int main(int argc, char **argv) {
     o.night = mode == "night" || mode == "both";
     const audiofx::Plan plan = audiofx::plan(channels, o, true);
     const char *custom = getenv("V7_TEST_AF");   // NG22: a chain given whole (per-stage cost measurements)
-    const std::string af = custom ? std::string(custom) : mode == "mpv" ? std::string() : plan.af;
+    std::string af = custom ? std::string(custom) : mode == "mpv" ? std::string() : plan.af;
+    // next cycle P9 (§17): V7_TEST_NOLIMIT=1 runs the chain without its limiter (what the limiter receives:
+    // tests/next-p9/audio_audit.sh compares the two); V7_TEST_SPEED plays at another speed (mpv's scaletempo after)
+    if (!custom && mode != "mpv" && getenv("V7_TEST_NOLIMIT") != nullptr && !plan.graph.empty()) {
+        std::string g = plan.graph;
+        const size_t at = g.find(",alimiter=");
+        REQUIRE(at != std::string::npos);
+        af = "@v7audio:lavfi=[" + g.substr(0, at) + "]";
+    }
 
     mpv_handle *h = mpv_create();
     REQUIRE(h);
@@ -121,6 +129,9 @@ int main(int argc, char **argv) {
     }
     REQUIRE(mpv_set_option_string(h, "ao-pcm-file", wav.c_str()) >= 0);
     REQUIRE(mpv_initialize(h) >= 0);
+    if (const char *speed = getenv("V7_TEST_SPEED")) {
+        REQUIRE(mpv_set_property_string(h, "speed", speed) >= 0);
+    }
     if (mode == "delay") {
         REQUIRE(mpv_set_property_string(h, "audio-delay", "0.100") >= 0);
     }

@@ -54,6 +54,10 @@ namespace {
         a.profiles().upsert(p, clockx::unixNow());
         LOG_I("stremio", "signed in to Stremio");
         a.toast(tr("stremio.signed_in"), ToastKind::Success);
+        // 1.1.0: the account's add-ons, catalog order and library at once, even right after another pull (the
+        // source's opening below joins this request: stremiosync::decide)
+        a.profiles().save();
+        a.syncStremio(stremiosync::Reason::SignedIn);
         openSource(a);
     }
 
@@ -529,7 +533,12 @@ namespace {
             }
             entries.push_back(acc);
             if (p.stremioSignedIn()) {
-                entries.push_back({Kind::Sync, tr("stremio.sync_now"), tr("stremio.sync_now_sub"), "", false,
+                // NEXT4 §9: the saved add-ons' state when they may be behind the account
+                const stremiosync::Freshness f = app.stremioFreshness();
+                entries.push_back({Kind::Sync, tr("stremio.sync_now"),
+                                   tr(f == stremiosync::Freshness::Failed ? "stremio.sync_state_failed"
+                                      : f == stremiosync::Freshness::Stale ? "stremio.sync_state_stale"
+                                                                           : "stremio.sync_now_sub"), "", false,
                                    tr("stremio.sync_now"), tr("stremio.sync_now_detail")});
             }
             entries.push_back({Kind::Open, tr("stremio.open_source"), tr("stremio.open_source_sub"), "", false,
@@ -545,6 +554,7 @@ namespace {
                 e.url = a.url;
                 e.title = a.name.empty() ? serverOf(a.url) : a.name;
                 std::string reason = hub::unusableReason(a);
+                const std::string note = hub::configurationNote(a);   // NATIVE6
                 e.sub = (a.origin == hub::Origin::Account ? tr("stremio.from_account") : tr("stremio.added_here"))
                         + "  \xC2\xB7  " + (a.manifestJson.empty() ? tr("stremio.offers_unknown") : offers(a));
                 e.badge = !reason.empty() ? tr("stremio.addon_unusable") : a.enabled ? tr("stremio.addon_on")
@@ -555,6 +565,7 @@ namespace {
                            + tr("stremio.addon_host", {serverOf(a.url)}) + "\n"
                            + (a.manifestJson.empty() ? tr("stremio.offers_unknown") : offers(a)) + "\n\n"
                            + (!reason.empty() ? tr(reason.c_str()) + "\n\n" : "")
+                           + (reason.empty() && !note.empty() ? tr(note.c_str()) + "\n\n" : "")
                            + tr(a.origin == hub::Origin::Account ? "stremio.addon_account_help"
                                                                  : "stremio.addon_console_help");
                 entries.push_back(e);
@@ -644,28 +655,24 @@ namespace {
             auto *busy = new BusyScreen(app, tr("stremio.sync_now"), tr("stremio.syncing"));
             app.push(busy);
             std::weak_ptr<bool> life = lifetime;
-            busy->token = app.stremio().sync(p->password, [this, life](const StremioAccount::SyncOutcome &o) {
+            // NEXT4 §9: through the app's one account request (a pull already on its way is joined, not repeated)
+            CancelToken shown;   // the busy screen's: canceled when it closes (Back), the pull itself goes on
+            busy->token = shown;
+            app.syncStremio(stremiosync::Reason::Manual, [this, life, shown](const App::StremioSyncResult &r) {
+                if (shown.canceled()) {
+                    return;   // the user closed the busy screen: the answer is applied (App), nothing to show
+                }
                 app.pop();
                 if (life.expired()) {
                     return;
                 }
-                int added = 0;
-                int removed = 0;
-                app.stremio().applySync(o, clockx::unixNow(), &added, &removed);
-                if (o.signedOut) {
-                    Profile q = *source();
-                    app.stremio().signOut(q);
-                    app.profiles().upsert(q, clockx::unixNow());
-                    app.profiles().save();
+                if (r.signedOut) {
                     app.toast(tr("stremio.session_ended"), ToastKind::Error);
-                } else if (!o.ok) {
-                    app.toast(tr("stremio.sync_failed", {o.message}), ToastKind::Error);
+                } else if (!r.ok) {
+                    app.toast(tr("stremio.sync_failed", {r.message}), ToastKind::Error);
                 } else {
-                    app.toast(tr("stremio.synced", {std::to_string(o.addons.size()), std::to_string(o.library.size())}),
+                    app.toast(tr("stremio.synced", {std::to_string(r.addons), std::to_string(r.library)}),
                               ToastKind::Success);
-                    if (app.session().profile.id == sourceId && app.library().profileId() == ADDON_LIBRARY_ID) {
-                        app.stremio().applyLibrary(app.library());
-                    }
                 }
                 changed = true;
                 rebuild();
@@ -718,8 +725,10 @@ namespace {
                 } else {
                     const hub::Addon *a = d.find(o.url);
                     std::string reason = a != nullptr ? hub::unusableReason(*a) : "";
-                    app.toast(reason.empty() ? tr("stremio.addon_added", {o.name}) : tr(reason.c_str()),
-                              reason.empty() ? ToastKind::Success : ToastKind::Error);
+                    const std::string note = a != nullptr && reason.empty() ? hub::configurationNote(*a) : "";   // NATIVE6
+                    app.toast(!reason.empty() ? tr(reason.c_str()) : !note.empty() ? tr(note.c_str())
+                                                                                   : tr("stremio.addon_added", {o.name}),
+                              !reason.empty() ? ToastKind::Error : !note.empty() ? ToastKind::Info : ToastKind::Success);
                 }
                 app.stremio().save();
                 changed = true;

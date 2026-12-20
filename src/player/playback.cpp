@@ -10,14 +10,25 @@ extern "C" {
 
 #include "../network/netguard.h"
 #include "playback.h"
+#if V7_NATIVE
+#include "../native/screen.h"
+#include "gpu/warm_up.h"
+#endif
+#if V7_SMART_AUDIO
+#include "smart_audio.h"
+// the reply to the matched dub's "audio-add" (no subtitle batch has this serial)
+static constexpr uint64_t SMART_DUB_REPLY = 0x0A1D000000000000ULL;
+#endif
 #include "mpv_messages.h"
 #include "loop_watch.h"
 #include "subtitle_probe.h"
 #include "hwdec/broker.h"
 #include "protocols.h"
+#include "tp_output.h"
 #include "enhance/pipeline.h"
 #include "enhance/session.h"
 #include "colour/colour_bridge.h"
+#include "dovi.h"
 #include "../i18n/i18n.h"
 #include "../platform/clock.h"
 #include "../platform/log.h"
@@ -34,8 +45,24 @@ extern "C" {
 
 // NG23: V7's demux.c (scripts/mpv-ps4/demux-v7.patch); the weak stand-in is defined below with v7_sub_set_codepage's
 extern "C" __attribute__((weak)) void v7_sub_keep_text_streams(int on);
+// NATIVE5: V7's demux.c (scripts/mpv-ps4/demux-native5.patch): Dolby Vision told by the RPU in an HEVC stream's first
+// packets; the weak stand-ins (a libmpv without it: "not known") are defined below with v7_sub_keep_text_streams'
+extern "C" __attribute__((weak)) void v7_dovi_reset(void);
+extern "C" __attribute__((weak)) int v7_dovi_state(void);
 
 namespace {
+
+    // The native path shows every picture this much later than mpv asks (native/screen.h): the sound follows it. The
+    // setting and the matched dubs' shifts know nothing of it.
+#if V7_NATIVE
+    constexpr double PATH_DELAY = native::PICTURES_LATER;
+#else
+    constexpr double PATH_DELAY = 0;
+#endif
+
+    // mpv's "audio-delay" for the sound `seconds` later than the picture
+    std::string mpvDelay(double seconds) { return diag::format(PATH_DELAY > 0 ? "%.4f" : "%.3f", seconds + PATH_DELAY); }
+
 
     // NG19-FIX1: deinterlacing per field steps down to per frame (applyStats)
     constexpr double DEINTERLACE_SETTLE = 5, DEINTERLACE_WINDOW = 10;
@@ -306,6 +333,11 @@ void Playback::resetForOpen(const std::string &format) {
     countedDrops = 0;
     enhanceMissing = false;
     enhanceGoneSince = -1;
+    if (bufferAdapt.waits() > 0) {   // §8: the previous file's buffering, once (rates and seconds only)
+        LOG_I("buffer", "%s", bufferAdapt.summary().c_str());
+    }
+    bufferAdapt.begin(bufferKind, bufferPreset, now);
+    loggedCause = bufferpolicy::Cause::None;
     si = StreamInfo();
     rt = Realtime();
     si.format = format;
@@ -330,6 +362,9 @@ void Playback::resetForOpen(const std::string &format) {
     subtitleBatches.clear();   // NG19-FIX1: answers about the file before are ignored, their callbacks never run
     subTextProbe = false;
     subTexts.clear();
+#if V7_SMART_AUDIO
+    probeSync(false);   // Validation turns it on again for its own file
+#endif
     deinterlaceSince = deinterlaceWindow = -1;
     deinterlaceDrops = 0;
     colour = ColourState();   // NG20: planned again from this file's picture
@@ -373,6 +408,11 @@ void Playback::open(const std::string &address, const std::string &format, const
                             || st == PlaybackState::Playing || st == PlaybackState::Paused;
     resetForOpen(format);
     v7_sub_keep_text_streams(0);   // NG23: off unless this file's on_preloaded hook finds a film (onPreloaded)
+    v7_dovi_reset();               // NATIVE5: this file's video is looked at anew
+    si.dolbyVision = -1;
+    enhance::Control::get().setRestorableSource(true);   // NATIVE5: until the first picture says otherwise
+    enhance::Control::get().setLargeSource(false);       // NATIVE5-FIX3: ... and whether it is larger than 1080p
+    enhance::Control::get().setSourceSizeChecked(false); // NATIVE6: not known before the preload (onPreloaded)
     chooser = options.chooseTracks;
     standbyChooser = options.chooseStandby;
     loadedCallback = options.onLoaded;
@@ -403,12 +443,26 @@ void Playback::open(const std::string &address, const std::string &format, const
         mpv_set_property_string(h, "sub-visibility", "yes");   // NG22: the previous file's hidden track is gone
         subStandby = 0;
     }
-    if (subDelay != 0) {
-        mpv_set_property_string(h, "sub-delay", "0");   // the previous file's timing never carries over
-        subDelay = 0;
-    }
+    // the previous file's timing never carries over (mpv keeps sub-delay / sub-speed across files). Set every time,
+    // not only when V7's own copy says it changed: SYNC1VAL's console run showed a stale delay in the next film
+    mpv_set_property_string(h, "sub-delay", "0");
+    mpv_set_property_string(h, "sub-speed", "1");
+    subDelay = 0;
 
     openUrl = std::hash<std::string>()(address);   // never logged or stored: only compared in this run
+#if V7_SMART_AUDIO
+    smartaudio::Matcher::get().stop("another file opens");
+    if (dubDelayActive) {
+        const std::string value = mpvDelay(audioDelay / 1000.0);
+        mpv_set_property_string(h, "audio-delay", value.c_str());   // the previous file's dub shift never carries over
+        dubDelayActive = false;
+        dubShift = 0;
+    }
+    dubStarted = dubAddPending = false;
+    dubOffsets.clear();
+    dubSwitchPending = -1;
+    smartDrops = 0;   // NEXT1-FIX1: the next file's drops are counted from its own start
+#endif
     diagnosticOpen = options.diagnostic;
     allowDiagnosticDecoderSwitch = options.allowDiagnosticDecoderSwitch;
     hwdecByUser = false;
@@ -422,8 +476,8 @@ void Playback::open(const std::string &address, const std::string &format, const
     applyHardwareMode(hwdecRequested && !rememberedFallback);
     // NG20: when only the colour plan's, the conversion's or the deinterlacer's filters change (video processing stays
     // as it is), they are queued after the new file instead (below), and its pictures wait for them (pictureReady)
-    const bool queueChain = fileLoaded && enhanceWanted == enhanceApplied
-                            && colourplan::chain(colour.plan, convertVideo, enhanceWanted, std::string()) != appliedChain;
+    const bool queueChain = fileLoaded && processing() == enhanceApplied
+                            && colourplan::chain(colour.plan, convertVideo, processing(), std::string()) != appliedChain;
     if (!queueChain) {
         applyEnhancement();
     }
@@ -457,10 +511,23 @@ void Playback::stop() {
         return;
     }
     stopRequested = true;
+#if V7_SMART_AUDIO
+    smartaudio::Matcher::get().stop("playback stopped");
+#endif
     mpv->stop();
     st = PlaybackState::Idle;
+    enhance::Control::get().setLargeSource(false);         // NATIVE6: nothing plays: no size known
+    enhance::Control::get().setSourceSizeChecked(false);
     subtitleBatches.clear();
     endSessionDiagnostics();
+}
+
+int Playback::setSpeed(double speed) {
+    if (!available()) {
+        return MPV_ERROR_UNINITIALIZED;
+    }
+    double v = std::max(0.25, std::min(4.0, speed));
+    return mpv_set_property(mpv->getHandle(), "speed", MPV_FORMAT_DOUBLE, &v);
 }
 
 void Playback::setPaused(bool paused) {
@@ -495,7 +562,15 @@ double Playback::queryPosition() {
 void Playback::seekRelative(double seconds) {
     if (available() && si.seekable && (st == PlaybackState::Playing || st == PlaybackState::Paused)) {
         requests.reset();   // the requests after it show whether the source still answers
+#if V7_SMART_AUDIO
+        if (dubDelayActive) {
+            // NEXT1-FIX1: exact while a matched dub plays (seekFlags)
+            const std::string cmd = diag::format("no-osd seek %.3f relative+exact", seconds);
+            mpv_command_string(mpv->getHandle(), cmd.c_str());
+        } else
+#endif
         mpv->seek(seconds);
+        bufferAdapt.seeked(now);   // §8
     }
 }
 
@@ -523,8 +598,45 @@ bool Playback::applyHardwareMode(bool on) {
     return true;
 }
 
-void Playback::setEnhancement(bool on) {
+bool Playback::sourceRestorable() const {
+    const colourplan::Params &p = colour.in;
+    if (!p.known()) {
+        return true;   // until its first picture says otherwise
+    }
+    const int bits = p.pixfmt == "p010" ? 10 : colourplan::depthOf(p.pixfmt);
+    return enhance::restorable(p.width, p.height, bits, p.gamma == "pq" || p.gamma == "hlg")
+           && si.dolbyVision != dovi::PROFILE_5;
+}
+
+bool Playback::processing() const {
+    if (!enhanceWanted) {
+        return false;
+    }
+    // NATIVE5-FIX4: a 4K picture with smoothing not allowed for it (or gone back to Original in this video).
+    // NATIVE6: nothing then, Picture Restoration Always included: the source plays as it is (its colour conversion, HDR
+    // output or tone mapping and scaling are the compositor's, not the filter's). Validation's engineering steps that
+    // allow 4K smoothing (Control::setLargeSmoothing) still restore it with Always.
+    if (largeSource() && enhance::Control::get().largeOriginalNow()) {
+        return false;
+    }
+    return !enhanceSourceDependent || sourceRestorable();
+}
+
+void Playback::setEnhancement(bool on, bool sourceDependent, bool restoreAlways) {
+#if V7_NATIVE
+    const bool before = processing();
+#endif
     enhanceWanted = on;
+    enhanceSourceDependent = on && sourceDependent;
+    enhanceRestoreAlways = on && restoreAlways;
+#if V7_NATIVE
+    const bool changed = processing() != before;
+#endif
+#if V7_NATIVE
+    if (changed && session.active && colour.in.known()) {
+        colourReplan(on ? "video processing on" : "video processing off");   // sets the chain when the plan changes
+    }
+#endif
     if (session.active) {
         applyEnhancement();
     }
@@ -539,13 +651,14 @@ void Playback::applyEnhancement(bool async) {
     const std::string deint = si.deinterlace == 0 ? std::string()
             : std::string("@v7deint:lavfi=[bwdif=mode=")
               + (si.deinterlace == StreamInfo::DEINTERLACE_FIELDS ? "send_field" : "send_frame") + ":deint=interlaced]";
-    const std::string chain = colourplan::chain(colour.plan, convertVideo, enhanceWanted, deint);
-    if (!available() || (enhanceWanted == enhanceApplied && chain == appliedChain)) {
+    const bool wanted = processing();
+    const std::string chain = colourplan::chain(colour.plan, convertVideo, wanted, deint);
+    if (!available() || (wanted == enhanceApplied && chain == appliedChain)) {
         return;
     }
     // Before mpv builds the filter: threads that start while the decoder, sound and the first picture start too are
     // what differed between switching it on before and during playback.
-    if (enhanceWanted && !enhanceApplied && !enhance::prepareProcessing()) {
+    if (wanted && !enhanceApplied && !enhance::prepareProcessing()) {
         LOG_W("player", "video processing: no threads could be started, it runs on mpv's thread");
     }
     int res;
@@ -557,14 +670,14 @@ void Playback::applyEnhancement(bool async) {
         res = mpv_set_property_string(mpv->getHandle(), "vf", chain.c_str());
     }
     if (res < 0) {
-        LOG_E("player", "video processing %s rejected: %d (%s)", enhanceWanted ? "on" : "off", res, mpv_error_string(res));
-        if (enhanceWanted) {
+        LOG_E("player", "video processing %s rejected: %d (%s)", wanted ? "on" : "off", res, mpv_error_string(res));
+        if (wanted) {
             enhance::Control::get().update([](enhance::Stats &e) { e.idle = enhance::Idle::Unavailable; });
         }
         return;
     }
-    const bool enhanceChanged = enhanceApplied != enhanceWanted;
-    enhanceApplied = enhanceWanted;
+    const bool enhanceChanged = enhanceApplied != wanted;
+    enhanceApplied = wanted;
     appliedChain = chain;
     applyFrameDrop();
     si.convertedForRenderer = convertVideo || colour.plan.convert;
@@ -593,7 +706,9 @@ void Playback::applyEnhancement(bool async) {
 // with none of V7's processing in the chain (motion smoothing pairs consecutive pictures); 1080p and processed video
 // keep mpv's default. Every picture skipped is counted (decoder-frame-drop-count) and judged as a drop.
 void Playback::applyFrameDrop() {
-    const bool wanted = colour.plan.fit && !enhanceApplied && !ng28fix1rFrameDrop;
+    const bool largeDirect = colour.plan.direct && (colour.in.width > colourplan::MAP_MAX_WIDTH
+                                                    || colour.in.height > colourplan::MAP_MAX_HEIGHT);   // V7_NATIVE
+    const bool wanted = (colour.plan.fit || colour.plan.cpuFit || largeDirect) && !enhanceApplied && !ng28fix1rFrameDrop;
     if (wanted == decoderFrameDrop || !available()) {
         return;
     }
@@ -604,7 +719,7 @@ void Playback::applyFrameDrop() {
         return;
     }
     decoderFrameDrop = wanted;
-    LOG_I("player", "frame dropping: %s", wanted ? "decoder+vo (a halved 4K picture, no processing: the decoder may skip "
+    LOG_I("player", "frame dropping: %s", wanted ? "decoder+vo (a 4K picture made smaller, no processing: the decoder may skip "
                                                    "pictures nothing refers to while the video is behind)"
                                                  : "vo (mpv's default)");
 }
@@ -621,7 +736,35 @@ void Playback::colourParams(const mpv_node *n) {
         return;
     }
     colour.in = p;
+    enhance::Control::get().setRestorableSource(sourceRestorable());   // NATIVE5 Picture Restoration Auto
+    enhance::Control::get().setLargeSource(p.width > 1920 || p.height > 1088);   // NATIVE5-FIX3: 4K's give-way
+    enhance::Control::get().setSourceSizeChecked(true);   // NATIVE6
     colourReplan("picture");
+}
+
+#if V7_NATIVE
+void Playback::outputChanged() {
+    if (session.active && colour.in.known()) {
+        colourReplan("output");
+    }
+}
+#endif
+
+void Playback::setWideFit(bool on) {
+    wideFit = on;
+    colourgpu::Converter::setWideFit(on);   // the converter's own size check (the filter thread asks it)
+}
+
+bool Playback::pictureReady() const {
+#if V7_NATIVE
+    if (!native::screen::hdrSettled()) {
+        return false;   // the output is on its way to HDR10: the film starts when it is there
+    }
+    if (enhanceApplied && gpu::warmup::busy()) {
+        return false;   // NATIVE5: the graphics processor's first checks (gpu/warm_up.h) end before the film's clock runs
+    }
+#endif
+    return !colour.waiting && colour.pendingSince < 0;
 }
 
 void Playback::colourReplan(const char *why) {
@@ -629,12 +772,27 @@ void Playback::colourReplan(const char *why) {
     // NG20-FIX1: mapped on the graphics processor unless it cannot (this run) or refused this file
     const bool gpu = colourbridge::usable() && !colour.gpuRefused;
     // NG28: and a picture larger than 1920x1088 halved there, when the FFmpeg linked in has the filter's modes
-    const colourplan::Plan next = colour.escalated ? colourplan::safe(colour.in)
-                                                   : colourplan::plan(colour.in, gpu, gpu && colourbridge::modesAvailable());
+    // NEXT1-FIX1: a deep picture too large for that is scaled on the processor instead (colour_plan.h "cpu fit")
+    colourplan::Plan next = colour.escalated ? colourplan::safe(colour.in)
+                                             : colourplan::plan(colour.in, gpu, gpu && colourbridge::modesAvailable(),
+                                                                true, wideFit && !processing());
+#if V7_NATIVE
+    // the compositor takes the decoder's picture and does its colours
+    const bool hdrOutput = native::screen::hdrWanted();
+    if (hdrOutput && (colour.in.gamma == "pq" || colour.in.gamma == "hlg")) {
+        native::screen::expectHdr();
+    }
+    // NATIVE5: always; the processing gets its 8-bit picture with the colours untouched (colour_plan.h nativePlan)
+    next = colourplan::nativePlan(colour.in, processing(), gpu && colourbridge::modesAvailable(), hdrOutput);
+#endif
     si.colourKind = (int) next.kind;
     si.colourFrom = colourplan::fromText(colour.in);
-    si.colourSummary = next.summary;
+    si.colourSummary = next.summary + (si.dolbyVision > 0 ? std::string("; Dolby Vision: ") + dovi::summary(si.dolbyVision) : "");
     if (next == colour.plan) {
+        if (processing() != enhanceApplied) {
+            applyEnhancement(true);   // NATIVE5: Picture Restoration Auto and this source (the same plan either way)
+        }
+        applyFrameDrop();   // NATIVE5-FIX4: as below
         return;
     }
     const colourplan::Params &p = colour.in;
@@ -648,16 +806,78 @@ void Playback::colourReplan(const char *why) {
     if (appliedChain != before) {
         colour.pendingSince = now;   // until the renderer gets a picture it draws
     }
+    // NATIVE5-FIX4: the frame dropping follows the plan too. applyEnhancement() sets it only when the chain changes,
+    // and on the native path a 4K picture played Original has the same (empty) chain before and after its plan: the
+    // 4K candidate's "decoder+vo" never came on there (no NATIVE4 / NATIVE5 console log has it; NEXT4's has).
+    applyFrameDrop();
 }
 
 void Playback::colourOutput(const mpv_node *n) {
     if (colour.pendingSince < 0 || n == nullptr) {
         return;
     }
-    if (colourplan::drawable(colourOf(n))) {
+    const colourplan::Params out = colourOf(n);
+    if (colourplan::planOutput(colour.plan, out)) {   // NEXT2 §3: and of the plan's size (colour_plan.h)
         LOG_V("player", "colour: the renderer draws the picture %.2f s after the plan", now - colour.pendingSince);
         colour.pendingSince = -1;
+    } else if (colourplan::drawable(out)) {
+        LOG_I("player", "colour: a %dx%d picture from before the plan (its own is %dx%d): the start waits for it",
+              out.width, out.height, colour.plan.fitWidth, colour.plan.fitHeight);
     }
+}
+
+void Playback::setBufferKind(bufferpolicy::Kind kind, StabilityPreset preset) {
+    bufferKind = kind;
+    bufferPreset = preset;
+    applyOptions(bufferpolicy::startOptions(kind, preset));
+    LOG_I("buffer", "next open: %s, read-ahead %.0f s, resume after %.0f s", bufferpolicy::kindName(kind),
+          bufferpolicy::presetReadahead(kind, preset), bufferpolicy::presetWait(kind, preset));
+}
+
+// §8: every stats batch: the adaptive buffering's figures and decisions (never waits for mpv: async set)
+void Playback::applyBuffering(const StatValues &v) {
+    if (v.cache) {
+        si.cache = *v.cache;
+    }
+    bufferpolicy::Sample sm;
+    sm.now = now;
+    sm.position = si.position;
+    sm.started = firstFrameAt >= 0;
+    sm.cachePaused = cachePaused;
+    sm.cache = si.cache;
+    sm.videoBitrate = si.videoBitrate;
+    sm.dropped = si.droppedFrames;
+    sm.decoderDrops = si.decoderDrops;
+    const int waitsBefore = bufferAdapt.waits();
+    bufferpolicy::Decision d = bufferAdapt.update(sm);
+    if (!available()) {
+        return;
+    }
+    if (d.readaheadChanged) {
+        double secs = d.readahead;
+        mpv_set_property_async(mpv->getHandle(), REPLY_BUFFER, "cache-secs", MPV_FORMAT_DOUBLE, &secs);
+    }
+    if (d.waitChanged) {
+        double secs = d.wait;
+        mpv_set_property_async(mpv->getHandle(), REPLY_BUFFER, "cache-pause-wait", MPV_FORMAT_DOUBLE, &secs);
+    }
+    if (d.bytesChanged) {   // NEXT1-FIX1 §5: the read-ahead's memory follows the video's rate while it is extended
+        const std::string bytes = std::to_string(d.maxBytes);
+        const char *value = bytes.c_str();
+        mpv_set_property_async(mpv->getHandle(), REPLY_BUFFER, "demuxer-max-bytes", MPV_FORMAT_STRING, &value);
+    }
+    if (bufferAdapt.waits() != waitsBefore) {
+        LOG_I("buffer", "wait %d at %.1f s: %s; %.1f s ahead", bufferAdapt.waits(), si.position,
+              bufferAdapt.summary().c_str(), bufferstate::aheadOf(si.cache, si.position));
+    } else if (d.readaheadChanged || d.waitChanged || d.bytesChanged) {
+        LOG_I("buffer", "%s", bufferAdapt.summary().c_str());
+    }
+    const bufferpolicy::Cause c = bufferAdapt.cause();
+    if (c == bufferpolicy::Cause::Decoder && loggedCause != c) {
+        LOG_W("buffer", "pictures dropped with %.1f s buffered: decoding or processing is behind, not the network",
+              si.cache.cacheDuration);
+    }
+    loggedCause = c;
 }
 
 void Playback::applyOptions(const stability::Options &options) {
@@ -702,11 +922,22 @@ void Playback::seekTo(double seconds) {
     }
     requests.reset();   // the requests after it show whether the source still answers
     std::string target = diag::format("%.1f", seconds < 0 ? 0.0 : seconds);
+#if V7_SMART_AUDIO
+    // NEXT1-FIX1: exact while a matched dub plays. A keyframe seek puts the picture on the keyframe before the target
+    // (up to a GOP earlier) while mpv seeks the dub's own demuxer to the target itself (playloop.c mp_seek: an
+    // external track gets the asked position, not the keyframe's): its sound then starts after the picture, which
+    // mpv 0.34.1 does not recover from cleanly mid-playback. Console NEXT1 audio-dub-seek: A/V 956 ms and mpv's
+    // desync warning after "seek -60" (2 s GOP); host, the console's mpv: 1019 ms, exact 0.1 ms
+    // (tests/next1fix1/dubswitch.cpp)
+    const char *cmd[] = {"seek", target.c_str(), dubDelayActive ? "absolute+exact" : "absolute+keyframes", nullptr};
+#else
     const char *cmd[] = {"seek", target.c_str(), "absolute+keyframes", nullptr};
+#endif
     int res = mpv_command(mpv->getHandle(), cmd);
     if (res < 0) {
         LOG_W("player", "seek to %s failed: %d (%s)", target.c_str(), res, mpv_error_string(res));
     }
+    bufferAdapt.seeked(now);   // §8: its wait for data is the seek's, not a problem
     lastProgress = now;   // re-buffering after a seek starts the stall clock again
 }
 
@@ -725,10 +956,16 @@ void Playback::readTracks(bool logTracks) {
 
 void Playback::parseTracks(const mpv_node &node) {
     trackItems.clear();
+    demuxWidth = demuxHeight = 0;
     if (node.format == MPV_FORMAT_NODE_ARRAY) {
         for (int i = 0; i < node.u.list->num; i++) {
             const mpv_node *t = &node.u.list->values[i];
             std::string type = mapStr(t, "type");
+            if (type == "video" && !mapFlag(t, "image") && !mapFlag(t, "albumart")
+                && (demuxWidth == 0 || mapFlag(t, "selected"))) {
+                demuxWidth = (int) mapInt(t, "demux-w");    // NATIVE6: the size the demuxer says (0: none)
+                demuxHeight = (int) mapInt(t, "demux-h");
+            }
             if (type != "audio" && type != "sub") {
                 continue;
             }
@@ -776,7 +1013,48 @@ void Playback::selectAudio(int id) {
     if (!available() || id <= 0) {
         return;
     }
+#if V7_SMART_AUDIO
+    dubSwitchPending = -1;   // a choice replaces one still waiting
+    const bool toDub = dubOffsets.count(id) > 0;
+    if (toDub && !dubSwitchReady(id)) {
+        // NEXT1-FIX1: the dub has no sound yet at this film time (dubSwitchReady): the film's own sound plays on and
+        // the switch happens in smartAudioUpdate once the dub's sound begins
+        dubSwitchPending = id;
+        LOG_I("audio", "matched dub (track %d) chosen at %.2f s; its sound begins at %.2f s of the film: the switch waits",
+              id, si.position, dubSoundStart(id));
+        return;
+    }
+    // a matched dub's shift (its audio delay) changes together with the track, in ONE command list: mpv runs both on
+    // its core thread in one step (command.c cmd_list), so no moment plays the old track at the new delay (§3.2).
+    // NEXT1-FIX1: into a dub while the film plays, the same list ends with an exact seek to the playing position.
+    // mpv opens the dub (audio-add "auto") without reading it; selecting it then makes no seek in its demuxer
+    // (demux.c demuxer_select_track: no refresh seek while a demuxer that never read a packet is "after_seek"), so
+    // the dub was read and decoded from its first second up to the playing position before any sound came: on the
+    // host 0.19 s at 300 s and 0.41 s at 650 s, on the console's USB stick about 2.5 s at 300 s (NEXT1
+    // audio-dub-resume: the picture held, A/V 492 ms, mpv's desync warning). A seek makes mpv seek every selected
+    // external demuxer to the position minus the delay (playloop.c mp_seek): 0.02 s at any position
+    // (tests/next1fix1/dubswitch.cpp)
+    const std::string delay = dubDelayCommand(id);
+    const bool dubSeek = toDub && si.seekable && si.duration > 0 && startSeek < 0
+                         && (st == PlaybackState::Playing || st == PlaybackState::Paused);
+    std::string list = delay.empty() ? "" : delay + "; ";
+    list += "no-osd set aid " + std::to_string(id);
+    if (dubSeek) {
+        list += "; no-osd seek 0 relative+exact";
+    }
+    int res = delay.empty() && !dubSeek ? mpv->setAid(id) : mpv_command_string(mpv->getHandle(), list.c_str());
+    if (!delay.empty()) {
+        dubDelayDone(id, res);
+    }
+    if (dubSeek && res >= 0) {
+        LOG_I("audio", "into the matched dub at %.2f s: exact seek to the playing position in the same step", si.position);
+        bufferAdapt.seeked(now);
+        lastProgress = now;
+        calmSince = now;
+    }
+#else
     int res = mpv->setAid(id);   // pPlay wrapper: "no-osd set aid <id>"
+#endif
     LOG_I("player", "audio track %d: %d (%s)", id, res, mpv_error_string(res));
     if (res >= 0) {
         markSelected(tracks::Kind::Audio, id);
@@ -793,7 +1071,12 @@ void Playback::selectAudio(int id) {
         // (switchesByReopening); the file's own first choice (Opening) is not a change while playing.
         const bool playing = st == PlaybackState::Playing || st == PlaybackState::Paused
                              || st == PlaybackState::Buffering;
-        if (playing && localFile.empty() && !hls && si.seekable && si.duration > 0 && startSeek < 0) {
+#if V7_SMART_AUDIO
+        const bool seekedAlready = dubSeek;   // NEXT1-FIX1: the dub's list already sought
+#else
+        const bool seekedAlready = false;
+#endif
+        if (playing && !seekedAlready && localFile.empty() && !hls && si.seekable && si.duration > 0 && startSeek < 0) {
             requests.reset();   // the requests after it show whether the source still answers
             const char *cmd[] = {"seek", "0", "relative+exact", nullptr};
             const int seek = mpv_command(mpv->getHandle(), cmd);
@@ -853,11 +1136,20 @@ void Playback::setAudioOptions(const audiofx::Options &options, int delayMs) {
     audioOpts = options;
     delayMs = audiofx::clampDelay(delayMs);
     if (available() && delayMs != audioDelay) {
-        const std::string value = diag::format("%.3f", delayMs / 1000.0);
+#if V7_SMART_AUDIO
+        // FIX1: while a matched dub plays its shift stays in mpv's delay (else the user's step would first move the
+        // dub 2.5 s and the next update back again: two resyncs)
+        const std::string value = mpvDelay(delayMs / 1000.0 - (dubDelayActive ? dubShift : 0.0));
+#else
+        const std::string value = mpvDelay(delayMs / 1000.0);
+#endif
         const int res = mpv_set_property_string(mpv->getHandle(), "audio-delay", value.c_str());
         LOG_I("player", "audio delay %d ms: %d (%s)", delayMs, res, mpv_error_string(res));
         if (res >= 0) {
             audioDelay = delayMs;
+#if V7_SMART_AUDIO
+            dubAppliedDelay = delayMs / 1000.0 - (dubDelayActive ? dubShift : 0.0);
+#endif
         }
     }
     const bool fileLoaded = st == PlaybackState::Buffering || st == PlaybackState::Playing
@@ -931,11 +1223,19 @@ extern "C" __attribute__((weak)) void v7_sub_keep_text_streams(int) {
     keepTextMissing = true;
 }
 
+extern "C" __attribute__((weak)) void v7_dovi_reset(void) {}
+
+extern "C" __attribute__((weak)) int v7_dovi_state(void) { return -1; }
+
 void Playback::setSubtitleCodepage(int id) {
     for (const auto &t: trackItems) {
         if (t.kind == tracks::Kind::Subtitle && t.id == id) {
-            const int cp = tracks::subtitleCodepage(tracks::effectiveLanguage(t),
-                                                    i18n::language() == i18n::Language::Turkish);
+            // a track without a known language: the menu language's code page (§10: Cyrillic for a Russian menu)
+            std::string lang = tracks::effectiveLanguage(t);
+            if (!tracks::isKnownLanguage(tracks::normalizeLanguage(lang))) {
+                lang = i18n::trackLanguage(i18n::language());
+            }
+            const int cp = tracks::subtitleCodepage(lang, i18n::language() == i18n::Language::Turkish);
             v7_sub_set_codepage(cp);
             if (codepageMissing) {
                 LOG_I("player", "subtitle code page %d not set: this libmpv has no V7 sd_ass.c", cp);
@@ -1077,6 +1377,12 @@ void Playback::addSubtitleFiles(const std::vector<SubtitleFile> &files,
 }
 
 void Playback::onCommandReply(const mpv_event *ev) {
+#if V7_SMART_AUDIO
+    if (ev->reply_userdata == SMART_DUB_REPLY) {
+        dubAdded(ev->error);
+        return;
+    }
+#endif
     const uint64_t serial = ev->reply_userdata >> 16;
     const size_t index = (size_t) (ev->reply_userdata & 0xffff);
     auto it = std::find_if(subtitleBatches.begin(), subtitleBatches.end(),
@@ -1163,6 +1469,8 @@ void Playback::onSetPropertyReply(const mpv_event *ev) {
         LOG_W("player", "subtitle selection rejected: %d (%s)", ev->error, mpv_error_string(ev->error));
     } else if (ev->reply_userdata == REPLY_FRAMEDROP) {
         LOG_W("player", "frame dropping rejected: %d (%s)", ev->error, mpv_error_string(ev->error));
+    } else if (ev->reply_userdata == REPLY_BUFFER) {
+        LOG_W("buffer", "buffer option rejected: %d (%s)", ev->error, mpv_error_string(ev->error));
     }
 }
 
@@ -1212,6 +1520,8 @@ void Playback::fail(PlaybackError e, const std::string &message, const std::stri
         return;  // keep the first, most specific error
     }
     st = PlaybackState::Error;
+    enhance::Control::get().setLargeSource(false);   // NATIVE6: as at the end
+    enhance::Control::get().setSourceSizeChecked(false);
     err = e;
     errMsg = message;
     errDetail = redact::urlsToOrigins(detail);
@@ -1343,6 +1653,14 @@ void Playback::onPreloaded(uint64_t id) {
             }
             applyAudioChain(0, "file");
         }
+        // NATIVE6: the demuxer's picture size (before any picture is decoded): a source larger than 1080p is known
+        // before the graphics processor's drawing would open for it (none said: its first picture tells, as before)
+        if (demuxWidth > 0 && demuxHeight > 0) {
+            enhance::Control::get().setLargeSource(demuxWidth > 1920 || demuxHeight > 1088);
+        }
+        enhance::Control::get().setSourceSizeChecked(true);
+        LOG_I("player", "picture size from the demuxer: %s", demuxWidth > 0 && demuxHeight > 0
+              ? diag::format("%dx%d", demuxWidth, demuxHeight).c_str() : "not said (known with the first picture)");
         if (hls && startAt > 0) {
             const int res = mpv_set_property_string(h, "start", "none");
             LOG_I("player", "HLS: opened at its start, %.3f s follows: %d (%s)", startAt, res, mpv_error_string(res));
@@ -1381,6 +1699,12 @@ void Playback::update(double t) {
         return;
     }
     handleEvents();
+#if V7_SMART_AUDIO
+    smartAudioUpdate();
+    if (probeOn) {
+        probeRequest();
+    }
+#endif
 
     // NG20: the picture is not held back for long (player/colour_plan.h)
     if (colour.waiting && now - colour.waitingSince >= COLOUR_WAIT_MAX) {
@@ -1395,7 +1719,8 @@ void Playback::update(double t) {
         const bool ready = pictureReady();
         if (st != PlaybackState::Buffering) {
             colour.holdSince = -1;   // closed, failed or ended meanwhile
-        } else if (ready || now - colour.holdSince >= COLOUR_HOLD_MAX) {
+        } else if (ready || now - colour.holdSince >= (colour.plan.fit || colour.plan.cpuFit ? COLOUR_HOLD_FIT_MAX
+                                                                                            : COLOUR_HOLD_MAX)) {
             LOG_I("player", "colour: started %.2f s after loading%s", now - colour.holdSince,
                   ready ? ", its picture ready" : ": its picture not ready yet (started as before)");
             colour.holdSince = -1;
@@ -1436,6 +1761,10 @@ void Playback::update(double t) {
         LOG_W("player", "%s", held.c_str());
     }
 
+    if (st == PlaybackState::Paused && now - lastStats >= 1   // §8: the buffered ranges while paused (1 a second)
+        && stats.request(mpv->getHandle(), false, now)) {
+        lastStats = now;
+    }
     if (st == PlaybackState::Buffering || st == PlaybackState::Playing) {
         if (now - lastStats >= 0.25   // progress / cache state for stall detection
             && stats.request(mpv->getHandle(), tracks::selected(trackItems, tracks::Kind::Subtitle) != nullptr, now)) {
@@ -1462,10 +1791,21 @@ void Playback::handleEvents() {
                 onProperty((mpv_event_property *) ev->data);
                 break;
             case MPV_EVENT_GET_PROPERTY_REPLY:
+#if V7_SMART_AUDIO
+                if (ev->reply_userdata & REPLY_PROBE) {
+                    onProbeReply(ev);   // Validation only
+                    break;
+                }
+#endif
                 if (ev->reply_userdata & REPLY_TRACKS) {
                     onTracksReply(ev);   // NG19-FIX1
-                } else if (stats.reply(ev) && (st == PlaybackState::Buffering || st == PlaybackState::Playing)) {
-                    applyStats();
+                } else if (stats.reply(ev)) {
+                    if (st == PlaybackState::Buffering || st == PlaybackState::Playing) {
+                        applyStats();
+                        applyBuffering(stats.values());
+                    } else if (st == PlaybackState::Paused && stats.values().cache) {
+                        si.cache = *stats.values().cache;   // §8: the buffer still fills while paused
+                    }
                 }
                 break;
             case MPV_EVENT_COMMAND_REPLY:
@@ -1566,6 +1906,17 @@ void Playback::setDecoder(const std::string &current) {
 
 void Playback::applyStats() {
     const StatValues &v = stats.values();
+    // NATIVE5: Dolby Vision, once the demuxer has seen the video's first packets (an atomic read)
+    if (const int dv = v7_dovi_state(); dv != si.dolbyVision) {
+        si.dolbyVision = dv;
+        enhance::Control::get().setRestorableSource(sourceRestorable());
+        if (dv > 0) {
+            LOG_I("player", "Dolby Vision: %s", dovi::summary(dv));
+        }
+        if (colour.in.known()) {
+            colourReplan("dolby vision");
+        }
+    }
     // mpv sends no change event for these when they change or stay the same across files (hwdec-current only with a
     // new video format, current-ao not at all while the output stays open), so they are asked for as well
     if (v.hwdec) {
@@ -1631,6 +1982,13 @@ void Playback::applyStats() {
         }
         countedDrops = si.droppedFrames;
     }
+#if V7_NATIVE
+    // NATIVE5-FIX4: 4K's smoothing went back to Original for the rest of the video (enhance::Control::motionGivesWay):
+    // the filter comes out, and mpv's frame dropping follows the plan (decoder+vo), as when smoothing is not allowed
+    if (session.active && largeSource() && processing() != enhanceApplied) {
+        colourReplan("4K smoothing back to Original");
+    }
+#endif
     si.decoderDrops = (long long) v.decoderDrops.value_or(si.decoderDrops);
     si.videoBitrate = v.videoBitrate.value_or(si.videoBitrate);
     // A missing sample, for example during demuxer recovery, is no evidence
@@ -1700,6 +2058,9 @@ void Playback::applyStats() {
           si.maxAvSyncMs, si.avSyncSamples, si.audioClockAdvanced, session.subsVisibleSeconds>0);
         // NG28FIX1K2: media time and the sound output against real time (0 = not measured yet)
         const audiowatch::Feed f = audiowatch::feed();
+#if V7_NATIVE
+        LOG_I("native", "%s", native::screen::summary().c_str());
+#endif
         LOG_I("player", "HW1_REALTIME last=%.3f all=%.3f worst=%.3f windows=%u slow=%u audio_fed=%.3f audio_late=%llu "
                         "audio_late_ms=%.0f audio_worst_ms=%.1f audio_slow_fills=%llu audio_worst_fill_ms=%.1f",
               si.realtime, si.realtimeAll, si.realtimeWorst, si.realtimeWindows, si.realtimeSlow, si.audioFed, f.late,
@@ -1714,6 +2075,11 @@ void Playback::watchRealtime() {
     if (t.starts != rt.threadStarts) {
         rt.threadStarts = t.starts;
         LOG_I("player", "sound thread: %s", audiowatch::describe(t).c_str());
+    }
+    // NEXT4 §5: the true-peak output stage (player/tp_output.h), every 30 s while it is on
+    if (tpout::global().enabled() && st == PlaybackState::Playing && now >= tpLogAt) {
+        tpLogAt = now + 30;
+        LOG_I("player", "%s", tpout::describe(tpout::global().stats()).c_str());
     }
     // Windows of steady playback: playing, not waiting for the network, 3 s after a start, a seek or a jump (calmSince).
     // The position comes with this reply (applyStats), so both ends are read the same way.
@@ -1742,6 +2108,7 @@ void Playback::watchRealtime() {
     si.realtimeSlow += share < StreamInfo::REALTIME_SLOW;
     rt.wall += wall;
     rt.advance += advance;
+    enhance::Control::get().noteRealtime(share, clockx::monotonic());   // NATIVE5-FIX4: 4K smoothing's guard
     si.realtimeAll = rt.advance / rt.wall;
     const audiowatch::Feed feed = audiowatch::feed();
     const double fed = audiowatch::fedShare(rt.feed, feed);
@@ -1870,6 +2237,14 @@ void Playback::endSessionDiagnostics() {
                   e.stepMs[enhance::STEP_QUARTER], e.stepMs[enhance::STEP_HALF], e.stepMs[enhance::STEP_REVERSE],
                   e.stepMs[enhance::STEP_REFINE], e.stepMs[enhance::STEP_VECTORS], e.stepMs[enhance::STEP_BLOCKS],
                   e.stepMs[enhance::STEP_PICTURE]);
+            // NATIVE5-FIX3: each pair's engine and 4K's give-way, also for the owner's own playback (FIX2's diagnostics
+            // could not tell how much Selection made)
+            LOG_I("player", "session motion engine: Selection %llu pairs, NATIVE4 %llu stepped down (%llu steps), %llu "
+                            "at their deadline; %llu probes (%llu late); smoothing gave way %llu time(s) (larger than "
+                            "1080p)", (unsigned long long) e.selectionPairs, (unsigned long long) e.lightPairs,
+                  (unsigned long long) e.motionStepDowns, (unsigned long long) e.deadlinePairs,
+                  (unsigned long long) e.selectProbes, (unsigned long long) e.selectProbesLate,
+                  (unsigned long long) e.motionYields);
         }
     }
 #ifdef PS4IPTV_HWDEC_VALIDATED
@@ -2188,6 +2563,251 @@ void Playback::onEndFile(const mpv_event_end_file *ef) {
         return;
     }
     st = PlaybackState::Ended;
+    enhance::Control::get().setLargeSource(false);   // NATIVE6: the next video's size is not known yet
+    enhance::Control::get().setSourceSizeChecked(false);
     LOG_I("player", "stream ended (%s) after %.1fs", ef->reason == MPV_END_FILE_REASON_EOF ? "EOF" : "stop",
           si.position);
 }
+
+#if V7_SMART_AUDIO
+void Playback::setSmartAudio(bool on) {
+    if (on == smartAudio) {
+        return;
+    }
+    smartAudio = on;
+    smartaudio::Matcher::get().setEnabled(on);
+    if (!on) {
+        dubStarted = false;   // switched on again: the dubs are looked at again
+    }
+}
+
+void Playback::dubAdded(int error) {
+    dubAddPending = false;
+    if (error < 0) {
+        LOG_W("audio", "matched dub not accepted by mpv: %d (%s)", error, mpv_error_string(error));
+        return;
+    }
+    std::set<int> known;
+    for (const auto &t: trackItems) {
+        if (t.kind == tracks::Kind::Audio) {
+            known.insert(t.id);
+        }
+    }
+    readTracks(false);
+    for (const auto &t: trackItems) {
+        if (t.kind == tracks::Kind::Audio && t.external && !known.count(t.id)) {
+            dubOffsets[t.id] = dubPendingOffset;
+            LOG_I("audio", "matched dub added as audio track %d (offset %+.3f s); the film's own sound still plays", t.id,
+                  dubPendingOffset);
+        }
+    }
+}
+
+void Playback::smartAudioUpdate() {
+    if (smartAudio) {
+        // playback pressure and demanding content (the matching's share of one core: src/sync/governor.h).
+        // NEXT1-FIX1: the drops of a file's start are not pressure. Every film of the NEXT1 console run dropped one
+        // picture at its first frame (HW1_PLAYBACK drops=1 at 0.02 s) and the count was never set back between files,
+        // so each film began with a 20 s pause of the matching (smart_audio.cpp pace: calmAfterPressure): 12.5 s of
+        // processor at 30 % of a core is 42 s, the console measured 62.6 s (audio-dub-verified, -minus, -cut). The
+        // count now starts again with each file and takes what falls in its first SMART_START_GRACE s as given.
+        constexpr double SMART_START_GRACE = 2.0;   // s after the first picture
+        if (firstFrameAt < 0 || now - firstFrameAt < SMART_START_GRACE || si.droppedFrames < smartDrops) {
+            smartDrops = si.droppedFrames;   // before or at the start, or a new file's count
+        } else if (si.droppedFrames > smartDrops) {
+            smartaudio::Matcher::get().pressure();
+            LOG_I("audio", "background matching: %lld picture(s) dropped at %.1f s: it pauses for a calm period",
+                  si.droppedFrames - smartDrops, si.position);
+            smartDrops = si.droppedFrames;
+        }
+        // demanding: above 1920x1088 (the player's own 4K rule; scope 4K films are 3840x1600) or 1080p above 30 fps;
+        // light while the PS4 hardware decoder makes the picture, paused while nothing plays
+        const long long pixels = (long long) si.width * si.height;
+        const bool heavy = pixels > 1920LL * 1088 || (pixels >= 1920LL * 1080 && si.fps > 30.5);
+        const int load = st == PlaybackState::Paused ? 0 : heavy ? 3 : si.ps4HardwareDecoder() ? 1 : 2;
+        smartaudio::Matcher::get().setLoad(load);
+    }
+    if (!smartAudio || localFile.empty()
+        || (st != PlaybackState::Playing && st != PlaybackState::Paused && st != PlaybackState::Buffering)) {
+        return;
+    }
+    smartaudio::Matcher &matcher = smartaudio::Matcher::get();
+    mpv_handle *h = mpv->getHandle();
+    if (!dubStarted && st == PlaybackState::Playing) {
+        dubStarted = true;
+        int64_t stream = -1;
+        if (mpv_get_property(h, "current-tracks/audio/ff-index", MPV_FORMAT_INT64, &stream) < 0) {
+            stream = -1;   // the file's default sound
+        }
+        matcher.start(localFile, (int) stream);
+    }
+    std::string path, lang;
+    double offset = 0;
+    if (!dubAddPending && matcher.takeVerified(path, offset, lang)) {
+        const size_t slash = path.find_last_of('/');
+        const std::string title = i18n::tr("player.dub_matched", {path.substr(slash + 1), diag::format("%+.2f", offset)});
+        const char *cmd[] = {"audio-add", path.c_str(), "auto", title.c_str(), lang.c_str(), nullptr};
+        const int res = mpv_command_async(h, SMART_DUB_REPLY, cmd);
+        if (res >= 0) {
+            dubAddPending = true;
+            dubPendingOffset = offset;
+        }
+    }
+    // NEXT1-FIX1: a switch into a dub that waited for the dub's sound to begin
+    if (dubSwitchPending > 0 && dubOffsets.count(dubSwitchPending) && st == PlaybackState::Playing
+        && dubSwitchReady(dubSwitchPending)) {
+        const int id = dubSwitchPending;
+        LOG_I("audio", "the matched dub's sound begins (film %.2f s): switching now", si.position);
+        selectAudio(id);
+    }
+    if (dubOffsets.empty() && !dubDelayActive) {
+        return;
+    }
+    // a track change that did not come through selectAudio (mpv's own choice): the delay follows here
+    const tracks::Track *a = tracks::selected(trackItems, tracks::Kind::Audio);
+    dubDelayFor(a != nullptr ? a->id : -1);
+}
+
+void Playback::dubDelayFor(int audioId) {
+    // a track change that did not come through selectAudio (mpv's own choice): the delay follows on its own
+    const std::string delay = dubDelayCommand(audioId);
+    if (!delay.empty()) {
+        dubDelayDone(audioId, mpv_command_string(mpv->getHandle(), delay.c_str()));
+    }
+}
+
+// NEXT1-FIX1: the film time at which a matched dub's sound begins: dub time = film time + offset, and mpv plays the
+// dub at film time minus its audio delay (the user's own included), so the dub's second 0 is at film time = delay
+double Playback::dubSoundStart(int audioId) const {
+    const auto it = dubOffsets.find(audioId);
+    return it == dubOffsets.end() ? 0.0 : audioDelay / 1000.0 - it->second;
+}
+
+// NEXT1-FIX1: true when the switch into this dub may happen now. Before the dub's sound begins (a negative offset near
+// the film's start: audio-dub-delay's -1 s dub switched at 0.17 s) mpv 0.34.1 opens the dub, finds its first sound
+// after the picture and does not recover cleanly mid-playback (audio.c: the sound's start is only held back at a
+// restart): the console showed A/V 638 ms and the desync warning, the host 688 ms; switched 0.25 s after the dub's
+// sound begins: 1.8 ms (tests/next1fix1/dubswitch.cpp). A position not known yet waits too.
+bool Playback::dubSwitchReady(int audioId) const {
+    constexpr double MARGIN = 0.25;   // s of the dub's sound before the switch
+    if (si.position < 0 || (st != PlaybackState::Playing && st != PlaybackState::Paused)) {
+        return false;
+    }
+    return si.position - dubSoundStart(audioId) >= MARGIN;
+}
+
+std::string Playback::dubDelayCommand(int audioId) const {
+    // While a matched dub plays, mpv's audio delay also carries its offset (the dub's time = the film's + offset).
+    // The delay must be in place when mpv opens the dub: mpv places a new external track at the playing position
+    // minus the delay (loadfile.c get_track_seek_offset). SYNC1 set it 0.1 s after the track: the console showed 12 s
+    // of slow playback and A/V 4.3 s. SYNC1-FIX1 set it just before the track, in a separate call: a delay change
+    // moves the PLAYING track's A/V clock at once (command.c: mpctx->delay += new - old), so between the two calls
+    // the old track played at the new delay; SYNC1VAL's console run showed mpv's "Audio/Video desynchronisation" at
+    // the switch back to the film and a slow second after the switch to the dub. Host, the console's mpv 0.34.1 with
+    // 5 ms between the calls (build/v7-next-work/evidence/switch-order): A/V 2.4 s and a warning back from a +2.47 s
+    // dub, 0.95 s, a warning and 2 dropped pictures into a -1.03 s dub; as one command list: at most one picture
+    // (42 ms), no warning, no drop, 12 of 12 switches. (aid=no in between was also clean but closes the sound output.)
+    // Returns the command ("" when the delay stays).
+    if (dubOffsets.empty() && !dubDelayActive) {
+        return "";
+    }
+    const auto it = dubOffsets.find(audioId);
+    const bool dub = it != dubOffsets.end();
+    const double want = audioDelay / 1000.0 - (dub ? it->second : 0.0);
+    if (dub == dubDelayActive && want == dubAppliedDelay) {
+        return "";
+    }
+    return "no-osd set audio-delay " + mpvDelay(want);
+}
+
+void Playback::dubDelayDone(int audioId, int res) {
+    const auto it = dubOffsets.find(audioId);
+    const bool dub = it != dubOffsets.end();
+    const double shift = dub ? it->second : 0.0;
+    const double want = audioDelay / 1000.0 - shift;
+    LOG_I("audio", "audio delay %.3f s for %s (track %d): %d (%s)", want, dub ? "the matched dub" : "the film's own sound",
+          audioId, res, mpv_error_string(res));
+    if (res < 0) {
+        return;   // asked again at the next change or update
+    }
+    dubDelayActive = dub;
+    dubShift = shift;
+    dubAppliedDelay = want;
+}
+
+// ------------------------------------------------ EXPERIMENTAL Validation's probe (never on in playback)
+
+void Playback::probeSync(bool on) {
+    probeOn = on;
+    probe = SyncProbe();
+    probeValueSerial++;   // answers on their way belong to the probe before
+    probeValueOpen = 0;
+    probeValueAt = -1;
+}
+
+void Playback::probeRequest() {
+    if (st != PlaybackState::Playing && st != PlaybackState::Buffering && st != PlaybackState::Paused) {
+        return;
+    }
+    mpv_handle *h = mpv->getHandle();
+    if (probeValueOpen > 0 && now - probeValueAt > 2) {
+        probe.lost++;
+        probeValueSerial++;
+        probeValueOpen = 0;
+    }
+    if (probeValueOpen == 0 && now - probeValueAt >= 0.25) {
+        struct Q { const char *name; mpv_format format; };
+        static const Q VALUES[] = {{"sub-speed", MPV_FORMAT_DOUBLE}, {"sub-delay", MPV_FORMAT_DOUBLE},
+                                   {"audio-delay", MPV_FORMAT_DOUBLE}, {"avsync", MPV_FORMAT_DOUBLE},
+                                   {"speed", MPV_FORMAT_DOUBLE}, {"current-tracks/audio/id", MPV_FORMAT_INT64},
+                                   {"current-tracks/sub/id", MPV_FORMAT_INT64}, {"playback-time", MPV_FORMAT_DOUBLE}};
+        probeValueSerial++;
+        probeValueAt = now;
+        for (int q = 0; q < 8; q++) {
+            if (mpv_get_property_async(h, REPLY_PROBE | probeValueSerial << 8 | (uint64_t) q, VALUES[q].name,
+                                       VALUES[q].format) >= 0) {
+                probeValueOpen++;
+            }
+        }
+    }
+}
+
+void Playback::onProbeReply(const mpv_event *ev) {
+    const uint64_t id = ev->reply_userdata & ~REPLY_PROBE;
+    const uint64_t serial = id >> 8;
+    const int q = (int) (id & 0xff);
+    if (serial != probeValueSerial || probeValueOpen <= 0) {
+        return;   // an old question's answer
+    }
+    const auto *prop = (const mpv_event_property *) ev->data;
+    const bool ok = ev->error >= 0 && prop != nullptr && prop->data != nullptr;
+    const double d = ok && prop->format == MPV_FORMAT_DOUBLE ? *(const double *) prop->data : NAN;
+    // a track question mpv cannot answer (no track of that kind selected) says none
+    const int64_t n = ok && prop->format == MPV_FORMAT_INT64 ? *(const int64_t *) prop->data : -1;
+    switch (q) {
+        case 0: if (std::isfinite(d)) probe.subSpeed = d; break;
+        case 1: if (std::isfinite(d)) probe.subDelay = d; break;
+        case 2: if (std::isfinite(d)) probe.audioDelay = d - PATH_DELAY; break;   // (without the screen's part)
+        case 3:
+            if (std::isfinite(d)) {
+                const double ms = std::fabs(d) * 1000;
+                probe.avMaxMs = std::max(probe.avMaxMs, ms);
+                probe.avSamples++;
+                probe.avOver80 += ms > 80;
+            }
+            break;
+        case 4: if (std::isfinite(d)) probe.speed = d; break;
+        case 5:
+            probe.aid = n;
+            probe.aidSamples[(long long) n]++;
+            break;
+        case 6: probe.sid = n; break;
+        case 7: if (std::isfinite(d)) probe.position = d; break;
+        default: break;
+    }
+    if (--probeValueOpen == 0) {
+        probe.values++;
+        probe.known = true;
+    }
+}
+#endif

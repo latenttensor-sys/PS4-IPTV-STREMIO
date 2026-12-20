@@ -8,6 +8,8 @@
 #include "../enhance/motion.h"
 #include "../enhance/presets.h"
 #include "../enhance/task_pool.h"
+#include "../gpu/console_check.h"
+#include "../gpu/gpu_gate.h"
 #include "gpu_bench.h"
 #include "speed_bench.h"
 
@@ -19,11 +21,18 @@ namespace bench {
 
         constexpr int SOFTWARE_THREADS = 6, COMPARED = 120;   // pictures per file
 
+        // NATIVE5-FIX2: as long as the text is (NATIVE5-FIX1 cut a step's detail at 400 characters)
         template<typename... Args>
         std::string format(const char *f, Args... args) {
-            char b[400];
-            snprintf(b, sizeof(b), f, args...);
-            return b;
+            char b[512];
+            const int n = snprintf(b, sizeof(b), f, args...);
+            if (n < (int) sizeof(b)) {
+                return n < 0 ? std::string() : std::string(b, (size_t) n);
+            }
+            std::string out((size_t) n + 1, '\0');
+            snprintf(&out[0], out.size(), f, args...);
+            out.resize((size_t) n);
+            return out;
         }
 
         std::string plain(const char *text) { return text; }
@@ -166,8 +175,10 @@ namespace bench {
         // -0.27; NG18-FIX3's pixels a0fe531041c172f0
         // NG18-FIX5 (small-object rule, motion.cpp SMALL_MAP): 31.77 dB, grid -0.27; NG18-FIX4's pixels 18a5d427d997fa8a
         // NG22 (thin-line rule judged on shape in light pairs): 31.82 dB, grid -0.27; NG18-FIX5's pixels 18d0be856c5e1dae
+        // NATIVE5 (Selection, then its dealias step for repeating patterns): 32.57 dB, grid -0.27 (Selection alone 32.63,
+        // pixels fa0c50b6279dc18d); NG22's pixels cde8b4d75f4b513c
         constexpr QualityCase QUALITY_CASES[] = {
-                {media::FILM, 30, enhance::PLAYBACK_QUALITY, 31.67, -0.10, 0xcde8b4d75f4b513cull},
+                {media::FILM, 30, enhance::PLAYBACK_QUALITY, 31.67, -0.10, 0x36c92f4986520144ull},
         };
         constexpr int QUALITY_PICTURES = 9;   // 4 drawn between real ones
     }
@@ -239,10 +250,13 @@ namespace bench {
         // pixels ea546c00 / d4477e2d / fb167843.
         // NG18-FIX5 (small-object rule, the floors kept): 32.21 / 31.16 / 28.28 dB, 0.44 / 0.65 / 0.80 % broken;
         // NG18-FIX4's pixels 0d6e2002 / 4bf0f8db / 939b07e7.
+        // NATIVE5 (Selection and its dealias step, the floors kept): 32.98 / 31.22 / 28.25 dB, +11.29 / +8.46 / +6.01 dB,
+        // 0.36 / 0.63 / 0.81 % broken, detail 0.941 / 0.935 / 0.961; Selection alone 28.29 dB at 10 s, pixels 5b70f263 /
+        // d6eab616 / 8fdb9ea3; NG22's pixels 5508f1aa / d9a3ca49 / e9a30dea.
         constexpr ReferenceCase REFERENCE_CASES[] = {
-                {2.0, 31.77, 5, 0.015, 0.88, 30, 0x5508f1aa0ae5a8f6ull},
-                {5.0, 30.76, 5, 0.015, 0.88, 30, 0xd9a3ca4934462892ull},
-                {10.0, 27.81, 5, 0.015, 0.88, 30, 0xe9a30dea114a85d3ull},
+                {2.0, 31.77, 5, 0.015, 0.88, 30, 0x864c6677fe908ceeull},
+                {5.0, 30.76, 5, 0.015, 0.88, 30, 0xf33f55edc6cd9ba6ull},
+                {10.0, 27.81, 5, 0.015, 0.88, 30, 0xc3ea1febe668809cull},
         };
         constexpr int REFERENCE_PICTURES = 17;               // 8 drawn between real ones
         constexpr int CAPTION_FROM = 1080 - 140, CAPTION_TO = 1080 - 50;   // the caption that never moves
@@ -311,10 +325,15 @@ namespace bench {
             double start;            // seconds
             uint64_t hashNg16, hashNg17;
         };
+        // NATIVE5 (Selection): NG17's rules shape NATIVE4's choice, which Selection replaces, so both rule sets now make
+        // the same pictures where a pair is made: rain 23.09 dB (3.3 % broken), lights 31.51 dB (NG22: 31.64),
+        // whitewater 21.03 dB (NG16's rules still make no picture there: their cut test runs before the choice); with
+        // the dealias step. Selection alone: fa7ab283 / d3cadee4 / 49e6c1a5.
+        // NG22's pixels: rain 67553e64 / 81bd9b0c, lights d7fa48bc / e9b4aea0, whitewater 718df8d1.
         constexpr Ng17Case NG17_CASES[] = {
-                {media::NG17_RAIN_50, 2, 0x67553e64a3149466ull, 0x81bd9b0c4e8901ebull},
-                {media::NG17_NEON_50, 4, 0xd7fa48bcb46b0cd3ull, 0xe9b4aea00b24266aull},
-                {media::NG17_WATER, 3, 0, 0x718df8d1b7148d3aull},
+                {media::NG17_RAIN_50, 2, 0xe21b9a9c216ae186ull, 0xe21b9a9c216ae186ull},
+                {media::NG17_NEON_50, 4, 0x1f065dee10a6ff8bull, 0x1f065dee10a6ff8bull},
+                {media::NG17_WATER, 3, 0, 0x0e9e70b144db3fbcull},
         };
         constexpr int NG17_PICTURES = 17;   // 8 made between real ones
         constexpr double NG17_TOLERANCE = 0.2;   // dB the NG17 rules may lose against the NG16 rules on one case
@@ -368,6 +387,43 @@ namespace bench {
         if (out.state == State::Passed && different > 0) {
             out.state = State::Warning;
         }
+        return out;
+    }
+
+    Outcome gpuAutoCheck(Context &c) {
+        gpu::Device *device = c.gpu ? c.gpu : gpu::systemDevice();
+        if (device == nullptr) {
+            return skipped("there is no graphics processor to use here");
+        }
+        gpu::Painter painter(*device);
+        gpu::FramePool testPool;
+        painter.setFramePool(c.gpu ? &testPool : &gpu::FramePool::shared());
+        std::atomic<bool> stop{false};
+        const gpu::consolecheck::Outcome o = gpu::consolecheck::run(painter, c.cancel ? *c.cancel : stop);
+        say(c, "the check as an untested console runs it: " + gpu::consolecheck::describe(o));
+        if (stopped(c)) {
+            return skipped("stopped");
+        }
+        // the gate with that result, for a console it never opened by itself (12.50, base PS4)
+        const gpugate::Console untested{"12.50", false};
+        const std::string build = "native6-validation";
+        const gpugate::Decision before = gpugate::decide(untested, gpugate::Record(), build, false);
+        const gpugate::Record record = gpu::consolecheck::record(o, build, untested);
+        const gpugate::Record back = gpugate::Record::parse(record.text());
+        const gpugate::Decision after = gpugate::decide(untested, back, build, false);
+        say(c, "12.50 before: " + gpugate::describe(untested, before) + "; after: " + gpugate::describe(untested, after));
+        Outcome out;
+        out.text = gpu::consolecheck::describe(o) + "; untested console: " + (after.open ? "open" : "closed")
+                   + (after.open && !after.motion ? ", motion search on the processor" : "")
+                   + (after.open && !after.restoration ? ", restoration on the processor" : "");
+        const bool gateRight = !before.open && before.autoCheck && back.valid() && after.open == o.passed
+                               && after.motion == (o.passed && !o.motionFailed)
+                               && after.restoration == (o.passed && !o.restorationFailed) && !after.autoCheck;
+        if (!gateRight) {
+            out.text = "the gate did not follow the check: " + out.text;
+            return out;
+        }
+        out.state = o.passed && !o.motionFailed && !o.restorationFailed ? State::Passed : State::Failed;
         return out;
     }
 
@@ -686,6 +742,74 @@ namespace bench {
         if (p.askedGpu) {
             o.text += format(", GPU drew %llu, searched %llu of %llu pairs", p.drawnByGpu, p.searchedByGpu, p.searched);
         }
+        if (p.engineStepDowns > 0) {
+            o.text += format(", motion engine stepped down %llu times", p.engineStepDowns);
+        }
+        const unsigned long long enginePairs = p.selectionPairs + p.lightPairs + p.deadlinePairs + p.gatePairs;
+        if (enginePairs > 0) {   // NATIVE5-FIX2: each pair's engine
+            o.text += format(", Selection made %llu of %llu pairs (%.1f %%; NATIVE4 %llu stepped down, %llu at their "
+                             "deadline, %llu by the film gate)", p.selectionPairs, enginePairs,
+                             100.0 * (double) p.selectionPairs / (double) enginePairs, p.lightPairs, p.deadlinePairs,
+                             p.gatePairs);
+            if (p.selectProbes > 0) {   // NATIVE5-FIX3
+                o.text += format(" (%llu probes, %llu late)", p.selectProbes, p.selectProbesLate);
+            }
+        }
+        if (!p.gateWhy.empty()) {   // NATIVE5-FIX4
+            o.text += format(", film gate: admitted %llu, gave way %llu (%s)", p.gateAdmissions, p.gateDemotions,
+                             p.gateWhy.c_str());
+        }
+        if (p.askedSmooth && p.graceMisses > 0) {   // NATIVE5-FIX4: part of `missed`, judged with it
+            o.text += format(", %llu of the missed in the start/seek grace", p.graceMisses);
+        }
+        if (p.workerLoad >= 0) {   // NATIVE5-FIX4: the cost to the others
+            o.text += format(", motion workers %.0f %%", 100 * p.workerLoad);
+        }
+        if (p.gpuSearchP50 > 0) {
+            o.text += format(", GPU search ms p50 %.1f p95 %.1f (queue p50 %.1f p95 %.1f)", p.gpuSearchP50,
+                             p.gpuSearchP95, p.gpuQueueP50, p.gpuQueueP95);
+        }
+        if (p.lastOf3 > 0) {   // NATIVE5-FIX6
+            o.text += format(", last of 3: %llu drawn, %llu late (inputs late %llu, waited %llu), margin ms p5 %.1f p50 "
+                             "%.1f", p.lastOf3, p.lastOf3Late, p.lastOf3InputsLate, p.lastOf3Waited, p.lastOf3MarginP5,
+                             p.lastOf3MarginP50);
+        }
+        if (p.missedLastOf3 + p.missedOther > 0) {
+            o.text += format(", first missed at the last of 3 %llu, elsewhere %llu", p.missedLastOf3, p.missedOther);
+        }
+        if (p.readyPairs >= 0) {
+            o.text += format(", ready pairs %.1f", p.readyPairs);
+        }
+        if (p.drawFirst) {   // NATIVE5-FIX6's candidate (rejected): only an engineering step runs it
+            o.text += format(", drawing first (search waited %llu, restoration %llu times)", p.searchGaveWay,
+                             p.restoreGaveWay);
+        }
+        if (p.fix5Lookahead) {   // NATIVE6 A/B
+            o.text += ", NATIVE5-FIX5's room and frame pool";
+        }
+        if (p.gpuDrawMsPerS >= 0 || p.gpuSearchMsPerS >= 0 || p.gpuRestoreMsPerS >= 0) {   // NATIVE5-FIX5
+            const double draw = std::max(0.0, p.gpuDrawMsPerS), search = std::max(0.0, p.gpuSearchMsPerS),
+                         restore = std::max(0.0, p.gpuRestoreMsPerS);
+            o.text += format(", GPU busy %.0f %% by its own clock (drawing %.0f, search %.0f, restoration %.0f ms a second)",
+                             (draw + search + restore) / 10, draw, search, restore);
+        }
+        if (p.motionYields > 0) {   // NATIVE5-FIX3
+            o.text += format(", smoothing gave way %llu times (larger than 1080p)", p.motionYields);
+        }
+        if (p.largeFellBack) {   // NATIVE5-FIX4: why
+            o.text += format(", back to Original for the rest of the video (missed %llu, mpv drops %llu, slower than "
+                             "real time %llu)", p.yieldsMissed, p.yieldsDrops, p.yieldsSlow);
+        } else if (p.largeOriginal) {
+            o.text += ", larger than 1080p: Original (motion smoothing for 4K off)";
+        }
+        if (p.decoderSkips) {
+            o.text += ", frame dropping decoder+vo";
+        }
+        if (p.autoSourceLeft) {
+            o.text += format(", restoration Auto: source left as it is (%llu restored)", p.restored);
+        } else if (p.autoRestore) {
+            o.text += format(", restoration Auto (gave way %llu times)", p.restoreYields);
+        }
         if (p.askedRestore) {
             o.text += format(", restored %llu of %llu", p.restored, p.restored + p.unrestored + p.clean);
             if (p.clean > 0) {
@@ -743,6 +867,19 @@ namespace bench {
             why = "no picture was restored";
         } else if (p.askedRestore && p.unrestored > 0) {
             why = format("%llu pictures were shown without restoration", p.unrestored);   // every one, or none
+        } else if (p.askedSmooth && p.motionYields > 0) {
+            // NATIVE5-FIX3: even NATIVE4's engine missed pictures of this large source, so it played at its own rate
+            why = format("motion smoothing gave way %llu times", p.motionYields);
+        } else if (p.askedSmooth && p.engineStepDowns > 0) {
+            // NATIVE5-FIX1: the lighter engine kept the pictures on time, but Selection did not keep up
+            why = format("the motion engine stepped down %llu times", p.engineStepDowns);
+        } else if (p.askedSmooth && (double) p.deadlinePairs > (double) enginePairs * MAX_DEADLINE_PAIRS) {
+            // NATIVE5-FIX2: NATIVE4 made more than a few of the pairs because Selection would have been late
+            why = format("Selection was too late for %llu of %llu pairs", p.deadlinePairs, enginePairs);
+        } else if (p.askedRestore && p.restoreYields > 0) {
+            why = format("restoration (Auto) gave way %llu times", p.restoreYields);   // NATIVE5: pictures went without
+        } else if (p.autoSourceLeft && p.restored > 0) {
+            why = "restoration (Auto) restored a source it leaves as it is";
         }
         o.state = why.empty() ? State::Passed : State::Failed;
         o.text = why.empty() ? o.text : why + ": " + o.text;
@@ -789,10 +926,14 @@ namespace bench {
     Outcome software4k(Context &c) {
         Outcome out;
         unsigned passed = 0, failed = 0, missingFiles = 0;
-        for (const char *name: {media::K4_1600P, media::K4_2160P24, media::K4_DCI, media::K4_HLG_50, media::K4_H264}) {
+        // NATIVE5-FIX4: and the real web 4K film (NATIVE5-FIX3's play-4k-film: 51.8 % of real time Original): its decoding
+        // alone, as the others (optional: its folder may not be on the stick)
+        for (const char *name: {media::K4_1600P, media::K4_2160P24, media::K4_DCI, media::K4_HLG_50, media::K4_H264,
+                                media::FILM_4K}) {
+            const bool film = std::string(name) == media::FILM_4K;
             if (!fs::exists(c.path(name))) {
-                say(c, plain("missing: ") + name);
-                ++missingFiles;
+                say(c, plain(film ? "missing (optional, the real film): " : "missing: ") + name);
+                missingFiles += film ? 0 : 1;
                 continue;
             }
             DecodeRequest r;
@@ -808,8 +949,25 @@ namespace bench {
                           x > 0 ? format(" (%.2f x real time)", x).c_str() : ""));
             if (d.ok()) {
                 ++passed;
-                out.text += format("%s%dx%d %s %.1f fps %.2fx", out.text.empty() ? "" : ", ", d.width, d.height,
-                                   d.codec.c_str(), d.fps(), x);
+                out.text += format("%s%s%dx%d %s %.1f fps %.2fx", out.text.empty() ? "" : ", ", film ? "real film " : "",
+                                   d.width, d.height, d.codec.c_str(), d.fps(), x);
+                if (film && x < 1) {
+                    // NATIVE5-FIX5: the FIX4 console run decoded it at 0.80x (no player can then show every picture):
+                    // how much the loop filter (deblocking, SAO) costs, measured only (never used for playback here)
+                    DecodeRequest fast = r;
+                    fast.skipLoopFilter = SKIP_LOOP_FILTER_ALL;
+                    const DecodeResult f = decode(fast, *c.cancel);
+                    if (stopped(c)) {
+                        return skipped("stopped");
+                    }
+                    const double fx = f.ok() && f.sourceFps > 0 ? f.fps() / f.sourceFps : 0;
+                    say(c, format("software 4K, %s without the loop filter (measurement only): %s%s", name,
+                                  f.ok() ? f.text().c_str() : f.error.c_str(),
+                                  fx > 0 ? format(" (%.2f x real time)", fx).c_str() : ""));
+                    if (f.ok()) {
+                        out.text += format(" (without the loop filter %.1f fps %.2fx)", f.fps(), fx);
+                    }
+                }
             } else {
                 ++failed;
             }

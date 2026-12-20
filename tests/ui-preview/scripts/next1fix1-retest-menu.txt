@@ -1,0 +1,10 @@
+# NEXT1-FIX1 F9: the Validation screen's focused retest scopes (d-pad right: Retest; d-pad left, then right: Smart Audio
+# Retest); only the menus are shown (nothing is started)
+wait 6
+open console-test
+wait 2
+shot 00-validation
+press left 1
+wait 1
+shot 01-smart-audio-menu
+quit

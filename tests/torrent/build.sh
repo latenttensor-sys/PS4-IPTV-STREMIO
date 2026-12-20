@@ -37,7 +37,7 @@ srcs=("$repo/tests/host/test_main.cpp" "$repo/tests/torrent/test_engine.cpp" "$r
       "$s/torrent/mpv_bridge.cpp" "$s/torrent/engine.cpp" "$s/torrent/cache.cpp" "$s/torrent/stream_plan.cpp" "$s/torrent/file_pick.cpp"
       "$s/torrent/magnet.cpp" "$s/app/torrent_download.cpp" "$s/player/subtitle_files.cpp" "$s/player/tracks.cpp" "$s/downloads/download_model.cpp" "$s/core/json.cpp" "$s/core/utf8.cpp" "$s/core/url.cpp" "$s/platform/fs.cpp" "$s/platform/clock.cpp" "$s/platform/log.cpp"
       "$s/platform/redact.cpp" "$s/downloads/part_file.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp"
-      "$s/i18n/strings_tr.cpp")
+      "$s/i18n/strings_tr.cpp" "$s/i18n/strings_es.cpp" "$s/i18n/strings_fr.cpp" "$s/i18n/strings_de.cpp" "$s/i18n/strings_pt.cpp" "$s/i18n/strings_ru.cpp")
 objs=()
 pids=()
 for src in "${srcs[@]}"; do

@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "image.h"
+#include "selection.h"
 
 namespace enhance {
 
@@ -68,10 +69,16 @@ namespace enhance {
         bool overlap = true;      // overlapping blocks where vectors differ
         bool backward = true;     // a search in both directions (else the backward vectors are the forward ones reversed)
         bool broadcast = false;   // keep matching stationary detail and avoid fading unmatched moving detail
+        bool select = false;      // NATIVE5: Selection chooses and draws (selection.h); Quality::High
         int steps = 1;            // refinement steps at 1/4 and 1/2 size
     };
 
     Effort effortOf(Quality q);
+
+    // NATIVE5: whether Quality::High uses Selection (Effort::select). On by default; the classic build (NEXT4's
+    // configuration, without V7_NATIVE) turns it off at its start and keeps NATIVE4's choice.
+    void setSelectionEngine(bool on);
+    bool selectionEngine();
 
     // NG17's two rules: a cut is confirmed at 1/16 size (analyse) and a block's trust is robust to a brightness change
     // and to a few pixels no vector follows (render). On in playback; off only for Validation's before/after
@@ -115,6 +122,9 @@ namespace enhance {
         bool nearIsFrom, overlap, broadcast, halfPixel;
         // paint() adds the seconds this thread only waited (for the other processor) here, if not null
         double *waited = nullptr;
+        const uint8_t *modes = nullptr;   // NATIVE5 (Effort::select): per 8x8 block, MODE_* of selection.h; trust is final
+        // NATIVE5: the graphics processor chooses as well (PictureMaker::selects()): vectors, trust and modes are null
+        SelectWork *select = nullptr;
     };
 
     // Another way to find the vectors of PairMotion::analyse(), such as a graphics processor: exactly the processor's
@@ -153,6 +163,16 @@ namespace enhance {
         virtual void checked(const Job &job, int token, bool same, const std::string &difference) = 0;
     };
 
+    // NATIVE5-FIX6: what this thread's last PictureMaker::paint() waited and took, in seconds (a maker sets it; the
+    // caller resets it before the call): waited for a place, from its first submission to its last one's end (the
+    // work queued before its slices included), and the graphics processor's own clock for it (< 0: not known)
+    struct PaintTiming {
+        bool set = false;
+        double place = 0, sending = 0, own = -1;
+    };
+
+    PaintTiming &lastPaintTiming();   // thread_local
+
     // Another way to draw the picture, such as a graphics processor: exactly the same pixels as the processor's code.
     // Independent of any system. Several threads call it at the same time.
     class PictureMaker {
@@ -176,6 +196,18 @@ namespace enhance {
 
         // NG15: it draws (or checks) pictures now; false once its own guards stopped it (too slow, broken)
         virtual bool drawing() const { return true; }
+
+        // NATIVE5: it also makes Selection::choose()'s choice (jobs with PaintJob::select)
+        virtual bool selects() const { return false; }
+
+        // NATIVE5-FIX1: how near its own guard it is (the guard's measure over its limit; 0: not known yet; 1 or more:
+        // it stops drawing). The motion engine steps down before that (Control::active()).
+        virtual double pressure() const { return 0; }
+
+        // NATIVE5-FIX2: still in its first checks (every picture or search is made by the processor as well and
+        // compared): what it costs then says nothing about the engine's own cost, so the engine does not step down
+        // for it (Control::engine(); the pictures it misses still count everywhere else)
+        virtual bool checking() const { return false; }
     };
 
     class PairMotion {
@@ -200,7 +232,7 @@ namespace enhance {
         // How render() may share the CPU drawing of a picture: split(n, f) calls f(0) .. f(n - 1), on other threads
         // where some are idle, and returns when all have returned (TaskPool::parallel). Empty: all on this thread.
         // Each part draws its own rows; the pixels are the same either way.
-        using Split = std::function<void(int, const std::function<void(int)> &)>;
+        using Split = SplitWork;
 
         void setSplit(Split s) { split = std::move(s); }
 
@@ -225,6 +257,11 @@ namespace enhance {
         int blockRows() const { return rows; }
 
         bool searchedElsewhere() const { return estimatedElsewhere; }   // the last analyse() used its `maker`
+
+        // NATIVE5-FIX2: the last analyse() ran the Selection engine: its stages (Selection::stageSeconds())
+        bool selected() const { return selectedLast; }
+
+        const Selection &selector() const { return selection; }
 
         // The part of the search between the second pass at half size and the full size: the most common small
         // movement, the most common movement, and whether blocks follow the shorter one where a pattern repeats.
@@ -287,6 +324,8 @@ namespace enhance {
         // NG18-FIX5: ... as this picture draws them (render): a still tile a line or ball passes over at its phase is
         // drawn moving (PASS_MAP); the Painter and the GPU's drawing take this one
         std::vector<uint8_t> drawnStill;
+        Selection selection;                 // NATIVE5 (Effort::select)
+        bool selectedLast = false;           // NATIVE5-FIX2: selected()
 
         bool search(int direction, const Plane &a, const Pyramid &aSmall, const Plane &b, const Pyramid &bSmall,
                     const Stop *stop);
@@ -310,6 +349,9 @@ namespace enhance {
                            const Vector &chosen, int &difference) const;
 
         void findPaths(int p256);
+
+        bool renderSelected(const Image &from, const Image &to, double phase, int p256, const Image &out,
+                            const Stop *stop, PictureMaker *maker);
 
         void smoothTrust();
 

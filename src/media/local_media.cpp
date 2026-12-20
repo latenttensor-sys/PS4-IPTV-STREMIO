@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 #include <map>
 
@@ -561,6 +562,86 @@ namespace localmedia {
             return false;
         }
         return parseStreamLink(text, url, error);
+    }
+
+    namespace {
+        uint64_t fnv(const void *data, size_t n, uint64_t h) {
+            const unsigned char *p = (const unsigned char *) data;
+            for (size_t i = 0; i < n; i++) {
+                h ^= p[i];
+                h *= 1099511628211ULL;
+            }
+            return h;
+        }
+    }
+
+    std::string resumeIdOf(const std::string &name, int64_t size, const std::string &head, const std::string &middle) {
+        uint64_t h = 1469598103934665603ULL;
+        h = fnv("V7R1", 4, h);   // i18n-exempt: technical value (the identity's version)
+        h = fnv(name.data(), name.size(), h);
+        h = fnv("\0", 1, h);
+        char sz[24];
+        snprintf(sz, sizeof sz, "%lld", (long long) size);
+        h = fnv(sz, strlen(sz), h);
+        h = fnv("\0", 1, h);
+        h = fnv(head.data(), head.size(), h);
+        h = fnv("\0", 1, h);
+        h = fnv(middle.data(), middle.size(), h);
+        char out[40];
+        snprintf(out, sizeof out, "local:%016llx", (unsigned long long) h);   // i18n-exempt: technical value
+        return out;
+    }
+
+    bool isResumeId(const std::string &id) {
+        if (id.size() != 22 || id.compare(0, 6, "local:") != 0) {   // i18n-exempt: technical value
+            return false;
+        }
+        for (size_t i = 6; i < id.size(); i++) {
+            if (!std::isxdigit((unsigned char) id[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    std::string resumeId(const std::string &path) {
+        const int fd = ::open(path.c_str(), O_RDONLY);
+        if (fd < 0) {
+            return "";
+        }
+        struct stat st{};
+        std::string head, middle;
+        bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+        auto readAt = [fd](off_t at, size_t n, std::string &out) {
+            out.resize(n);
+            size_t got = 0;
+            while (got < n) {
+                const ssize_t r = ::pread(fd, &out[got], n - got, at + (off_t) got);
+                if (r < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (r <= 0) {
+                    break;
+                }
+                got += (size_t) r;
+            }
+            out.resize(got);
+            return got == n;
+        };
+        if (ok) {
+            const int64_t size = (int64_t) st.st_size;
+            const size_t n = (size_t) std::min<int64_t>(size, (int64_t) RESUME_SAMPLE_BYTES);
+            ok = readAt(0, n, head);
+            if (ok && size > 2 * (int64_t) RESUME_SAMPLE_BYTES) {
+                ok = readAt((off_t) (size / 2), RESUME_SAMPLE_BYTES, middle);
+            }
+        }
+        ::close(fd);
+        if (!ok) {
+            return "";
+        }
+        const size_t slash = path.find_last_of('/');
+        return resumeIdOf(slash == std::string::npos ? path : path.substr(slash + 1), (int64_t) st.st_size, head, middle);
     }
 
     std::vector<Entry> prepare(std::vector<Entry> raw, const Formats &formats) {

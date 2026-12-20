@@ -1,6 +1,8 @@
 #include "diag_retention.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <vector>
 
@@ -61,14 +63,40 @@ namespace diagkeep {
         }
 
         // NG17-FIX3: the build before keeps its last evidence (how its last runs ended) across the update
+        // NEXT4 §10: a folder name under <data>/logs/history/ not used yet ("" if none could be found)
+        std::string freeHistoryName(const std::string &history, const std::string &base) {
+            for (int n = 1; n < 1000; n++) {
+                const std::string name = base + (n == 1 ? std::string() : "-" + std::to_string(n));
+                if (!fs::exists(history + name)) return name;
+            }
+            return "";
+        }
+
         void archivePrevious(const std::string &dataDir, const std::string &before, const std::string &build, Result &r) {
             const std::string logs = dataDir + "logs/", keep = logs + PREVIOUS_DIR;
-            fs::ensureDir(keep);
-            for (const fs::Entry &e: fs::listDir(keep)) {   // the archive of the build before that one
-                if (!e.dir) remove(keep + e.name, e.size, r);
+            // NEXT4 §10: the archive of the build before that one is no longer deleted: the whole folder moves to
+            // logs/history/<its build>/ (one rename; nothing is replaced). Only if that fails do its files stay where
+            // they are and the new archive goes in beside them (a file of the same name is then not replaced either).
+            bool cleared = true;
+            if (fs::exists(keep)) {
+                std::string was;
+                fs::readFile(keep + "BUILD.txt", was, 256);
+                while (!was.empty() && (was.back() == '\n' || was.back() == '\r')) was.pop_back();
+                bool safe = !was.empty();
+                for (char c: was) safe = safe && (std::isalnum((unsigned char) c) || c == '-' || c == '_' || c == '.');
+                const std::string history = logs + HISTORY_DIR;
+                fs::ensureDir(history);
+                const std::string name = freeHistoryName(history, safe ? was : std::string("unknown-build"));
+                cleared = !name.empty() && moveTo(logs + std::string(PREVIOUS_DIR).substr(0, std::strlen(PREVIOUS_DIR) - 1),
+                                                  history + name);
+                if (cleared) r.retired++;
             }
+            fs::ensureDir(keep);
+            auto into = [&](const std::string &from, const std::string &name) {
+                return (cleared || !fs::exists(keep + name)) && moveTo(from, keep + name);
+            };
             for (const char *name: {"log.txt", "log.prev.txt", "log.hwdec-crash.txt"}) {
-                if (fs::exists(logs + name) && moveTo(logs + name, keep + name)) r.archived++;
+                if (fs::exists(logs + name) && into(logs + name, name)) r.archived++;
             }
             auto newest = [&](const std::string &dir, bool (*kind)(const std::string &), const std::string &mine, int n) {
                 std::vector<std::string> names;
@@ -78,7 +106,7 @@ namespace diagkeep {
                 }
                 std::sort(names.rbegin(), names.rend());
                 for (size_t i = 0; i < names.size() && (int) i < n; i++) {
-                    if (moveTo(dir + names[i], keep + names[i])) r.archived++;
+                    if (into(dir + names[i], names[i])) r.archived++;
                 }
             };
             newest(logs, isTrace, before.empty() ? "" : "-" + before + "-lifecycle-run", PREVIOUS_RUNS);
@@ -91,7 +119,7 @@ namespace diagkeep {
                         r.archived++;
                     }
                 } else if (!before.empty() && e.name.find(before) != std::string::npos && isResult(e.name)) {
-                    if (moveTo(dataDir + e.name, keep + e.name)) r.archived++;
+                    if (into(dataDir + e.name, e.name)) r.archived++;
                 }
             }
             fs::writeFileReplace(keep + "BUILD.txt", (before.empty() ? std::string("unknown") : before) + "\n");
@@ -119,8 +147,20 @@ namespace diagkeep {
         }
         sweep(logs, isTrace, "-" + build + "-lifecycle-run", newestRuns, r);
         sweep(dataDir + "hwdec/", isDecoderLog, "-" + build + "-run", newestRuns, r);
-        // results of this build stay (one journal, one results file, the report); the others go
-        sweep(dataDir, isResult, build, 1 << 20, r);
+        // results of this build stay (one journal, one results file, the report). NEXT4 §10: the others are no longer
+        // deleted ("Do not automatically delete historical reports"): they move to <data>/reports/history/ (never
+        // replacing a file there; one that cannot move stays where it is)
+        for (const fs::Entry &e: fs::listDir(dataDir)) {
+            if (e.dir || !isResult(e.name) || e.name.find(build) != std::string::npos) continue;
+            const std::string history = dataDir + "reports/history/";
+            fs::ensureDir(dataDir + "reports/");
+            fs::ensureDir(history);
+            if (!fs::exists(history + e.name) && moveTo(dataDir + e.name, history + e.name)) {
+                r.retired++;
+            } else {
+                r.failed++;
+            }
+        }
         if (r.buildChanged) {
             fs::ensureDir(logs);
             fs::writeFileReplace(marker, build + "\n");

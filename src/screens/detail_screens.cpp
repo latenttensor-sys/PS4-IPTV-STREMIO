@@ -11,6 +11,7 @@
 // state; Square downloads the focused episode, OPTIONS opens its actions (incl. downloading the whole season
 // after a confirmation).
 
+#include <set>
 #include <cctype>
 
 #include "../downloads/season_plan.h"
@@ -326,6 +327,7 @@ namespace {
                     return;
                 }
                 sources = u;
+                sourceFeed->publish(u);
                 refresh();
                 redraw();
             });
@@ -466,16 +468,21 @@ namespace {
                     break;
                 case Action::Download:
                     if (app.session().profile.isAddon()) {
-                        // NG27: the best torrent of the title's sources, once torrents are allowed
-                        int t = screens::bestTorrent(app, sources.options, runtimeSeconds());
-                        if (t < 0) {
+                        // §4 (next cycle): the viewer picks the torrent in the source sheet (never a silent choice);
+                        // the download keeps exactly that stream (dl::Item torrent, file, and its description)
+                        if (screens::bestTorrent(app, sources.options, runtimeSeconds()) < 0) {
                             app.toast(tr("download.no_torrent"));
                             break;
                         }
-                        dl::Item d = screens::torrentDownload(app, downloadItem(), sources.options[(size_t) t]);
                         App *a = &app;
-                        screens::withTorrentConsent(app, [a, d] { announceEnqueue(*a, a->downloads().enqueue(d)); });
-                        break;
+                        const dl::Item base = downloadItem();
+                        const double runtime = runtimeSeconds();
+                        screens::showDownloadSourceSheet(app, movie.title, movie.streamId, sources, runtime,
+                                                         [a, base, runtime](const sources::StreamOption &o) {
+                            dl::Item d = screens::torrentDownload(*a, base, o, runtime);
+                            screens::withTorrentConsent(*a, [a, d] { announceEnqueue(*a, a->downloads().enqueue(d)); });
+                        }, sourceFeed);
+                        return;
                     }
                     announceEnqueue(app, app.downloads().enqueue(downloadItem()));
                     break;
@@ -493,7 +500,7 @@ namespace {
                         if (w.lock()) {
                             playPicked(key);
                         }
-                    });
+                    }, "", sourceFeed);
                     return;
                 }
                 case Action::DeleteDownload: {
@@ -662,6 +669,8 @@ namespace {
         ui::Label *sourcesText = nullptr;                 // Stremio add-ons: what they offer for the movie
         StremioService::StreamsUpdate sources;
         CancelToken sourcesToken;
+        // NATIVE6: every update reaches an open source sheet too (screens::SourceFeed)
+        std::shared_ptr<screens::SourceFeed> sourceFeed = std::make_shared<screens::SourceFeed>();
         std::string backdropUrl;                          // the provider's landscape backdrop ("" = none)
         std::shared_ptr<const MovieInfo> backdropInfo;    // the info backdropUrl was read from
         ui::AmbientLight *light;
@@ -797,6 +806,9 @@ namespace {
                 liveDownload = app.downloads().live();
                 updateSeasonButton();
                 episodes->reload();
+                if (focus == 2) {
+                    refreshFocus();   // NEXT1-FIX1: Options' hint follows the episode's download (Download / Pause ...)
+                }
                 redraw();
             }
             if (app.images().generation() != imageGen) {
@@ -863,6 +875,10 @@ namespace {
             const Episode &ep = season.episodes[(size_t) index];
             const HistoryEntry *p = app.library().progressOf(ContentType::Series, ep.id);
             seriesplan::EpisodeState state = seriesplan::episodeState(p);
+            // NATIVE6: watched in the Stremio account (this console's own progress, when it has some, comes first)
+            if (state == seriesplan::EpisodeState::Untouched && accountWatched.count(ep.id) != 0) {
+                state = seriesplan::EpisodeState::Watched;
+            }
             bool partial = state == seriesplan::EpisodeState::InProgress;
             for (auto &r: rows) {
                 if (r.bg != obj) {
@@ -983,16 +999,22 @@ namespace {
                     return;
                 case PadButton::Square:
                     if (!e.repeat) {
-                        if (focus == 2 && count() > 0
-                            && (app.session().profile.supportsDownloads() || app.session().profile.isAddon())) {
-                            episodeDownload(seasonIndex, episodes->selected());   // download / pause / resume
-                        } else {
-                            activate(Action::Favorite);
-                        }
+                        activate(Action::Favorite);   // NEXT1-FIX1: the series' favorite everywhere on the page
                     }
                     return;
                 case PadButton::Options:
-                case PadButton::Triangle:
+                    // NEXT1-FIX1 §4: the focused episode's main action is its download where the source has them
+                    // (a Stremio source: that episode's own source sheet; others: queued at once; a download under
+                    // way: pause / resume; finished or to restart: its actions); elsewhere its menu
+                    if (!e.repeat && focus == 2 && count() > 0) {
+                        if (episodesDownloadable()) {
+                            episodeDownload(seasonIndex, episodes->selected());
+                        } else {
+                            episodeMenu(seasonIndex, episodes->selected());
+                        }
+                    }
+                    return;
+                case PadButton::Triangle:   // the episode's other actions (play / resume, its download's, the season's)
                     if (!e.repeat && focus == 2 && count() > 0) {
                         episodeMenu(seasonIndex, episodes->selected());
                     }
@@ -1099,6 +1121,32 @@ namespace {
         }
 
         // Square on an episode: download it, or pause / resume its download
+        bool episodesDownloadable() const {
+            return app.session().profile.supportsDownloads() || app.session().profile.isAddon();
+        }
+
+        // what Options does to the focused episode (episodeDownload), as its hint says it
+        std::string episodeDownloadHint() {
+            if (!info || seasonIndex < 0 || seasonIndex >= (int) info->seasons.size() || count() <= 0) {
+                return tr("download.download");
+            }
+            const auto &eps = info->seasons[(size_t) seasonIndex].episodes;
+            const int i = episodes->selected();
+            if (i < 0 || i >= (int) eps.size()) {
+                return tr("download.download");
+            }
+            dl::Item d;
+            if (!app.downloads().find(iptv::libraryIdOf(app.session().profile), dl::Kind::Episode, eps[(size_t) i].id, d)) {
+                return tr("download.download");
+            }
+            if (d.state == dl::State::Completed || d.problem == dl::Problem::RestartNeeded) {
+                return tr("detail.episode_options");
+            }
+            const bool running = d.state == dl::State::Downloading || d.state == dl::State::Queued
+                                 || d.state == dl::State::WaitingForNetwork;
+            return tr(running ? "download.pause" : "download.resume");
+        }
+
         void episodeDownload(int season, int index) {
             const Episode &ep = info->seasons[(size_t) season].episodes[(size_t) index];
             dl::Item d;
@@ -1125,19 +1173,35 @@ namespace {
                 std::weak_ptr<bool> w = aliveToken;
                 app.toast(tr("detail.sources_searching"));
                 episodeDlToken.cancel();
+                const std::string label = series.title + "  \xC2\xB7  " + fmt::episodeCode(ep.season, ep.number)
+                                          + (ep.title.empty() ? "" : "  " + ep.title);
+                // NATIVE6: the sheet opens with the first torrent (it waited for the slowest add-on); the later answers
+                // reach it while it is open (SourceFeed)
+                auto feed = std::make_shared<screens::SourceFeed>();
+                auto opened = std::make_shared<bool>(false);
                 episodeDlToken = app.sources().addons().streams(app.session().profile, true, id,
-                        [this, w, base, runtime](const StremioService::StreamsUpdate &u) {
-                    if (!w.lock() || !u.done) {
+                        [this, w, base, runtime, id, label, feed, opened](const StremioService::StreamsUpdate &u) {
+                    if (!w.lock()) {
                         return;
                     }
-                    int t = screens::bestTorrent(app, u.options, runtime);
-                    if (t < 0) {
-                        app.toast(tr("download.no_torrent"));
+                    feed->publish(u);
+                    if (*opened) {
                         return;
                     }
-                    dl::Item d = screens::torrentDownload(app, base, u.options[(size_t) t]);
+                    if (screens::bestTorrent(app, u.options, runtime) < 0) {
+                        if (u.done) {
+                            app.toast(tr("download.no_torrent"));
+                        }
+                        return;
+                    }
+                    *opened = true;
+                    // §4: the viewer picks the episode's torrent (never a silent choice)
                     App *a = &app;
-                    screens::withTorrentConsent(app, [a, d] { announceEnqueue(*a, a->downloads().enqueue(d)); });
+                    screens::showDownloadSourceSheet(app, label, id, u, runtime,
+                                                     [a, base, runtime](const sources::StreamOption &o) {
+                        dl::Item d = screens::torrentDownload(*a, base, o, runtime);
+                        screens::withTorrentConsent(*a, [a, d] { announceEnqueue(*a, a->downloads().enqueue(d)); });
+                    }, feed);
                 });
                 return;
             }
@@ -1364,21 +1428,32 @@ namespace {
             app.toast(tr("detail.sources_searching"));
             sourcesToken.cancel();
             std::weak_ptr<bool> w = aliveToken;
+            // NATIVE6: the sheet opens with the first source (it waited for the slowest add-on, up to its time limit);
+            // the later answers reach it while it is open (SourceFeed), the focused row kept
+            auto feed = std::make_shared<screens::SourceFeed>();
+            auto opened = std::make_shared<bool>(false);
             sourcesToken = app.sources().addons().streams(app.session().profile, true, id,
-                                                          [this, w, season, index, id, title, runtime](const StremioService::StreamsUpdate &u) {
-                if (!w.lock() || !u.done) {
+                                                          [this, w, season, index, id, title, runtime, feed, opened](const StremioService::StreamsUpdate &u) {
+                if (!w.lock()) {
+                    return;
+                }
+                feed->publish(u);
+                if (*opened) {
                     return;
                 }
                 if (u.options.empty()) {
-                    app.toast(screens::sourcesSummary(app, u), ToastKind::Error);
+                    if (u.done) {
+                        app.toast(screens::sourcesSummary(app, u), ToastKind::Error);
+                    }
                     return;
                 }
+                *opened = true;
                 screens::showSourceSheet(app, title, id, u, runtime, [this, w, season, index](const std::string &key,
                                                                                       const std::string &) {
                     if (w.lock()) {
                         playEpisode(season, index, true, key);
                     }
-                });
+                }, "", feed);
             });
         }
 
@@ -1479,11 +1554,17 @@ namespace {
             buildChips();
             requestImages();   // stills of the episodes now on screen
             if (focus == 2) {
-                const bool dl = app.session().profile.supportsDownloads();
-                hints->setHints({{A::Confirm, tr("common.play")},
-                                 {dl ? A::Download : A::Favorite, tr(dl ? "download.download" : "common.favorite")},
-                                 {A::Options, tr("detail.episode_options")},
-                                 {A::Tabs, tr("detail.season")}, {A::Back, tr("common.back")}});
+                // NEXT1-FIX1 §4: Options = the focused episode's download (its label follows the download's state),
+                // Triangle = its other actions; a source without downloads keeps Options = More
+                if (episodesDownloadable()) {
+                    hints->setHints({{A::Confirm, tr("common.play")}, {A::Options, episodeDownloadHint()},
+                                     {A::MoreOptions, tr("detail.episode_options")}, {A::Favorite, tr("common.favorite")},
+                                     {A::Tabs, tr("detail.season")}, {A::Back, tr("common.back")}});
+                } else {
+                    hints->setHints({{A::Confirm, tr("common.play")}, {A::Options, tr("detail.episode_options")},
+                                     {A::Favorite, tr("common.favorite")}, {A::Tabs, tr("detail.season")},
+                                     {A::Back, tr("common.back")}});
+                }
             } else {
                 hints->setHints({{A::Confirm, tr("common.select")}, {A::Tabs, tr("detail.season")},
                                  {A::Favorite, tr("common.favorite")}, {A::Back, tr("common.back")}});
@@ -1546,6 +1627,12 @@ namespace {
             std::shared_ptr<const SeriesInfo> fresh = app.vod().seriesInfo(series.seriesId);
             if (fresh && fresh != info) {
                 info = fresh;
+                // NATIVE6: the episodes the Stremio account marks watched (another device's too)
+                screens::noteStremioSeries(app, *info);
+                accountWatched.clear();
+                for (std::string &id: app.stremio().watchedEpisodes(info->seriesId)) {
+                    accountWatched.insert(std::move(id));
+                }
                 // prefer the detail response's text when the list entry had none
                 const Series &d = info->series;
                 if (series.plot.empty()) {
@@ -1647,6 +1734,7 @@ namespace {
 
         Series series;
         std::shared_ptr<const SeriesInfo> info;
+        std::set<std::string> accountWatched;   // NATIVE6: the Stremio account's watched episodes of this series
         ui::AmbientLight *light;
         ui::PosterView *cover;
         ui::Label *title;

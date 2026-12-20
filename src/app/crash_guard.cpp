@@ -1,5 +1,9 @@
 #include "crash_guard.h"
 
+#include "platform/termination.h"
+
+#include <algorithm>
+
 #include <cstdio>
 #include <cstring>
 
@@ -39,6 +43,12 @@ namespace crashguard {
                 case 11:   // abort()
                 case 15:   // a failed assertion
                     t.end = End::Crashed;
+                    if (!t.faulted) {   // NATIVE6: the first one tells where (an abort() is followed by its signal)
+                        t.faulted = true;
+                        t.faultSignal = kind == 5 ? value : 0;
+                        t.faultRole = u32(bytes, at + 12);
+                        t.faultStage = u32(bytes, at + 16);
+                    }
                     break;
                 case 8:
                     t.labelled = true;
@@ -49,6 +59,19 @@ namespace crashguard {
             }
         }
         return t;
+    }
+
+    bool faultOutsideDecoder(const Trace &t) {
+        if (!t.faulted) {
+            return false;
+        }
+        const uint32_t role = t.faultRole, stage = t.faultStage;
+        const bool decoderStage = stage == (uint32_t) exitflow::Stage::NativeCleanup
+                                  || stage == (uint32_t) exitflow::Stage::NativeDecode
+                                  || stage == (uint32_t) exitflow::Stage::NativeDrain
+                                  || stage == (uint32_t) exitflow::Stage::NativeCopy
+                                  || stage == (uint32_t) exitflow::Stage::NativeReset;
+        return !decoderStage && (role == (uint32_t) exitflow::Role::Main || role == (uint32_t) exitflow::Role::ClientWorker);
     }
 
     std::string previousTrace(const std::string &build, unsigned current, const std::string *names, size_t count) {
@@ -122,6 +145,11 @@ namespace crashguard {
             j.reason = "the work had already been stopped in that run (a fault it handled)";
             return j;
         }
+        if (t.end == End::Crashed && t.faultSignal == 13) {
+            // NATIVE6: an older build's end by SIGPIPE (ignored since NATIVE5-FIX6): a write to a closed connection
+            j.reason = "a broken connection (SIGPIPE) ended that run: the network's, not this work's";
+            return j;
+        }
         if (t.end == End::Crashed) {
             j.points = 2;
             j.reason = "that run crashed while it was in use";
@@ -169,6 +197,92 @@ namespace crashguard {
         f.points = 0;
         f.quiet = 0;
         return true;
+    }
+
+    int hardwareHold(int fallBacks) {
+        int hold = HW_HOLD_FIRST;
+        for (int i = 1; i < fallBacks && hold < HW_HOLD_MAX; i++) {
+            hold *= 2;
+        }
+        return std::min(hold, HW_HOLD_MAX);
+    }
+
+    Judgement judgeHardware(Feature &f, const Trace &t, Work work, const Bits &bits) {
+        Judgement j;
+        f.off = false;   // an older build's "off for the build" is never this rule's
+        if (work == Work::None || work == Work::Before) {
+            j.reason = work == Work::None ? "no marker" : "it ended before any native call";
+            return j;
+        }
+        if (t.end == End::OtherBuild) {
+            j.reason = "the marker was left by another build";
+            return j;
+        }
+        if (t.end == End::Exited) {
+            j.reason = "that run was closing";
+            return j;
+        }
+        if (t.end == End::Silent && t.labelled && (t.context & SYSTEM_UI) != 0) {
+            j.reason = "that run was closed from the system menu (the system's interface was over V7 at its end)";
+            return j;
+        }
+        if (bits.stopped != 0 && t.labelled && (t.context & bits.stopped) != 0) {
+            j.reason = "the work had already been stopped in that run (a fault it handled)";
+            return j;
+        }
+        const bool active = t.labelled && (t.context & bits.active) != 0;
+        if (t.end == End::Crashed && t.faultSignal == 13) {
+            j.reason = "a broken connection (SIGPIPE) ended that run: the network's, not the decoder's";
+            return j;
+        } else if (t.end == End::Crashed && work == Work::Session && faultOutsideDecoder(t)) {
+            char where[96];
+            std::snprintf(where, sizeof(where), "a fault outside the decoder's work (thread role %u, stage %u)",
+                          (unsigned) t.faultRole, (unsigned) t.faultStage);
+            j.reason = where;
+            return j;
+        } else if (t.end == End::Crashed) {
+            j.reason = "that run crashed in its work";
+        } else if (work == Work::SetUp) {
+            j.reason = "that run ended during its set-up";
+        } else if (active && bits.steady != 0 && (t.context & bits.steady) != 0) {
+            f.quiet++;
+            if (f.quiet >= QUIET_ENDS) {
+                    f.quiet = 0;
+                j.reason = "that run ended without a trace during steady use, the third time in a row";
+            } else {
+                j.verdict = Verdict::Counted;
+                j.reason = "that run ended without a trace during steady use (most likely closed from the system menu)";
+                return j;
+            }
+        } else {
+            j.reason = "that run ended without a trace early in a session";
+        }
+        j.points = 1;
+        f.points = std::min(f.points + 1, HW_STRIKES);
+        char count[48];
+        std::snprintf(count, sizeof(count), " (failure %d of %d in a row)", f.points, HW_STRIKES);
+        j.reason += count;
+        if (f.points < HW_STRIKES) {
+            j.verdict = Verdict::Counted;
+            return j;
+        }
+        f.pauses = std::min(f.pauses + 1, 99);
+        f.pausedStarts = hardwareHold(f.pauses) - 1;   // this start is in software as well
+        f.points = HW_STRIKES - 1;   // when it comes back: one chance
+        f.quiet = 0;
+        j.verdict = Verdict::Paused;
+        return j;
+    }
+
+    bool hardwareSucceeded(Feature &f, uint64_t pictures) {
+        Feature before = f;
+        f.quiet = 0;
+        if (pictures >= (uint64_t) HW_STEADY_PICTURES) {
+            f.points = 0;
+            f.pauses = 0;
+        }
+        f.off = false;
+        return f != before;
     }
 
     const char *verdictName(Verdict v) {

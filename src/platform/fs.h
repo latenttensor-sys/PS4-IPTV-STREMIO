@@ -42,6 +42,12 @@ namespace fs {
     // none was made.
     std::string keepDamagedCopy(const std::string &path);
 
+    // writeFileAtomic moves the old file to <path>.bak, then the new one in place: a process ended between those two
+    // renames (on the PS4 a close from the system menu ends it without notice, at any instant) leaves no <path>.
+    // This puts the previous version back: <path> missing, <path>.bak a file -> renamed to <path>. Returns true when
+    // it did (the caller logs it). Stores that already read <path>.bak themselves do not need it.
+    bool restoreInterruptedSave(const std::string &path);
+
     struct Entry {
         std::string name;
         bool dir = false;

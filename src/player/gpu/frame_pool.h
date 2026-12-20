@@ -45,7 +45,16 @@ namespace gpu {
         // drawing 40 MB and its motion search 16 MB. With 72 MB for the pool, every session with the GPU and
         // the hardware decoder ran out (sceKernelAllocateDirectMemory: 0x80020023), and the decoder fell back to
         // software (set-up code -3006).
+        // NATIVE6: on the native path the app has its own direct memory budget (gd: about 1.5 GB still free while a
+        // 1080p film plays, NATIVE5-FIX6 report), and NATIVE5-FIX6's play-restore-60 had both kinds at their limit (10
+        // + 14 of 24) with 310 of 359 made pictures and 111 of 215 decoded ones outside the pool, each copied by the
+        // processor (1.46 ms) on its pair's path. 48 there (budget() still keeps the reserve free); 24 elsewhere.
+#if V7_NATIVE
+        static constexpr int MAX_SLOTS = 48;
+#else
         static constexpr int MAX_SLOTS = 24;
+#endif
+        static constexpr int NG11_SLOTS = 24;            // NG11-NATIVE5's number (the A/B's NATIVE5-FIX5 arm)
         static constexpr int MIN_SLOTS = 6;              // fewer: the pool is not used (pictures are copied as before)
         static constexpr size_t SLACK = 4096;            // after a picture: FFmpeg's and mpv's reads past the end
         // Kept free for the hardware decoder: the largest session the console measured (1920x1088, depth 4, 8 output
@@ -71,6 +80,10 @@ namespace gpu {
 
         // what each kind may hold of `slots`: the decoder's frames 10 of 24, the rest pictures made between them
         static int limitOf(Kind kind, int slots);
+
+        // NATIVE6 A/B: at most `n` of the mapped slots are handed out (each kind by limitOf), 0: all of them. Slots in
+        // use stay valid; take() refuses until a kind is below its new limit.
+        void setActiveSlots(int n);
 
         // NG13-FIX1: the slot size the pool uses (the largest picture with SLACK)
         static size_t slotSize();
@@ -108,6 +121,11 @@ namespace gpu {
         // the slot that starts at base (-1: none)
         int slotAt(const uint8_t *base) const;
 
+        // [at, at + size) lies in the pool's memory (the graphics processor reads it where it is)
+        bool holds(const uint8_t *at, size_t size) const {
+            return memory.data != nullptr && at >= memory.data && at + size <= memory.data + memory.bytes;
+        }
+
         uint8_t *data(int slot) const { return memory.data + (size_t) slot * slotBytes; }
 
         size_t bytesPerSlot() const { return slotBytes; }
@@ -123,6 +141,7 @@ namespace gpu {
         Memory memory;               // slots * slotBytes, mapped once
         size_t slotBytes = 0;
         int slots = 0;               // NG13-FIX1: as budgeted when mapped
+        int active = 0;              // NATIVE6 A/B (setActiveSlots): 0 all
         int enabled = 0;             // enable() calls without their disable()
         int8_t owner[MAX_SLOTS] = {};    // 0 free, else 1 + the kind that uses it
         bool quarantined[MAX_SLOTS] = {};   // never handed out again

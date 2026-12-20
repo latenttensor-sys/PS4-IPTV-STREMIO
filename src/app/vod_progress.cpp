@@ -2,6 +2,14 @@
 
 #include "vod_progress.h"
 
+namespace {
+    // Local Media: a file's position is kept under its resume id (localmedia::resumeId, the console's local section
+    // of the store); typed addresses and .strm links have none and are never remembered
+    bool remembered(const screens::VodItem &it) {
+        return !it.localMedia || LibraryStore::isLocalId(it.id);
+    }
+}
+
 double VodProgress::begin(const screens::VodItem &item, bool resumeWanted, double now) {
     current = item;
     knownDuration = item.durationHint > 0 ? item.durationHint : 0;
@@ -12,9 +20,9 @@ double VodProgress::begin(const screens::VodItem &item, bool resumeWanted, doubl
     lastMemory = now;
     lastDisk = now;
     start = 0;
-    if (item.localMedia) {
+    if (!remembered(item)) {
         lastPosition = 0;
-        return 0;   // Local Media belongs to no source: nothing is remembered or resumed
+        return 0;   // a typed address or a .strm link: nothing is remembered or resumed
     }
     const HistoryEntry *p = store.progressOf(item.type, item.id);
     if (resumeWanted && p != nullptr && progress::inProgress(*p)) {
@@ -60,7 +68,7 @@ void VodProgress::seekCommitted(double target, double now) {
 }
 
 VodProgress::Due VodProgress::due(double now) const {
-    if (!hadFrame || current.localMedia) {
+    if (!hadFrame || !remembered(current)) {
         return Due::None;
     }
     if (now - lastDisk >= DISK_EVERY) {
@@ -74,9 +82,18 @@ double VodProgress::position() const {
 }
 
 bool VodProgress::record(double now, double finalPosition, bool atEnd) {
+    // The disk timer restarts only with a record the caller writes to disk (Disk was due, or a final one). While a film
+    // plays, Disk comes due every DISK_EVERY s and writes only small files in the background
+    // (App::saveLibraryInBackground(true)): a Local Media film's local-resume.json (FIX1), a source's movie or episode
+    // its playing.json (next cycle §6.3; 1.0.0 wrote nothing until stop / pause / end / exit, because serializing
+    // history.json runs on the main thread: ~150 ms on the console, drops in 4K, build/v7-sync-eng/fix1/RESULTS.md).
+    // history.json itself is still written at stop, pause, end and exit.
+    const bool toDisk = now - lastDisk >= DISK_EVERY || finalPosition >= 0 || atEnd;
     lastMemory = now;
-    lastDisk = now;
-    if (current.localMedia) {
+    if (toDisk) {
+        lastDisk = now;
+    }
+    if (!remembered(current)) {
         return false;   // never in the progress store, history or Continue Watching
     }
     double pos;

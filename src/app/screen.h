@@ -30,6 +30,28 @@ public:
 
     virtual void onAppExit() {}  // the app is closing (every screen on the stack, top first)
 
+    // the system's interface came over V7 (PS button: home screen, quick menu, power menu; V7 in the background) or
+    // left it (every screen on the stack, top first). A close or "Turn off PS4" can follow at any moment and ends the
+    // process without notice: write what must survive now (app/system_ui_pause.h)
+    virtual void onSystemUi(bool over) { (void) over; }
+
+    // §15: a section's own page on the navigation's tab row (screens::Section as int: Home, Discover, Live TV, Movies,
+    // Series, Local Media); 0 = none. Sub-pages, details, players and the icon pages (Search, Favorites, Downloads,
+    // Settings) return 0 (the icon pages are destinations: navSection).
+    virtual int topSection() const { return 0; }
+
+    // NEXT1-FIX1: the navigation destination this page is (screens::Section as int): the tabs' pages (topSection)
+    // and the icon pages' first screens (Search, Favorites, Downloads, Settings); 0 = none. NEXT2 §5: on every such
+    // page L1 / R1 open the previous / next destination before the page sees them, and a held L1 / R1 walks the
+    // navigation (App::switchSection); the page's own tabs, filters and categories are L2 / R2.
+    virtual int navSection() const { return topSection(); }
+
+    // NEXT3 §11: Home only: focus the source chip (L1 / R1 reached screens::Section::Source); false: no chip
+    virtual bool focusSourceChip() { return false; }
+
+    // NEXT3 §11: Home opened as a destination itself: a chip focus left from before goes (Home is Home again)
+    virtual void leaveSourceChip() {}
+
     // the user switched between the controller and the keyboard (actions::tracker()): hint bars redraw themselves;
     // screens with key names inside their texts (screens::keyName) set them again
     virtual void onInputDeviceChanged() {}

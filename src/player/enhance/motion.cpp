@@ -17,9 +17,14 @@ namespace enhance {
 
     using namespace kernel;
 
+    PaintTiming &lastPaintTiming() {   // NATIVE5-FIX6
+        thread_local PaintTiming t;
+        return t;
+    }
+
     namespace {
 
-        constexpr int WIDE_X = 8, WIDE_Y = 5;        // the widest search, 1/16 size pixels
+        constexpr int WIDE_X = 12, WIDE_Y = 8;       // the widest search, 1/16 size pixels (NATIVE5: 8 x 5 before)
         constexpr int NEAR_X = 12, NEAR_Y = 6;       // the search of everything nearby, 1/8 size pixels
         constexpr int SMALL = 2;                     // the small movement kept besides the best one, 1/8 size pixels
         // Another scene. The average difference after the search (per pixel) finds only cuts between bright pictures
@@ -1134,6 +1139,14 @@ namespace enhance {
 
     bool fix2LightGuard() { return fix2On.load(std::memory_order_relaxed); }
 
+    namespace {
+        std::atomic<bool> selectionOn{true};
+    }
+
+    void setSelectionEngine(bool on) { selectionOn.store(on); }
+
+    bool selectionEngine() { return selectionOn.load(); }
+
     Effort effortOf(Quality q) {
         // Measured (12 clips, PC; PSNR against the real middle picture): the second pass costs (almost) nothing and
         // gains up to 3 dB, so every level has it. A second refinement step gains nothing. Medium needs 28 % and Low
@@ -1144,6 +1157,7 @@ namespace enhance {
         // NG8: every level overlaps its blocks (Low without it: grid structure +0.47 on film, 0.39 dB less on average)
         e.fine = q != Quality::Low;
         e.overlap = true;
+        e.select = q == Quality::High && selectionEngine();   // NATIVE5: 26 real clips +0.6 dB over NATIVE4 (selection.h)
         return e;
     }
 
@@ -1280,6 +1294,9 @@ namespace enhance {
             rowSums.assign(blocks * 4, 0);
             smooth.assign(blocks * 4, 0);
             stationary.assign(blocks * 4, 0);
+            if (!selection.resize(width, height)) {
+                return false;
+            }
         } catch (const std::bad_alloc &) {
             return false;
         }
@@ -1747,6 +1764,7 @@ namespace enhance {
     bool PairMotion::analyse(const Image &from, const Pyramid &fromSmall, const Image &to, const Pyramid &toSmall,
                              const Effort &e, const Stop *stop, MotionMaker *maker) {
         scene = false;
+        selectedLast = false;
         stationaryKnown = false;
         uncertainShare = coveredShare = 1;
         if (w == 0 || !from.valid() || !to.valid() || from.width() != w || from.height() != h || to.width() != w
@@ -1831,6 +1849,19 @@ namespace enhance {
             const double found = std::max(foundNearby(fromSmall.level(4), toSmall.level(4), COARSE_RANGE, detailedFrom),
                                           foundNearby(toSmall.level(4), fromSmall.level(4), COARSE_RANGE, detailedTo));
             keptScene = scene = found >= COARSE_FOUND && std::min(detailedFrom, detailedTo) >= COARSE_DETAILED;
+        }
+        if (scene && effort.select && effort.backward && !(stop != nullptr && stop->load(std::memory_order_relaxed))) {
+            // NATIVE5: the 8x8 fields, their consistency and the graphics (counted as the full size step)
+            lapStart = clockx::monotonic();
+            LightPair light;
+            light.on = lightPair;
+            light.strong = strongLight;
+            light.far = lightFar;
+            light.cameraX = camera.x;
+            light.cameraY = camera.y;
+            selection.analyse(from, to, field[0].v.data(), field[1].v.data(), cols, rows, light, split);
+            selectedLast = true;
+            lap(STEP_REFINE);
         }
         return scene;
     }
@@ -1966,6 +1997,9 @@ namespace enhance {
         }
         auto stopped = [stop] { return stop != nullptr && stop->load(std::memory_order_relaxed); };
         const int p256 = clampi((int) std::lround(phase * 256), 1, 255);
+        if (effort.select && effort.backward) {
+            return renderSelected(from, to, phase, p256, out, stop, maker);
+        }
         const Plane a0 = from.p[0], b0 = to.p[0];
 
         // one vector per 16x16 output block: the best of those whose path crosses it
@@ -2216,6 +2250,89 @@ namespace enhance {
                 band(0, rows);
             }
             complete = !stopped();
+        }
+        if (made == PictureMaker::Made::Check) {
+            maker->checked(job, token, complete);
+        }
+        lap(STEP_PICTURE);
+        return complete;
+    }
+
+    // NATIVE5 (Effort::select): Selection chooses, then the picture is drawn as before (maker, else bands of rows)
+    bool PairMotion::renderSelected(const Image &from, const Image &to, double phase, int p256, const Image &out,
+                                    const Stop *stop, PictureMaker *maker) {
+        auto stopped = [stop] { return stop != nullptr && stop->load(std::memory_order_relaxed); };
+        lapStart = clockx::monotonic();
+        const bool nearIsFrom = phase <= 0.5;
+        const int farWeight = clampi((int) std::lround((nearIsFrom ? phase : 1 - phase) * 16), 0, 8);
+        const int toWeight = clampi((int) std::lround(phase * 16), 0, 16);
+        const double blocks = (double) selection.columns() * selection.rows();
+        // the processor's drawing of the chosen blocks, in bands of rows
+        auto paintHere = [&](const PaintJob &job) {
+            auto band = [&](int first, int end) {
+                for (int row = first; row < end; row += 4) {
+                    paint5Rows(job, row * 16, std::min(end, row + 4) * 16);
+                    if (stopped()) {
+                        return;
+                    }
+                }
+            };
+            const int parts = split && rows >= 2 * SPLIT_BANDS ? SPLIT_BANDS : 1;
+            if (parts > 1) {
+                split(parts, [&](int i) { band(rows * i / parts, rows * (i + 1) / parts); });
+            } else {
+                band(0, rows);
+            }
+            return !stopped();
+        };
+        auto cpuJob = [&] {
+            PaintJob job{from, to, out, selection.vectors(), selection.trust(), nullptr, selection.columns(),
+                         selection.rows(), p256, farWeight, toWeight, nearIsFrom, true, effort.broadcast, true, &waited};
+            job.modes = selection.modes();
+            return job;
+        };
+        // NATIVE5: the graphics processor chooses and draws (gpu/select.cl); while it is compared, the processor
+        // makes the same picture
+        SelectWork work;
+        work.pair = selection.gpuPair();
+        work.phase = p256;
+        if (maker != nullptr && maker->selects() && work.pair.key != 0 && blocks > 0) {
+            PaintJob job{from, to, out, nullptr, nullptr, nullptr, selection.columns(), selection.rows(), p256,
+                         farWeight, toWeight, nearIsFrom, true, effort.broadcast, true, &waited};
+            job.select = &work;
+            int token = -1;
+            const PictureMaker::Made made = maker->paint(job, stop, token);
+            if (made == PictureMaker::Made::Yes) {
+                uncertainShare = work.uncertain >= 0 ? (double) work.uncertain / blocks : 1.0;
+                elsewhere = true;
+                lap(STEP_PICTURE);
+                return uncertainShare <= MAX_UNCERTAIN;
+            }
+            if (made == PictureMaker::Made::Check) {
+                uncertainShare = selection.choose(p256, split);
+                lap(STEP_VECTORS);
+                work.expected = std::lround(uncertainShare * blocks);
+                const bool complete = !stopped() && paintHere(cpuJob());
+                maker->checked(job, token, complete);
+                elsewhere = false;
+                lap(STEP_PICTURE);
+                return complete && uncertainShare <= MAX_UNCERTAIN;
+            }
+            // No (busy, stopped): as without it
+        }
+        uncertainShare = selection.choose(p256, split);
+        lap(STEP_VECTORS);
+        if (uncertainShare > MAX_UNCERTAIN || stopped()) {
+            return false;
+        }
+        const PaintJob job = cpuJob();
+        lap(STEP_BLOCKS);
+        int token = -1;
+        const PictureMaker::Made made = maker ? maker->paint(job, stop, token) : PictureMaker::Made::No;
+        bool complete = made == PictureMaker::Made::Yes;
+        elsewhere = complete;
+        if (!complete && !stopped()) {
+            complete = paintHere(job);
         }
         if (made == PictureMaker::Made::Check) {
             maker->checked(job, token, complete);

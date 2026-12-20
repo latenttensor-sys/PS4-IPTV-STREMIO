@@ -1,0 +1,922 @@
+{
+ "source": "build/hwdec-investigation-20261128/standalone-hardware-5/sintel-trailer-1080p.mp4",
+ "source_sha256": "34bbd52a4b89fdf63c8ace50b268da26653a59508288100cd3c23de276db7931",
+ "license": "CC BY3.0 Blender Foundation; durian.blender.org",
+ "maker": "tests/hwlab-hevc/make_small_hevc.py",
+ "cases": [
+  {
+   "asset": {
+    "id": "hevc_360p24_main",
+    "filename": "hevc_360p24_main.hevc",
+    "sha256": "cb927629c21130a24898fc5ffda696302cfa9b7ed82365d506bac97bbcb6e47a",
+    "content": "Sintel movie excerpt; frame-rate converted for television cadence where needed",
+    "width": 640,
+    "height": 360,
+    "coded_width": 640,
+    "coded_height": 384,
+    "fps": 24,
+    "profile": 1,
+    "level": 63,
+    "refs": 4,
+    "bit_depth": 8,
+    "interlaced": 0,
+    "codec": 974921,
+    "count": 48,
+    "bytes": 189790,
+    "duration": 180000,
+    "first_gop_frames": 24
+   },
+   "packets": [
+    {
+     "offset": 0,
+     "size": 9134,
+     "pts": 0,
+     "dts": -3750,
+     "display": 0,
+     "idr": 1,
+     "sha": "20ab4dbe26a19c166881e15be405f6fd065c4fddf8a48e1f2143a47c8f71b111"
+    },
+    {
+     "offset": 9134,
+     "size": 2477,
+     "pts": 15000,
+     "dts": 0,
+     "display": 4,
+     "idr": 0,
+     "sha": "d1952ecfb1145aea5c1e141696250788d3809706faeec2f7e924ae5e2bf999e8"
+    },
+    {
+     "offset": 11611,
+     "size": 987,
+     "pts": 3750,
+     "dts": 3750,
+     "display": 1,
+     "idr": 0,
+     "sha": "47597ecf820c18bfedff43a45f0ef902cfa321781fa13921c4fe6f1f63d7e075"
+    },
+    {
+     "offset": 12598,
+     "size": 1184,
+     "pts": 7500,
+     "dts": 7500,
+     "display": 2,
+     "idr": 0,
+     "sha": "7bac661a1ba21b230c01d02ddcf44ddbdfa8818d8fb980ec4580de4d9ed8c0dd"
+    },
+    {
+     "offset": 13782,
+     "size": 1322,
+     "pts": 11250,
+     "dts": 11250,
+     "display": 3,
+     "idr": 0,
+     "sha": "cbcc668c3ab878cfdcb4bcca3bbcc495e32750f38b9121f1e1245db45a4cda1b"
+    },
+    {
+     "offset": 15104,
+     "size": 3499,
+     "pts": 30000,
+     "dts": 15000,
+     "display": 8,
+     "idr": 0,
+     "sha": "bfdcd751aaa4538a504c101998a15229835e9d4cc400e0607456180f6ccde7d4"
+    },
+    {
+     "offset": 18603,
+     "size": 2286,
+     "pts": 18750,
+     "dts": 18750,
+     "display": 5,
+     "idr": 0,
+     "sha": "1fbffe441a0d6dfce2fe02abd23e71daa58af14a69a959012eec00c06b5b1ada"
+    },
+    {
+     "offset": 20889,
+     "size": 2761,
+     "pts": 22500,
+     "dts": 22500,
+     "display": 6,
+     "idr": 0,
+     "sha": "df3077b8fe46701eba1d0857d12b1de241edf15785a83eaf78bc186515454a8c"
+    },
+    {
+     "offset": 23650,
+     "size": 2963,
+     "pts": 26250,
+     "dts": 26250,
+     "display": 7,
+     "idr": 0,
+     "sha": "6f6c8d24e7903f3d97abf2f1577c26cfb6ddde5a28bb8750ab00741e30f140e2"
+    },
+    {
+     "offset": 26613,
+     "size": 7772,
+     "pts": 45000,
+     "dts": 30000,
+     "display": 12,
+     "idr": 0,
+     "sha": "d58a12d31e264da1a5aa851847ab0ea59aac34b9f4d7997e1ff12e3d4af9390b"
+    },
+    {
+     "offset": 34385,
+     "size": 5601,
+     "pts": 33750,
+     "dts": 33750,
+     "display": 9,
+     "idr": 0,
+     "sha": "8072f697209cb63e838ebbeb5e0af2a05f82b96ec67f4219abcfbd4a9b02f49b"
+    },
+    {
+     "offset": 39986,
+     "size": 5508,
+     "pts": 37500,
+     "dts": 37500,
+     "display": 10,
+     "idr": 0,
+     "sha": "a9ad1aaedf032d796d94beeb30ee2751abc4dae0ec65ee73d662b2d8a80af52f"
+    },
+    {
+     "offset": 45494,
+     "size": 4266,
+     "pts": 41250,
+     "dts": 41250,
+     "display": 11,
+     "idr": 0,
+     "sha": "b91c47724e6ea4c2fb3a72b9f3d98081bd543f6ab8942e61f057e8b557037009"
+    },
+    {
+     "offset": 49760,
+     "size": 6327,
+     "pts": 60000,
+     "dts": 45000,
+     "display": 16,
+     "idr": 0,
+     "sha": "b55e23cc4e2533a782446c0ef1e7e20ffc3a69e291c60b6e120c3b21f49316c9"
+    },
+    {
+     "offset": 56087,
+     "size": 5090,
+     "pts": 48750,
+     "dts": 48750,
+     "display": 13,
+     "idr": 0,
+     "sha": "c3601ee95894e3f7209016a9815ccc9b544f1f1376446465b4cda94bd74f9415"
+    },
+    {
+     "offset": 61177,
+     "size": 5486,
+     "pts": 52500,
+     "dts": 52500,
+     "display": 14,
+     "idr": 0,
+     "sha": "ac5bec8828f0427c34a21b614cd922f1754ad483445993d5a2062d01afa09cad"
+    },
+    {
+     "offset": 66663,
+     "size": 4384,
+     "pts": 56250,
+     "dts": 56250,
+     "display": 15,
+     "idr": 0,
+     "sha": "8bc66b4fdcd4d72e02481f3f58ec752ed207aef16e8a8c0450e1f20fa62004e7"
+    },
+    {
+     "offset": 71047,
+     "size": 6234,
+     "pts": 75000,
+     "dts": 60000,
+     "display": 20,
+     "idr": 0,
+     "sha": "0dd86a793e7bb4ab8452b064f712bbd831f5a2db2649c03236e7af2b0007e504"
+    },
+    {
+     "offset": 77281,
+     "size": 5729,
+     "pts": 63750,
+     "dts": 63750,
+     "display": 17,
+     "idr": 0,
+     "sha": "aa08a16835f8c34bc2e4e3f53fb3781b91c4860d40ca929e4c7f32b8a5704e18"
+    },
+    {
+     "offset": 83010,
+     "size": 6139,
+     "pts": 67500,
+     "dts": 67500,
+     "display": 18,
+     "idr": 0,
+     "sha": "434097d144bfb1c450d9c3dfde6205955f4bb7b532320e8eba3c18f0dfd55db0"
+    },
+    {
+     "offset": 89149,
+     "size": 3917,
+     "pts": 71250,
+     "dts": 71250,
+     "display": 19,
+     "idr": 0,
+     "sha": "750720bf38877b0766bc6b4a91580941981d1e0b97f6d7666a9c66cb1169bc98"
+    },
+    {
+     "offset": 93066,
+     "size": 4729,
+     "pts": 86250,
+     "dts": 75000,
+     "display": 23,
+     "idr": 0,
+     "sha": "486d8a0d8460d769a35bb9ae70d1d11b1c8461ca107b1e9ad54ebc18f97d9520"
+    },
+    {
+     "offset": 97795,
+     "size": 6615,
+     "pts": 78750,
+     "dts": 78750,
+     "display": 21,
+     "idr": 0,
+     "sha": "3abaa985cfa591368df897e14b4611c58e5ac7a146bf0992b71c88af43a623a0"
+    },
+    {
+     "offset": 104410,
+     "size": 6265,
+     "pts": 82500,
+     "dts": 82500,
+     "display": 22,
+     "idr": 0,
+     "sha": "4ec19637b51e9b32e714a95e965cc18f1278e71529cd7474002a245d155b4871"
+    },
+    {
+     "offset": 110675,
+     "size": 16549,
+     "pts": 90000,
+     "dts": 86250,
+     "display": 24,
+     "idr": 1,
+     "sha": "65b754bdf64ea4ab5fcfa4975e498c77cadbd817d08f4f6a17c208dc5219cc64"
+    },
+    {
+     "offset": 127224,
+     "size": 4740,
+     "pts": 97500,
+     "dts": 90000,
+     "display": 26,
+     "idr": 0,
+     "sha": "69da4224bf444c6e50b596e609a2a9d8c4b423cd6def7d00689da0cef183b07b"
+    },
+    {
+     "offset": 131964,
+     "size": 4148,
+     "pts": 93750,
+     "dts": 93750,
+     "display": 25,
+     "idr": 0,
+     "sha": "3206e4fe473e9dcb84db0e61f2dfbe3e728a248c70cb310b62dada282be467d9"
+    },
+    {
+     "offset": 136112,
+     "size": 1844,
+     "pts": 112500,
+     "dts": 97500,
+     "display": 30,
+     "idr": 0,
+     "sha": "5513b2b45a48f742da2a75c0e388cf33b2266c91f7dce6d463886d0e91d4530b"
+    },
+    {
+     "offset": 137956,
+     "size": 3756,
+     "pts": 101250,
+     "dts": 101250,
+     "display": 27,
+     "idr": 0,
+     "sha": "980cd056da31e644e6d44c4cd5776f3be5d4b4cbc2bd7bc0b6d40b59d00162a3"
+    },
+    {
+     "offset": 141712,
+     "size": 3028,
+     "pts": 105000,
+     "dts": 105000,
+     "display": 28,
+     "idr": 0,
+     "sha": "05a45c53cf1b5cfedb5aec89a876fc27b48697814196920ce85fcd80bb65552a"
+    },
+    {
+     "offset": 144740,
+     "size": 3331,
+     "pts": 108750,
+     "dts": 108750,
+     "display": 29,
+     "idr": 0,
+     "sha": "82b4ee976ed239b183bedcdd56a550974a9f44452b36fb6ae761914810224f19"
+    },
+    {
+     "offset": 148071,
+     "size": 4811,
+     "pts": 127500,
+     "dts": 112500,
+     "display": 34,
+     "idr": 0,
+     "sha": "0584f62445bc248c8a80cc274fd631f758478a63b60e71305e62d26ed9b2752d"
+    },
+    {
+     "offset": 152882,
+     "size": 2848,
+     "pts": 116250,
+     "dts": 116250,
+     "display": 31,
+     "idr": 0,
+     "sha": "68229ba94d079c80d8768031e14fa111aaebdd9b98fe2070f3dc9fcd08275e33"
+    },
+    {
+     "offset": 155730,
+     "size": 2472,
+     "pts": 120000,
+     "dts": 120000,
+     "display": 32,
+     "idr": 0,
+     "sha": "90b297340ef719c6a1d3d8e98421517328dfa5a5064d9ed08262f510038a4a85"
+    },
+    {
+     "offset": 158202,
+     "size": 2113,
+     "pts": 123750,
+     "dts": 123750,
+     "display": 33,
+     "idr": 0,
+     "sha": "5fae9450edb70b1b3f1c94eed60a1419e250f5a9eb669d34fde2b04d23f5dd02"
+    },
+    {
+     "offset": 160315,
+     "size": 3353,
+     "pts": 142500,
+     "dts": 127500,
+     "display": 38,
+     "idr": 0,
+     "sha": "24fb9535539840cc01f781d00cca9821657f73122e4d822eaaf4b4d6a38007b9"
+    },
+    {
+     "offset": 163668,
+     "size": 2185,
+     "pts": 131250,
+     "dts": 131250,
+     "display": 35,
+     "idr": 0,
+     "sha": "00655e4d922082f6c6357b454e7b2ae50e4334fc05f53328411bffbc25ada765"
+    },
+    {
+     "offset": 165853,
+     "size": 1958,
+     "pts": 135000,
+     "dts": 135000,
+     "display": 36,
+     "idr": 0,
+     "sha": "d5e03a1f39517b33caa17d320bce5916b87717f14887daf3a2218e0d4ff73a32"
+    },
+    {
+     "offset": 167811,
+     "size": 2045,
+     "pts": 138750,
+     "dts": 138750,
+     "display": 37,
+     "idr": 0,
+     "sha": "281a0ecf122460dd339ca416fdfbf7c25242abb260d89d12618e927d0868c088"
+    },
+    {
+     "offset": 169856,
+     "size": 2991,
+     "pts": 157500,
+     "dts": 142500,
+     "display": 42,
+     "idr": 0,
+     "sha": "e2689830f6af8a360bb5ebed4b2f7376d669f166ae63b8f303f357f56b9edebb"
+    },
+    {
+     "offset": 172847,
+     "size": 2131,
+     "pts": 146250,
+     "dts": 146250,
+     "display": 39,
+     "idr": 0,
+     "sha": "1b63d92bc1410dbbe85b3fab4445cdaf8f37a847eb52e297e395c316a1fcbedd"
+    },
+    {
+     "offset": 174978,
+     "size": 1878,
+     "pts": 150000,
+     "dts": 150000,
+     "display": 40,
+     "idr": 0,
+     "sha": "bb56e44f61bcc7a8e3d0dba1edd34800fd0853e4f230a7b9cd941d46f1506ad5"
+    },
+    {
+     "offset": 176856,
+     "size": 2015,
+     "pts": 153750,
+     "dts": 153750,
+     "display": 41,
+     "idr": 0,
+     "sha": "00767ba6966c382f79969e6415cf7a33cd4a01c2dd7e6bd6959853c10004d00a"
+    },
+    {
+     "offset": 178871,
+     "size": 2608,
+     "pts": 172500,
+     "dts": 157500,
+     "display": 46,
+     "idr": 0,
+     "sha": "9c6a7e4b5774c14b54d85646a9fee8c130f8b369923a27130b232885e062d946"
+    },
+    {
+     "offset": 181479,
+     "size": 1993,
+     "pts": 161250,
+     "dts": 161250,
+     "display": 43,
+     "idr": 0,
+     "sha": "a32ee6f1f3d1990795c91d6200ee45f66a8ea4aed2cdcb9c7cf8ca2ed7edd759"
+    },
+    {
+     "offset": 183472,
+     "size": 1847,
+     "pts": 165000,
+     "dts": 165000,
+     "display": 44,
+     "idr": 0,
+     "sha": "83ee1c6d19592edfbd33bed2f616b1b9dbc71268e825d2d81516b9eb6da0bc4a"
+    },
+    {
+     "offset": 185319,
+     "size": 1922,
+     "pts": 168750,
+     "dts": 168750,
+     "display": 45,
+     "idr": 0,
+     "sha": "04d02119303db6ae53e00bc77482d454c1c825d8600fda9895314e85272a00b1"
+    },
+    {
+     "offset": 187241,
+     "size": 2549,
+     "pts": 176250,
+     "dts": 172500,
+     "display": 47,
+     "idr": 0,
+     "sha": "301103a6e2ae926756688f543c0d7fcf0b153d3521fe8e88256f9d13d414401e"
+    }
+   ]
+  },
+  {
+   "asset": {
+    "id": "hevc_720p24_main",
+    "filename": "hevc_720p24_main.hevc",
+    "sha256": "908cf18867e87e3782ef530d73a827fcdf82311970464f0536ef451689abf0fa",
+    "content": "Sintel movie excerpt; frame-rate converted for television cadence where needed",
+    "width": 1280,
+    "height": 720,
+    "coded_width": 1280,
+    "coded_height": 768,
+    "fps": 24,
+    "profile": 1,
+    "level": 93,
+    "refs": 4,
+    "bit_depth": 8,
+    "interlaced": 0,
+    "codec": 974921,
+    "count": 48,
+    "bytes": 680425,
+    "duration": 180000,
+    "first_gop_frames": 24
+   },
+   "packets": [
+    {
+     "offset": 0,
+     "size": 26228,
+     "pts": 0,
+     "dts": -3750,
+     "display": 0,
+     "idr": 1,
+     "sha": "f6ecd1fb9ec2f7d73c4d4db36bf793f48212ae8078312581c9ce57c346b8f4c4"
+    },
+    {
+     "offset": 26228,
+     "size": 11562,
+     "pts": 15000,
+     "dts": 0,
+     "display": 4,
+     "idr": 0,
+     "sha": "f7ed6769d348a2acda2bfccfd4dc001ccdc2991c0563bd8a012d19e912d5d398"
+    },
+    {
+     "offset": 37790,
+     "size": 6949,
+     "pts": 3750,
+     "dts": 3750,
+     "display": 1,
+     "idr": 0,
+     "sha": "95eeeb8e2b99609ab23aad44585b7e37b8b06c12eed58396cbdd28b85fece392"
+    },
+    {
+     "offset": 44739,
+     "size": 6936,
+     "pts": 7500,
+     "dts": 7500,
+     "display": 2,
+     "idr": 0,
+     "sha": "3131fc09b530e2bcb868d009a80d7e7b259d232f0598aa3e755af66be574f669"
+    },
+    {
+     "offset": 51675,
+     "size": 6247,
+     "pts": 11250,
+     "dts": 11250,
+     "display": 3,
+     "idr": 0,
+     "sha": "a98a2347f1b9b8d99cfbeb7b02762b23c18fdf55dd01f48f51838932f8764565"
+    },
+    {
+     "offset": 57922,
+     "size": 19245,
+     "pts": 30000,
+     "dts": 15000,
+     "display": 8,
+     "idr": 0,
+     "sha": "0b019ed3a0f62f82b743b7b5871e530f44877e12741b57ab1bcd210d054000f2"
+    },
+    {
+     "offset": 77167,
+     "size": 13338,
+     "pts": 18750,
+     "dts": 18750,
+     "display": 5,
+     "idr": 0,
+     "sha": "869d637748f259aeda298c68ab00775b52ecd1889a2312b37b805665211b09e9"
+    },
+    {
+     "offset": 90505,
+     "size": 14765,
+     "pts": 22500,
+     "dts": 22500,
+     "display": 6,
+     "idr": 0,
+     "sha": "dd6e88692d35035391dc6956fd062cf38ad1c8a3e18f429fa24a9c7b05de568b"
+    },
+    {
+     "offset": 105270,
+     "size": 15756,
+     "pts": 26250,
+     "dts": 26250,
+     "display": 7,
+     "idr": 0,
+     "sha": "3947c4b8cef018eb38c14d8c603a9c82958832af1a8ca55621cc5eb148820aab"
+    },
+    {
+     "offset": 121026,
+     "size": 22448,
+     "pts": 45000,
+     "dts": 30000,
+     "display": 12,
+     "idr": 0,
+     "sha": "aaa186802aee33482a5b2dedfec5a3479cdfb217156b516d9d18b45e08a368a1"
+    },
+    {
+     "offset": 143474,
+     "size": 19768,
+     "pts": 33750,
+     "dts": 33750,
+     "display": 9,
+     "idr": 0,
+     "sha": "2b5bad03423bb19cabe13d751887b8001f09946782167361f598bb90c7f18653"
+    },
+    {
+     "offset": 163242,
+     "size": 20672,
+     "pts": 37500,
+     "dts": 37500,
+     "display": 10,
+     "idr": 0,
+     "sha": "737534f85b206b20dfe7d050c8780b44787b934edfcfcc2fb6680c39385fd6cf"
+    },
+    {
+     "offset": 183914,
+     "size": 19151,
+     "pts": 41250,
+     "dts": 41250,
+     "display": 11,
+     "idr": 0,
+     "sha": "a301a9bdc496e5619715c49774108bf0049958808694600ce0eff8598e3d53e3"
+    },
+    {
+     "offset": 203065,
+     "size": 19289,
+     "pts": 60000,
+     "dts": 45000,
+     "display": 16,
+     "idr": 0,
+     "sha": "3f50ccf0e09bae691d0bc7c98c2d02a0b469c1522a11da52974eeae29a793c5b"
+    },
+    {
+     "offset": 222354,
+     "size": 20772,
+     "pts": 48750,
+     "dts": 48750,
+     "display": 13,
+     "idr": 0,
+     "sha": "ce6d6ee31191c184fa26186f0914b2cdd94c9c9f238935b7825fa2f970051710"
+    },
+    {
+     "offset": 243126,
+     "size": 20953,
+     "pts": 52500,
+     "dts": 52500,
+     "display": 14,
+     "idr": 0,
+     "sha": "ca0e128224e46ed2c1be6f162f2b0ad6865915c8ffb3e193b8f2ed93c031b023"
+    },
+    {
+     "offset": 264079,
+     "size": 17856,
+     "pts": 56250,
+     "dts": 56250,
+     "display": 15,
+     "idr": 0,
+     "sha": "8c545892be13b5b46ffe4849fe29a1d038a0b95eb6b3e3c4d59b2b7544047824"
+    },
+    {
+     "offset": 281935,
+     "size": 16028,
+     "pts": 75000,
+     "dts": 60000,
+     "display": 20,
+     "idr": 0,
+     "sha": "324817f662b889bc9da470a04edf7bb21158b604d92d45e65190465ae2b4c639"
+    },
+    {
+     "offset": 297963,
+     "size": 22890,
+     "pts": 63750,
+     "dts": 63750,
+     "display": 17,
+     "idr": 0,
+     "sha": "baaafef21c25d92b219b945922e69aabe8a935e32b8c96c6b7ff923c892794f7"
+    },
+    {
+     "offset": 320853,
+     "size": 24805,
+     "pts": 67500,
+     "dts": 67500,
+     "display": 18,
+     "idr": 0,
+     "sha": "5128798e572de8a270f1712aacd25a0755a132cfdf6a549871bf92da8ab02b5f"
+    },
+    {
+     "offset": 345658,
+     "size": 21270,
+     "pts": 71250,
+     "dts": 71250,
+     "display": 19,
+     "idr": 0,
+     "sha": "c26599bde229389a1f4306666acde5fefdd239fdb0f98a3c3481b1b6e8129f86"
+    },
+    {
+     "offset": 366928,
+     "size": 17588,
+     "pts": 86250,
+     "dts": 75000,
+     "display": 23,
+     "idr": 0,
+     "sha": "cb52192eff575c537352c77fb8b89659055d0b4d76ac25060460c6ebe330e72b"
+    },
+    {
+     "offset": 384516,
+     "size": 24156,
+     "pts": 78750,
+     "dts": 78750,
+     "display": 21,
+     "idr": 0,
+     "sha": "7cc9e309b82475c37d1fab0fc99b1e681312597c41d429754c46cdf2354b8d76"
+    },
+    {
+     "offset": 408672,
+     "size": 21191,
+     "pts": 82500,
+     "dts": 82500,
+     "display": 22,
+     "idr": 0,
+     "sha": "b2cd0ba9adc99151f1f105807bd004e268fb034e3606e3994611380b3c88aa1d"
+    },
+    {
+     "offset": 429863,
+     "size": 42250,
+     "pts": 90000,
+     "dts": 86250,
+     "display": 24,
+     "idr": 1,
+     "sha": "1b30b99cf3f28006d8947d2bf03748d7d8d775e724051d406039fd0e7c6d7254"
+    },
+    {
+     "offset": 472113,
+     "size": 19924,
+     "pts": 93750,
+     "dts": 90000,
+     "display": 25,
+     "idr": 0,
+     "sha": "36f9697edd71362c30c2af55ea04fdf4c0bd8f299da9f9148981844b67b3267e"
+    },
+    {
+     "offset": 492037,
+     "size": 9272,
+     "pts": 108750,
+     "dts": 93750,
+     "display": 29,
+     "idr": 0,
+     "sha": "b3860b2fad3e54c83a7ec7c3316cd5d1a164026b28458795e849b73985024308"
+    },
+    {
+     "offset": 501309,
+     "size": 14428,
+     "pts": 97500,
+     "dts": 97500,
+     "display": 26,
+     "idr": 0,
+     "sha": "897137f8ba041b23fc67002dc20bd186350428ba4052068f323bdb30eee56b51"
+    },
+    {
+     "offset": 515737,
+     "size": 11116,
+     "pts": 101250,
+     "dts": 101250,
+     "display": 27,
+     "idr": 0,
+     "sha": "c69d20b202115fcec2a4282e6114221ea474dfba8b98298dd3736c8563dd9c78"
+    },
+    {
+     "offset": 526853,
+     "size": 10944,
+     "pts": 105000,
+     "dts": 105000,
+     "display": 28,
+     "idr": 0,
+     "sha": "42845b7985c377becc8ea253cb0b55bd91e2e4185847b4b149e022298295f82b"
+    },
+    {
+     "offset": 537797,
+     "size": 11916,
+     "pts": 123750,
+     "dts": 108750,
+     "display": 33,
+     "idr": 0,
+     "sha": "4c9830da4d36abd05b8ffb488198f1a4a8fb9a8f84debe08740a9c1eaca62e13"
+    },
+    {
+     "offset": 549713,
+     "size": 15114,
+     "pts": 112500,
+     "dts": 112500,
+     "display": 30,
+     "idr": 0,
+     "sha": "6cfa479a59fe8436b601ff3cf834bb060bde816d261cf6593a121f7ec1234fe4"
+    },
+    {
+     "offset": 564827,
+     "size": 11122,
+     "pts": 116250,
+     "dts": 116250,
+     "display": 31,
+     "idr": 0,
+     "sha": "c61f59b889433e01131eca1b5121b7524d8b45a4a4668497555bce623764adf3"
+    },
+    {
+     "offset": 575949,
+     "size": 6008,
+     "pts": 120000,
+     "dts": 120000,
+     "display": 32,
+     "idr": 0,
+     "sha": "58349341e624e9f3cab7cdc3ed491a3933f7c9e390db0e52eed39e75a35dca69"
+    },
+    {
+     "offset": 581957,
+     "size": 8180,
+     "pts": 138750,
+     "dts": 123750,
+     "display": 37,
+     "idr": 0,
+     "sha": "979ad9caf333a27cfb8334dcda26bdc13659729ec2ea016b27494297d9247443"
+    },
+    {
+     "offset": 590137,
+     "size": 5781,
+     "pts": 127500,
+     "dts": 127500,
+     "display": 34,
+     "idr": 0,
+     "sha": "d23548ac44ce1fb5987fbcb4f41ff210267396b97c9a3265c2bf10dbc85c0dc4"
+    },
+    {
+     "offset": 595918,
+     "size": 5753,
+     "pts": 131250,
+     "dts": 131250,
+     "display": 35,
+     "idr": 0,
+     "sha": "18154da398dd6e64bae1189d33b8e1aee1b6ad6c14633ef7a57facb9069a7979"
+    },
+    {
+     "offset": 601671,
+     "size": 6583,
+     "pts": 135000,
+     "dts": 135000,
+     "display": 36,
+     "idr": 0,
+     "sha": "b434f380c4676320c828307087499396b3fbf8f334b08645b0fb94000d4021cf"
+    },
+    {
+     "offset": 608254,
+     "size": 8614,
+     "pts": 153750,
+     "dts": 138750,
+     "display": 41,
+     "idr": 0,
+     "sha": "f37cbf18d4640c64ce9f500b442fe48f059eed2852e70ccbbe41e0625bb17072"
+    },
+    {
+     "offset": 616868,
+     "size": 6953,
+     "pts": 142500,
+     "dts": 142500,
+     "display": 38,
+     "idr": 0,
+     "sha": "d63087b285a738fd984b9a0a16260c4196fbbfbcb53041d87ce286f9dff77f9d"
+    },
+    {
+     "offset": 623821,
+     "size": 6675,
+     "pts": 146250,
+     "dts": 146250,
+     "display": 39,
+     "idr": 0,
+     "sha": "ab2aef4e028659db6cb5056d08e058327f06d8f2dd922e253473878e2d1c35fd"
+    },
+    {
+     "offset": 630496,
+     "size": 7432,
+     "pts": 150000,
+     "dts": 150000,
+     "display": 40,
+     "idr": 0,
+     "sha": "d771b74a2811193f64a78deeba0657edd23802e8457910e8f1b1825a8afba7ad"
+    },
+    {
+     "offset": 637928,
+     "size": 7463,
+     "pts": 168750,
+     "dts": 153750,
+     "display": 45,
+     "idr": 0,
+     "sha": "9f16c1297ae61fee8d56e571f7b2d44a342ebb118ddcba33d765099aefdf985e"
+    },
+    {
+     "offset": 645391,
+     "size": 7524,
+     "pts": 157500,
+     "dts": 157500,
+     "display": 42,
+     "idr": 0,
+     "sha": "df1a57eff2f0e59f3e3d5e875941ead81b12b1a497ea7687426164d5bf30ebf7"
+    },
+    {
+     "offset": 652915,
+     "size": 6830,
+     "pts": 161250,
+     "dts": 161250,
+     "display": 43,
+     "idr": 0,
+     "sha": "17c356aa1b542c4036b7c90f6871a0d34d1fd7b1c4836ff639e2dc39a6974e4e"
+    },
+    {
+     "offset": 659745,
+     "size": 7180,
+     "pts": 165000,
+     "dts": 165000,
+     "display": 44,
+     "idr": 0,
+     "sha": "bb79d17f9fc7f0063458db2b08a6f04b69724727d2b589fb2e4c11b78ac8f7c1"
+    },
+    {
+     "offset": 666925,
+     "size": 7473,
+     "pts": 176250,
+     "dts": 168750,
+     "display": 47,
+     "idr": 0,
+     "sha": "3b679745d7121455ce14e4958256d42db5200ad05a7dd54b16bd634eed823653"
+    },
+    {
+     "offset": 674398,
+     "size": 6027,
+     "pts": 172500,
+     "dts": 172500,
+     "display": 46,
+     "idr": 0,
+     "sha": "b48fd4640421a03cf225d68d70176c40c8fa06a95f1dbdba27869a8d17573409"
+    }
+   ]
+  }
+ ]
+}

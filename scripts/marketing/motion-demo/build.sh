@@ -7,7 +7,7 @@ out="${1:-$repo/build/marketing-motion}"
 mkdir -p "$out"
 s="$repo/src"
 g++ -std=c++17 -O3 -march=native -pthread -w -I "$s" -o "$out/v7_motion_render" "$here/v7_motion_render.cpp" \
-    "$s/player/enhance/image.cpp" "$s/player/enhance/restoration.cpp" "$s/player/enhance/motion.cpp" \
+    "$s/player/enhance/image.cpp" "$s/player/enhance/restoration.cpp" "$s/player/enhance/motion.cpp" "$s/player/enhance/selection.cpp" \
     "$s/player/enhance/pipeline.cpp" "$s/player/enhance/session.cpp" "$s/player/enhance/capture.cpp" \
     "$s/player/enhance/task_pool.cpp" "$s/platform/thread_tuning.cpp" "$s/platform/thread_id.cpp" \
     "$s/core/hash.cpp" \

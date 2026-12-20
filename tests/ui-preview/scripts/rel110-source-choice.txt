@@ -1,0 +1,40 @@
+# 1.1.0 (owner): a film with no stream picked before: Play opens the source sheet (the account's order, no Automatic
+# row, the console's suggestion only as a mark); the stream picked plays and is remembered; Play again plays it at
+# once. Back on the start sheet leaves the player. (session.sh stremio, PREVIEW_MANY_STREAMS=1, PREVIEW_NO_ENHANCE=1)
+wait 7
+press up 1
+press right 2
+press x 1
+wait 6
+press right 1
+wait 1
+press x 1
+wait 5
+expect movie-detail
+shot 01-detail
+press x 1
+wait 7
+expect source-sheet
+shot 02-play-opens-the-sheet
+press o 1
+wait 2
+expect movie-detail
+shot 03-back-leaves-the-player
+press x 1
+wait 7
+expect source-sheet
+shot 04-top-stays-focused-as-add-ons-answer
+press x 1
+wait 8
+expect vod-player
+shot 05-picked-stream-plays
+press o 1
+wait 2
+expect movie-detail
+press x 1
+wait 8
+expect vod-player
+shot 06-play-again-continues-without-asking
+press o 1
+wait 2
+quit

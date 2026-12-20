@@ -481,11 +481,36 @@ namespace quality {
         return a;
     }
 
-    double softwareHeadroom(const Advertised &a) {
+    namespace {
+#if V7_NATIVE
+        Engine current = Engine::Native;
+#else
+        Engine current = Engine::Classic;
+#endif
+
+        // HEVC on the native path: milliseconds a picture by its size and its bits, through NATIVE3's five measurements
+        // (2.1 ms a megapixel + 5.9 ms a megabit; the DCI film took a fifth more than that and still played)
+        double nativeHevcHeadroom(double height, double fps, double mbps) {
+            const double megapixels = height * height * 16 / 9 / 1e6;
+            const double rate = mbps > 0 ? mbps : 20 * megapixels / 8.3;   // Mbit/s: the measured films'
+            return 1000 / (fps * (2.1 * megapixels + 5.9 * rate / fps));
+        }
+    }
+
+    Engine engine() { return current; }
+
+    void setEngine(Engine engine) { current = engine; }
+
+    bool dolbyVisionOnly(const Advertised &a) { return a.dolbyVision && !a.hdr && !a.hlg; }
+
+    double softwareHeadroom(const Advertised &a, double mbps) {
         const bool tenBit = a.bitDepth >= 10 || a.hdr || a.hlg || a.dolbyVision;
         std::string codec = a.videoCodec;
         if (codec.empty() && tenBit) {
             codec = "HEVC";   // HDR / 10-bit without a codec name: in practice HEVC
+        }
+        if (current == Engine::Native && codec == "HEVC") {
+            return nativeHevcHeadroom(a.height > 0 ? a.height : 1080, a.fps > 0 ? a.fps : 24, mbps > 0 ? mbps : a.mbps);
         }
         // pictures a second at 1080p, measured on the console (NG20-FIX2 Validation "software")
         double capacity;
@@ -494,7 +519,8 @@ namespace quality {
         } else if (codec == "VP9") {
             capacity = tenBit ? 60 : 76;
         } else if (codec == "H.264" && (tenBit || a.height > 1080)) {
-            capacity = tenBit ? 75 : 143;   // High 10 / above the hardware's size: software (play-high10 passed)
+            capacity = current == Engine::Native && a.height > 1080 ? (tenBit ? 240 : 458)   // 114.7 at 2160 lines
+                       : tenBit ? 75 : 143;   // High 10 / above the hardware's size: software (play-high10 passed)
         } else {
             return 0;   // the hardware decoder, MPEG-2 / MPEG-4, or nothing known
         }
@@ -504,24 +530,28 @@ namespace quality {
         return capacity / need;
     }
 
-    Fit ps4Fit(const Advertised &a) {
+    Fit ps4Fit(const Advertised &a, double mbps) {
         if (a.videoCodec == "AV1") {
             return Fit::Unsupported;
         }
-        if (a.height >= 2160) {
+        const bool native = current == Engine::Native;
+        if (a.height >= 2160 && !native) {
             return Fit::Unlikely;
         }
         // Dolby Vision alone is profile 5 (no HDR10 base layer): mpv 0.34 cannot reshape it, its colours come out
         // green and purple. With an HDR10 / HLG base ("DV HDR10", profiles 7 and 8) the base layer plays as HDR.
-        if (a.dolbyVision && !a.hdr && !a.hlg) {
+        if (dolbyVisionOnly(a)) {
             return Fit::Unlikely;
         }
-        const double headroom = softwareHeadroom(a);
+        if (native && a.height > 1080 && a.videoCodec == "VP9") {
+            return Fit::Uncertain;   // not measured
+        }
+        const double headroom = softwareHeadroom(a, mbps);
         if (headroom <= 0) {
             return Fit::Good;
         }
         // 2x: room for the sound, the picture processing and a hard scene; below 0.85 it cannot keep up
-        return headroom >= 2 ? Fit::Demanding : headroom >= 0.85 ? Fit::Uncertain : Fit::Unlikely;
+        return headroom >= (native ? 1.4 : 2) ? Fit::Demanding : headroom >= 0.85 ? Fit::Uncertain : Fit::Unlikely;
     }
 
     std::string summary(const Advertised &a) {
@@ -576,6 +606,9 @@ namespace quality {
 
         // points for a resolution: the fixed steps of the order when no bitrate is known
         double heightPoints(int height) {
+            if (current == Engine::Native && height >= 1440) {
+                return height >= 2160 ? 7 : 6.5;   // shown at 1080 lines, with finer colours than a 1080p file has
+            }
             return height == 1080 ? 6 : height == 720 ? 5 : height == 0 ? 4 : height == 1440 ? 2 : height > 1440 ? 0
                    : height >= 576 ? 2 : height >= 480 ? 1.5 : height >= 360 ? 1 : 0.5;
         }
@@ -622,19 +655,26 @@ namespace quality {
         for (size_t i = 0; i < list.size(); i++) {
             const Advertised &a = list[i];
             const double mbps = i < o.mbps.size() ? o.mbps[i] : 0;
-            double score = fitScore(ps4Fit(a)) * 10;
-            bool lang = !pref.empty() && std::find(a.languages.begin(), a.languages.end(), pref) != a.languages.end();
-            // the preferred language outweighs H.264 over HEVC, never an uncertain 10-bit / HDR picture
-            score += (lang ? (a.dubbed ? 9 : 8) : 0) * languageWeight;
-            // subtitles in the preferred subtitle language: below the audio language, above the resolution
-            bool subs = !subPref.empty() && (std::find(a.subtitleLanguages.begin(), a.subtitleLanguages.end(), subPref)
-                                             != a.subtitleLanguages.end());
-            if (!subs && !subPref.empty() && i < o.attached.size()) {
-                for (const auto &l: o.attached[i]) {
-                    subs |= tracks::normalizeLanguage(l) == subPref;
+            const bool native = current == Engine::Native;
+            const Fit fit = ps4Fit(a, mbps);
+            // the native path: what plays with room to spare is no reason to prefer another file, only a hair
+            double score = (native && fit == Fit::Demanding ? 3.9 : fitScore(fit)) * 10;
+            if (o.languagePointsGiven) {
+                score += (i < o.languagePoints.size() ? o.languagePoints[i] : 0) * languageWeight;   // NEXT1-FIX1
+            } else {
+                bool lang = !pref.empty() && std::find(a.languages.begin(), a.languages.end(), pref) != a.languages.end();
+                // the preferred language outweighs H.264 over HEVC, never an uncertain 10-bit / HDR picture
+                score += (lang ? (a.dubbed ? 9 : 8) : 0) * languageWeight;
+                // subtitles in the preferred subtitle language: below the audio language, above the resolution
+                bool subs = !subPref.empty() && (std::find(a.subtitleLanguages.begin(), a.subtitleLanguages.end(), subPref)
+                                                 != a.subtitleLanguages.end());
+                if (!subs && !subPref.empty() && i < o.attached.size()) {
+                    for (const auto &l: o.attached[i]) {
+                        subs |= tracks::normalizeLanguage(l) == subPref;
+                    }
                 }
+                score += (subs ? 3 : 0) * languageWeight;
             }
-            score += (subs ? 3 : 0) * languageWeight;
             double picture = heightPoints(a.height);
             double delivered = deliveredHeight(a, mbps);
             if (delivered > 0) {
@@ -643,13 +683,20 @@ namespace quality {
                 double points = deliveredPoints(delivered);
                 picture = a.height > 1080 ? std::min(picture, points) : points;
                 double rich = mbps * codecFactor(a.videoCodec) / 6;
-                if (a.height == 1080 && rich > 1) {
-                    picture += std::min(2.0, std::log2(rich));
+                if ((a.height == 1080 || (native && a.height > 1080)) && rich > 1) {
+                    picture += std::min(2.0, std::log2(rich)) + (a.height > 1080 ? 0.5 : 0);
                 }
             }
             score += picture * pictureWeight;
-            score += a.lowQuality ? -10 : a.source == "Remux" || a.source == "BluRay" || a.source == "WEB-DL" ? 1
-                     : a.source == "WEBRip" ? 0.7 : a.source == "WEB" ? 0.6 : a.source.empty() ? 0.5 : 0.3;
+            // NEXT3 §12 (audit): no points for a release word (Remux, BluRay, WEB-DL...): the picture counts by what is
+            // stated or measured (resolution, codec, bitrate). A cinema recording (CAM / TS, as the release says) stays
+            // far down: it says the picture itself is poor, never a reason to prefer it
+            if (a.lowQuality) {
+                score -= 10;
+            }
+            if (native && o.preference == Preference::Balanced && mbps >= 40) {
+                score -= 2;   // needs a fast, steady connection for a picture 1080 lines cannot show more of
+            }
             if (o.preference == Preference::Light && mbps > 6) {
                 score -= std::min(8.0, (mbps - 6) * 0.8);
             }

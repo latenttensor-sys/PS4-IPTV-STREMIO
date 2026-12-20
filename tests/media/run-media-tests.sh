@@ -17,7 +17,7 @@ g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -pthread ${SAN
     "$T/mbedtls/lib/libmbedtls.a" "$T/mbedtls/lib/libmbedx509.a" "$T/mbedtls/lib/libmbedcrypto.a" -lm -ldl
 g++ -std=c++17 -O1 -Wall -Wextra -Werror -Wno-unused-parameter -I "$REPO/src" -o "$OUT/mpv_options" \
     "$REPO/tests/media/mpv_options.cpp" "$REPO/src/player/display.cpp" "$REPO/src/player/subtitle_style.cpp" \
-    "$REPO/src/i18n/i18n.cpp" "$REPO/src/i18n/strings_en.cpp" "$REPO/src/i18n/strings_tr.cpp" "$REPO/src/core/utf8.cpp" \
+    "$REPO/src/i18n/i18n.cpp" "$REPO/src/i18n/strings_en.cpp" "$REPO/src/i18n/strings_tr.cpp" "$REPO/src/i18n/strings_es.cpp" "$REPO/src/i18n/strings_fr.cpp" "$REPO/src/i18n/strings_de.cpp" "$REPO/src/i18n/strings_pt.cpp" "$REPO/src/i18n/strings_ru.cpp" "$REPO/src/core/utf8.cpp" \
     "$REPO/src/platform/log.cpp" "$REPO/src/platform/redact.cpp" "$REPO/src/platform/fs.cpp" "$REPO/src/platform/clock.cpp" \
     "$REPO/src/core/format.cpp"
 # the PS4's mpv 0.34.1 source (options table) for the option-name check; optional

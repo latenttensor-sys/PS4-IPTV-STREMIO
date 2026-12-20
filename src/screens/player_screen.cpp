@@ -371,7 +371,7 @@ namespace {
                 plan = stability::FormatPlan();   // the portal's link decides the format
                 plan.first = "ts";
             } else {
-                plan = stability::planFormats(formatSetting(s.streamFormat), app.session().account.outputFormats,
+                plan = stability::planFormats(formatSetting(app.sourceSettings().streamFormat), app.session().account.outputFormats,
                                               app.session().learnedLiveFormat);
             }
             format = plan.first;
@@ -389,7 +389,7 @@ namespace {
 
         void open() {
             Playback &pb = app.playback();
-            pb.applyOptions(stability::mpvOptions(preset));
+            pb.setBufferKind(bufferpolicy::Kind::Live, preset);   // §8: the preset itself, measured and explained
             // the default video geometry (mpv keeps vo properties between files: a change made in a movie's
             // Options panel must not carry over to Live TV)
             pb.applyOptions(display::mpvOptions(app.settings().get().defaultGeometry(), (int) theme::SCREEN_W,
@@ -479,7 +479,7 @@ namespace {
             }
             // Auto mode remembers a format that only worked as the fallback, for the next channels
             if (pb.started() && recovery.fallbackUsed() && format != plan.first
-                && app.settings().get().streamFormat == StreamFormat::Auto
+                && app.sourceSettings().streamFormat == StreamFormat::Auto
                 && app.session().learnedLiveFormat != format) {
                 app.session().learnedLiveFormat = format;
                 LOG_I("player", "auto format: %s works for this provider, using it first from now on", format.c_str());
@@ -591,7 +591,11 @@ namespace {
                 guideSpinner->tick(now);
             }
             if (info->isVisible()) {
-                infoPanel.set(screens::playbackSummary(si, app.playback().audioPlan()));
+                {
+                    auto rows = screens::playbackSummary(si, app.playback().audioPlan());
+                    screens::addBufferingRows(rows, app.playback());   // §8.4
+                    infoPanel.set(rows);
+                }
 #ifdef PS4IPTV_ENGINEERING
                 std::string reason = recovery.reasonText();
                 std::vector<std::pair<const char *, std::string>> lines = {
@@ -611,7 +615,7 @@ namespace {
                         {"info.audio", si.sampleRate > 0 ? diag::format("%d Hz, ", si.sampleRate) + tracks::channelsName(si.channels) : "-"},
                         {"info.output", screens::audioOutputInfo(si, app.playback().audioPlan())},
                         {"info.buffer", diag::format("%.1f s", si.cacheSeconds)},
-                        {"info.network", si.cacheSpeed > 0 ? diag::format("%lld KB/s", si.cacheSpeed / 1000) : "-"},
+                        {"info.network", si.cacheSpeed > 0 ? tr("torrent.speed", {std::to_string(si.cacheSpeed / 1000) + " " + tr("format.unit_kb")}) : "-"},
                         {"info.dropped", screens::droppedText(si)},
                         {"info.stability", tr(stabilityKey(preset))},
                         {"info.state", tr(statusKey(rs))},

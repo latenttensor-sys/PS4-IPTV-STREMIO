@@ -1,6 +1,7 @@
 #include "colour_gpu.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 
 #include "../../platform/log.h"
@@ -21,7 +22,11 @@ namespace colourgpu {
                          SHARED_BYTES = ((OUT_AT + OUT_BYTES) + (2u << 20) - 1) / (2u << 20) * (2u << 20);
         // NG28: a fit picture's: the picture in as large as it is (at 256 bytes), the result after it
         size_t fitOutAt(size_t inBytes) { return IN_AT + (inBytes + 255) / 256 * 256; }
-        size_t sharedFor(size_t outAt) { return (outAt + OUT_BYTES + (2u << 20) - 1) / (2u << 20) * (2u << 20); }
+        // NEXT2: the result as large as it is when a wide fit makes it larger than OUT_BYTES (2048x1080 > 1920x1088)
+        size_t sharedFor(size_t outAt, size_t outBytes) {
+            return (outAt + std::max(OUT_BYTES, outBytes) + (2u << 20) - 1) / (2u << 20) * (2u << 20);
+        }
+        std::atomic<bool> wideFitOn{false};   // NEXT2 EXPERIMENTAL: Converter::setWideFit
         constexpr double GPU_TICKS_PER_MS = 100000.0;   // the console's GPU clock: 99.75 MHz (NG18-FIX4 reports)
 
         static_assert(CL_FLOATS * sizeof(float) <= TABLE_BYTES, "the tables fit");
@@ -81,12 +86,16 @@ namespace colourgpu {
             why = "too narrow to halve";
             return false;
         }
-        if (ow > MAX_WIDTH || oh > MAX_HEIGHT) {
-            why = "larger than 3840x2176";
+        if (ow > (wideFitOn.load() ? WIDE_FIT_WIDTH : MAX_WIDTH) || oh > MAX_HEIGHT) {
+            why = wideFitOn.load() ? "larger than 4096x2176" : "larger than 3840x2176";
             return false;
         }
         return true;
     }
+
+    void Converter::setWideFit(bool on) { wideFitOn = on; }
+
+    bool Converter::wideFit() { return wideFitOn.load(); }
 
     bool Converter::broken() {
         return everBroken || device == nullptr || device->stuck;
@@ -164,13 +173,13 @@ namespace colourgpu {
         if (halve ? !fitSize(w, h, ow, oh, why) : !fits(w, h, depth, why)) {
             return false;
         }
-        if (t.data.size() != (size_t) CL_FLOATS || (!halve && (t.flags & CL_PLAIN))) {
+        if (t.data.size() != (size_t) CL_FLOATS) {
             why = "tables of another layout";
             return false;
         }
         const int b = (t.flags & CL_DEEP) ? 2 : 1;
         const size_t at = halve ? fitOutAt((size_t) (2 * ow) * (2 * oh) * 3 / 2 * b) : OUT_AT;
-        if (!mapMemory(halve ? sharedFor(at) : SHARED_BYTES, why)) {
+        if (!mapMemory(halve ? sharedFor(at, (size_t) ow * oh * 3 / 2) : SHARED_BYTES, why)) {
             return false;
         }
         tables = t.data;

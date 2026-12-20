@@ -1,4 +1,6 @@
 # NG27: an add-on movie downloaded from its torrent (local seeder): Download -> P2P notice -> Downloads screen
+# NEXT1/NEXT2: Download opens the download source sheet first (torrents only); Cross picks the focused torrent
+# (its waits add up past run.sh's 120 s default: run it with PREVIEW_TIMEOUT=240)
 wait 7
 press up 1
 press right 2
@@ -13,6 +15,10 @@ press right 2
 wait 0.5
 shot details-download
 press x 1
+wait 3
+expect source-sheet
+shot download-sheet
+press x 1
 wait 1
 shot consent
 press right 1
@@ -25,7 +31,7 @@ shot downloading
 wait 40
 shot downloading-2
 wait 45
-press r1 1
+press r2 1
 wait 1
 shot downloaded
 press x 1

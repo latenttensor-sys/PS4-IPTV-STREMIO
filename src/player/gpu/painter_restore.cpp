@@ -387,6 +387,8 @@ namespace gpu {
                 rs.stopped++;
                 return false;
             }
+            const double gaveWay = giveDrawingWay(true, stop);   // NATIVE5-FIX6: pictures being sent go first
+            if (gaveWay > 0 && r.waited) *r.waited += gaveWay;   // the feeder only waited (setDrawFirst)
             if (!sendRestore(at, r, layout, hold.frame[0], out, stages, slice, stages & RESTORE_FINE ? fineTicks : coarseTicks,
                              notice, error)) {
                 if (outSlot >= 0 && device.stuck) {

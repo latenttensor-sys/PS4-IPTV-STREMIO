@@ -1,0 +1,40 @@
+# NEXT1-FIX1 §3: the source sheet's personalized order (default "Best for me": the source's languages count, with how
+# sure each is), Sort > "Best for this console" (languages not counted, remembered for the source), and back.
+# NEXT2: the order is in the one preferences sheet (Options), applied at once, Circle closes it
+wait 7
+press up 1
+press right 2
+press x 1
+wait 6
+press right 1
+wait 1
+press x 1
+wait 5
+expect movie-detail
+shot 01-details
+press right 1
+wait 0.5
+press x 1
+wait 4
+where 02-sheet
+shot 02-sheet-best-for-me
+press options 1
+wait 1
+expect source-prefs
+shot 03-sort-picker
+press down 6
+press x 1
+press o 1
+wait 2
+expect source-sheet
+shot 04-console-first
+press options 1
+wait 1
+press up 6
+press x 1
+press o 1
+wait 2
+shot 05-best-for-me-again
+press o 1
+wait 1
+quit

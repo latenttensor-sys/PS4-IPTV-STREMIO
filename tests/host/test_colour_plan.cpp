@@ -286,3 +286,111 @@ TEST(colour_plan_fit_large_pictures) {
     const Plan odd = plan(P("yuv420p10", "bt.2020-ncl", "bt.2020", "pq", 4.926, "display", 3840, 1606, 24), true, true);
     CHECK(odd.fit && odd.fitHeight == 802);
 }
+
+// NEXT1-FIX1 F7: a deep or undrawable picture larger than 1920x1088 that the graphics processor cannot halve (the DCI
+// 4096x2160 step: halved it is 2048 wide) is scaled on the processor in one threaded pass, then mapped at its new size
+TEST(colour_plan_cpu_fit_too_large_to_halve) {
+    const Params dci = P("yuv420p10", "bt.2020-ncl", "bt.2020", "pq", 4.926, "display", 4096, 2160, 24);
+    const Plan old = plan(dci, true, true);   // as NEXT1: no filter for the size (mpv's own full-size conversion)
+    CHECK(!old.cpuFit && !old.convert);
+    const Plan cpu = plan(dci, true, true, true);
+    CHECK(cpu.cpuFit && cpu.convert && !cpu.fit && cpu.fitWidth == 1920 && cpu.fitHeight == 1012);
+    CHECK_EQ(cpu.convertFilter, std::string("scale=w=1920:h=1012:flags=bilinear,format=yuv420p"));
+    CHECK_EQ(cpu.convertOptions, std::string("threads=3"));
+    // then tone mapped on the graphics processor at 1920x1012 (no longer the 10000 nit tag)
+    CHECK(cpu.kind == Kind::Mapped && cpu.gpu && !cpu.mapLate && cpu.mapFilter.rfind("v7colour=", 0) == 0
+          && cpu.mapFilter.find("fit=1") == std::string::npos);
+    CHECK(cpu.summary.find("4096x2160 yuv420p10 scaled to 1920x1012 8-bit 4:2:0 on the processor") == 0);
+    CHECK(cpu != old);
+    CHECK_EQ(chain(cpu, false, false, ""),
+             "@v7fmt:lavfi=graph=[scale=w=1920:h=1012:flags=bilinear,format=yuv420p]:o=[threads=3],@v7cs:lavfi=["
+             + cpu.mapFilter + "],@v7tag:format=" + cpu.tagFilter);
+    // no graphics processor: scaled all the same, the description then approximate / the console's HDR10 shader
+    const Plan cpuOnly = plan(dci, false, false, true);
+    CHECK(cpuOnly.cpuFit && cpuOnly.fitWidth == 1920 && !cpuOnly.gpu && cpuOnly.mapFilter.empty());
+    // a 4K picture the graphics processor halves keeps that way (NG28), and a 1080p one is never touched
+    const Params hdr = P("yuv420p10", "bt.2020-ncl", "bt.2020", "pq", 4.926, "display", 3840, 1600, 23.976);
+    CHECK(plan(hdr, true, true, true) == plan(hdr, true, true) && plan(hdr, true, true, true).fit);
+    const Params hd = P("yuv420p10", "bt.2020-ncl", "bt.2020", "pq", 4.926, "display", 1920, 1080, 24);
+    CHECK(plan(hd, true, true, true) == plan(hd, true, true));
+    // an 8-bit SDR 4096 picture the renderer draws as decoded: left as it is (no processor work for nothing)
+    const Params sdr8 = P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", 4096, 2160, 24);
+    CHECK(!plan(sdr8, true, true, true).cpuFit && !plan(sdr8, true, true, true).convert);
+    // 4:2:2 10-bit 3840 (the GPU halves only 4:2:0): scaled on the processor, 1920x1080
+    const Params p422 = P("yuv422p10", "bt.709", "bt.709", "bt.1886", 1, "display", 3840, 2160, 25);
+    const Plan c422 = plan(p422, true, true, true);
+    CHECK(c422.cpuFit && c422.fitWidth == 1920 && c422.fitHeight == 1080 && c422.kind == Kind::Convert);
+    // a scope DCI picture keeps its shape: 4096x1716 -> 1920x804
+    const Plan scope = plan(P("yuv420p10", "bt.709", "bt.709", "bt.1886", 1, "display", 4096, 1716, 24), true, true, true);
+    CHECK(scope.cpuFit && scope.fitWidth == 1920 && scope.fitHeight == 804);
+    int w = 0, h = 0;
+    CHECK(!cpuFitSize(1920, 1080, w, h) && cpuFitSize(4096, 2160, w, h) && w == 1920 && h == 1012);
+}
+
+// NEXT2 §3: the NEXT1FIX1 2160p24 start freeze (409 ms). The 10-bit 3840x2160 SDR film: mpv's first output (before
+// the plan's filter) is 3840x2160 yuv420p, drawable: it must not end the paused start's wait; the halved 1920x1080 does
+TEST(colour_plan_output_of_the_plans_size_ends_the_wait) {
+    const Params in = P("yuv420p10", "bt.709", "bt.709", "bt.1886", 1, "display", 3840, 2160, 24);
+    const Plan fit = plan(in, true, true, true);
+    CHECK(fit.fit && fit.fitWidth == 1920 && fit.fitHeight == 1080);
+    const Params early = P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", 3840, 2160, 24);
+    CHECK(drawable(early));
+    CHECK(!planOutput(fit, early));   // before: drawable() alone released the start with this picture
+    CHECK(planOutput(fit, P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", 1920, 1080, 24)));
+    // DCI 4096x2160: whichever smaller size the plan picks (halved or scaled on the processor) is the one that counts
+    const Params dci = P("yuv420p10", "bt.709", "bt.709", "bt.1886", 1, "display", 4096, 2160, 24);
+    const Plan d = plan(dci, true, true, true);
+    if (d.fit || d.cpuFit) {
+        CHECK(!planOutput(d, P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", 4096, 2160, 24)));
+        CHECK(planOutput(d, P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", d.fitWidth, d.fitHeight, 24)));
+    }
+    // a plan that keeps the size: any drawable output, as before
+    const Params hd = P("yuv420p", "bt.709", "bt.709", "bt.1886", 1, "display", 1920, 1080, 24);
+    const Plan same = plan(hd, true, true, true);
+    CHECK(!same.fit && !same.cpuFit && planOutput(same, hd));
+    // an undrawable output never ends it
+    CHECK(!planOutput(fit, P("yuv420p", "rgb", "bt.709", "bt.1886", 1, "display", 1920, 1080, 24)));
+}
+
+// NEXT2 §3 EXPERIMENTAL wide fit: the DCI HDR10 film halved on the graphics processor to 2048 x 1080 (no cpu fit);
+// without it the cpu fit as NEXT1-FIX1; 3840 wide pictures are unchanged either way
+TEST(colour_plan_wide_fit_only_when_asked) {
+    colourplan::Params dci;
+    dci.pixfmt = "yuv420p10";
+    dci.matrix = "bt.2020-ncl";
+    dci.levels = "limited";
+    dci.primaries = "bt.2020";
+    dci.gamma = "pq";
+    dci.light = "display";
+    dci.peak = 4.926;
+    dci.width = 4096;
+    dci.height = 2160;
+    dci.fps = 24;
+    const colourplan::Plan before = colourplan::plan(dci, true, true, true);
+    CHECK(before.cpuFit && !before.fit && before.fitWidth == 1920 && before.fitHeight == 1012);
+    const colourplan::Plan wide = colourplan::plan(dci, true, true, true, true);
+    CHECK(wide.fit && !wide.cpuFit && wide.fitWidth == 2048 && wide.fitHeight == 1080 && wide.gpu);
+    CHECK(wide.mapFilter.find(":fit=1") != std::string::npos);
+    CHECK(wide.summary.find("EXPERIMENTAL wide") != std::string::npos);
+    // the renderer's input of the plan's size ends the start's wait (planOutput)
+    colourplan::Params out = dci;   // what the renderer gets: mapped to BT.709 SDR and described so (tagFilter)
+    out.pixfmt = "yuv420p";
+    out.matrix = "bt.709";
+    out.primaries = "bt.709";
+    out.gamma = "bt.1886";
+    out.peak = 1;
+    out.width = 2048;
+    out.height = 1080;
+    CHECK(colourplan::planOutput(wide, out));
+    out.width = 1920;
+    out.height = 1012;
+    CHECK(!colourplan::planOutput(wide, out));
+    // no graphics processor: never wide (the cpu fit)
+    const colourplan::Plan noGpu = colourplan::plan(dci, false, false, true, true);
+    CHECK(noGpu.cpuFit && !noGpu.fit);
+    // 3840 x 2160: halved to 1920 x 1080 with or without
+    colourplan::Params uhd = dci;
+    uhd.width = 3840;
+    const colourplan::Plan a = colourplan::plan(uhd, true, true, true), b = colourplan::plan(uhd, true, true, true, true);
+    CHECK(a == b && a.fit && a.fitWidth == 1920 && a.fitHeight == 1080);
+}

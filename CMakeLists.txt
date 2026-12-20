@@ -16,7 +16,7 @@ endif ()
 # Settings, Diagnostics, log), the User-Agent, and the PS4 APP_VER / VERSION of param.sfo ("XX.YY": MAJOR as two
 # digits, then MINOR and PATCH as one digit each: 0.3.0 -> 00.30, 0.4.0 -> 00.40, 1.2.3 -> 01.23). APP_VER must
 # grow with every release (the console refuses to install an older APP_VER over a newer one).
-set(APP_VERSION "1.0.0")
+set(APP_VERSION "1.1.0")
 set(PS4IPTV_CHECKPOINT "" CACHE STRING "Unique identifier of an isolated player checkpoint")
 set(PS4IPTV_CHECKPOINT_VERSION "" CACHE STRING "Application version of the checkpoint")
 if (PS4IPTV_CHECKPOINT)
@@ -47,7 +47,21 @@ set_property(CACHE V7_EDITION PROPERTY STRINGS lite premium)
 if (NOT V7_EDITION STREQUAL "lite" AND NOT V7_EDITION STREQUAL "premium")
     message(FATAL_ERROR "V7_EDITION must be lite or premium, not '${V7_EDITION}'")
 endif ()
-if (V7_EDITION STREQUAL "premium" AND NOT PS4IPTV_CHECKPOINT)
+# V7_NATIVE: the native path (docs/v7-native/ARCHITECTURE.md section 5) - V7's own picture on the graphics processor and
+# the video output instead of SDL's window, Piglet and mpv's OpenGL renderer, in a package of the category "gd" with
+# 4608 MiB of direct memory. OFF: none of it is compiled and the player is built exactly as before (NEXT4).
+# 1.1.0: the release's video path. An engineering checkpoint (PS4IPTV_CHECKPOINT) keeps the test title VNPL00001 and
+# its own data folder /data/V7NATIVE/ (V7_NATIVE_TEST_TITLE); a release keeps the editions' titles and /data/PS4IPTV/.
+option(V7_NATIVE "Native video path (the 1.1.0 release's; OFF: the classic SDL / Piglet path)" OFF)
+set(V7_NATIVE_TEST_TITLE OFF)
+if (V7_NATIVE AND PS4IPTV_CHECKPOINT)
+    set(V7_NATIVE_TEST_TITLE ON)
+endif ()
+if (V7_NATIVE_TEST_TITLE)
+    set(APP_TITLE_ID "VNPL00001")   # beside V7 Player, never over it
+    set(APP_PKG_TITLE "V7 Player Native")
+    set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon0.png")
+elseif (V7_EDITION STREQUAL "premium" AND NOT PS4IPTV_CHECKPOINT)
     set(APP_TITLE_ID "IPTV00003")   # V7 Player Premium
     set(APP_PKG_TITLE "V7 Player Premium")
     set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon0-premium.png")
@@ -74,7 +88,19 @@ add_subdirectory("${PPLAY_DIR}/libcross2d" "${CMAKE_BINARY_DIR}/libcross2d")
 get_target_property(_cross2d_sources cross2d SOURCES)
 list(FILTER _cross2d_sources EXCLUDE REGEX "sdl2_renderer\\.cpp$")
 set_property(TARGET cross2d PROPERTY SOURCES "${_cross2d_sources}")
-target_sources(cross2d PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/sdl_renderer.cpp")
+if (V7_NATIVE)
+    target_sources(cross2d PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/native/native_renderer.cpp")
+    # src/native/gl_shim.cpp has the OpenGL functions: Piglet's library is not linked
+    foreach (_prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+        get_target_property(_libs cross2d ${_prop})
+        if (_libs)
+            list(FILTER _libs EXCLUDE REGEX "Piglet")
+            set_property(TARGET cross2d PROPERTY ${_prop} "${_libs}")
+        endif ()
+    endforeach ()
+else ()
+    target_sources(cross2d PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/sdl_renderer.cpp")
+endif ()
 # 1.0.0: stb_image v2.34 (one upstream change reverted; third_party/stb/README.V7.txt) in place of libcross2d's v2.23,
 # which decodes the posters providers and add-ons serve: found first for libcross2d (gl_texture.cpp compiles the
 # decoder) and, through it, the app (src/images/image_decode.cpp). stb_image_write.h stays libcross2d's.
@@ -179,6 +205,26 @@ file(GLOB V7_WEBP_SOURCES CONFIGURE_DEPENDS third_party/libwebp/src/*/*.c)
 list(APPEND APP_SOURCES ${V7_WEBP_SOURCES})
 set_source_files_properties(${V7_WEBP_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" COMPILE_DEFINITIONS "WEBP_USE_THREAD")
 list(FILTER APP_SOURCES EXCLUDE REGEX "/platform/sdl_renderer\\.cpp$")
+if (V7_NATIVE)
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/native/native_renderer\\.cpp$")   # in libcross2d, above
+    list(APPEND APP_SOURCES src/native/heap_ps4.c src/native/player_heap.c)
+    if (NOT V7_NATIVE_TEST_TITLE)   # 1.1.0: a release uses V7 Player's own folder: nothing is copied at its first start
+        list(FILTER APP_SOURCES EXCLUDE REGEX "/native/first_start\\.cpp$")
+    endif ()
+else ()
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/native/")
+endif ()
+# EXPERIMENTAL Smart Audio Matching (src/sync, src/player/smart_audio.*, audio_match_job.*): private engineering builds
+# only. OFF: none of it is compiled and no V7_SMART_AUDIO code path exists (the 1.0.0 build). Patent review pending
+# (docs/research-sync-2026-12/REPORT-R1.md section 8). (Smart Subtitle Sync was discontinued on 2026-12-15: its engine,
+# speech model and tap filter are archived in build/checkpoint-v7-sync1val.)
+option(V7_SMART_AUDIO "EXPERIMENTAL Smart Audio Matching (private engineering builds)" OFF)
+if (NOT V7_SMART_AUDIO)
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/src/sync/")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/player/smart_audio\\.cpp$")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/player/audio_match_job\\.cpp$")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/screens/console_audio_validation\\.cpp$")
+endif ()
 list(FILTER APP_SOURCES EXCLUDE REGEX "/platform/audio_probe\\.cpp$")
 # NG26: the diagnostic screens only builds that can open them have (consumer packages and checkpoints have neither):
 # the text rendering test opens at launch in a Debug build with PS4IPTV_TEXT_TEST_AT_START, the hardware decoder's
@@ -190,7 +236,7 @@ if (NOT PS4IPTV_HWDEC OR PS4IPTV_HWDEC_VALIDATED)
     list(FILTER APP_SOURCES EXCLUDE REGEX "/screens/hwdec_test_screen\\.cpp$")
 endif ()
 if (NOT PS4IPTV_CONSOLE_TEST)
-    list(FILTER APP_SOURCES EXCLUDE REGEX "/(screens/console_test_screen|app/console_test)\\.cpp$")
+    list(FILTER APP_SOURCES EXCLUDE REGEX "/(screens/console_test_screen|screens/console_audio_validation|app/console_test)\\.cpp$")
     list(FILTER APP_SOURCES EXCLUDE REGEX "/player/bench/")
 endif ()
 if (PS4IPTV_HWDEC_VALIDATED)
@@ -208,7 +254,7 @@ set_source_files_properties(${PPLAY_UNMODIFIED_SOURCES} PROPERTIES COMPILE_OPTIO
 # Video processing: the pixel code in the AVX form of its 128-bit instructions (never wider), for which the console's
 # processor needs fewer cycles (10-18 % for most of these loops in llvm-mca's model of it). Only these files:
 # session.cpp asks the processor and the system for AVX before it uses them (V7_ENHANCE_AVX).
-set_source_files_properties(src/player/enhance/image.cpp src/player/enhance/motion.cpp
+set_source_files_properties(src/player/enhance/image.cpp src/player/enhance/motion.cpp src/player/enhance/selection.cpp
         PROPERTIES COMPILE_OPTIONS "-mavx;-mprefer-vector-width=128;-mtune=btver2")
 target_compile_definitions(${PROJECT_NAME} PRIVATE V7_ENHANCE_AVX=1)
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -243,6 +289,16 @@ endif ()
 if (PS4IPTV_ENGINEERING)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PS4IPTV_ENGINEERING=1)
 endif ()
+if (V7_SMART_AUDIO)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE V7_SMART_AUDIO=1)
+endif ()
+if (V7_NATIVE)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE V7_NATIVE=1)
+    target_link_options(${PROJECT_NAME} PRIVATE "--wrap=SDL_GL_GetDrawableSize")   # src/native/native_renderer.cpp
+endif ()
+if (V7_NATIVE_TEST_TITLE)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE V7_NATIVE_TEST_TITLE=1)
+endif ()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE V7_EDITION_PREMIUM=$<IF:$<STREQUAL:${V7_EDITION},premium>,1,0>)
 if (PS4IPTV_HWDEC_VALIDATED)
@@ -253,7 +309,7 @@ if (PS4IPTV_HWDEC_VALIDATED)
     set_target_properties(${PROJECT_NAME} PROPERTIES C_STANDARD 11)
 endif ()
 if (PS4IPTV_CHECKPOINT)
-    set(APP_PKG_TITLE "V7 Player ${PS4IPTV_CHECKPOINT}")
+    set(APP_PKG_TITLE "V7 Player ${PS4IPTV_CHECKPOINT}")   # (V7_NATIVE: its checkpoint's name says Native)
 endif ()
 # every abort() leaves a record of where it came from (src/platform/termination.cpp)
 target_link_options(${PROJECT_NAME} PRIVATE "--wrap=abort")
@@ -294,6 +350,19 @@ set_source_files_properties(src/torrent/engine.cpp PROPERTIES
         COMPILE_OPTIONS "-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=;-include;${CMAKE_CURRENT_SOURCE_DIR}/scripts/libtorrent-ps4/ps4_net_compat.h;-fexceptions;-isystem;${PS4IPTV_LIBTORRENT_DIR}/include;-isystem;${PS4IPTV_LIBTORRENT_DIR}/boost"
         COMPILE_DEFINITIONS "${LIBTORRENT_DEFINITIONS};BOOST_DISABLE_CURRENT_LOCATION")
 target_link_libraries(${PROJECT_NAME} "${PS4IPTV_LIBTORRENT_DIR}/lib/libtorrent-rasterbar.a")
+
+# NEXT1 P8: network shares (SMB2 / SMB3) for Local Media - libsmb2 6.3 (LGPL-2.1-or-later), built by
+# scripts/build-libsmb2.sh. Only src/smb/*.cpp include its headers. The library has no SMB1 at all.
+set(PS4IPTV_LIBSMB2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/toolchain/libsmb2-ps4" CACHE PATH
+        "scripts/build-libsmb2.sh output (lib/, include/)")
+if (NOT EXISTS "${PS4IPTV_LIBSMB2_DIR}/lib/libsmb2.a")
+    message(FATAL_ERROR "libsmb2 for the PS4 is not built: run scripts/build-libsmb2.sh "
+            "(expected ${PS4IPTV_LIBSMB2_DIR}/lib/libsmb2.a)")
+endif ()
+file(GLOB V7_SMB_SOURCES CONFIGURE_DEPENDS src/smb/*.cpp)
+set_source_files_properties(${V7_SMB_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-isystem;${PS4IPTV_LIBSMB2_DIR}/include")
+target_link_libraries(${PROJECT_NAME} "${PS4IPTV_LIBSMB2_DIR}/lib/libsmb2.a")
 
 # pPlay PS4 link libraries (playback stack) + libcurl/mbedTLS for the Xtream API
 target_link_libraries(${PROJECT_NAME}
@@ -377,5 +446,9 @@ add_custom_target(${PROJECT_NAME}_credential_guard
         VERBATIM)
 add_dependencies(${PROJECT_NAME}_credential_guard ${PROJECT_NAME}_data ${PROJECT_NAME}_self)
 
-add_pkg(${PROJECT_NAME} "${PKG_ROMFS}" ${APP_TITLE_ID} "${APP_PKG_TITLE}" ${APP_PKG_VERSION})
+if (V7_NATIVE)   # as the native labs that ran on the console (scripts/build-native-lab.sh): 4608 MiB of direct memory
+    add_pkg(${PROJECT_NAME} "${PKG_ROMFS}" ${APP_TITLE_ID} "${APP_PKG_TITLE}" ${APP_PKG_VERSION} 536870912 gd)
+else ()
+    add_pkg(${PROJECT_NAME} "${PKG_ROMFS}" ${APP_TITLE_ID} "${APP_PKG_TITLE}" ${APP_PKG_VERSION})
+endif ()
 add_dependencies(${PROJECT_NAME}_pkg ${PROJECT_NAME}_credential_guard)

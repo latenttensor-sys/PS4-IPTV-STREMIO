@@ -1,6 +1,6 @@
 // Downloads: movies and episodes saved on the console for offline playback.
 //
-// Two tabs (L1 / R1, or Left / Right): Downloading (queued, active, paused, waiting, failed) and Downloaded.
+// Two tabs (L2 / R2, or Left / Right; L1 / R1 are the navigation's, NEXT2 §5): Downloading (queued, active, paused, waiting, failed) and Downloaded.
 // Everything comes from the download manifest, so the screen works offline and for downloads of profiles that
 // were deleted. Rows are refreshed at most 4 times a second (the manager smooths speed and ETA).
 //
@@ -103,15 +103,20 @@ namespace {
     }
 
     std::string subtitleOf(const dl::Item &d) {
+        std::string line;
         if (d.kind == dl::Kind::Episode) {
-            return fmt::episodeCode(d.season, d.episode) + "  \xC2\xB7  "
+            line = fmt::episodeCode(d.season, d.episode) + "  \xC2\xB7  "
                    + (d.title.empty() ? tr("episode.number", {std::to_string(d.episode)}) : d.title);
+        } else {
+            line = d.year > 0 ? std::to_string(d.year) : tr("home.kind_movie");
         }
-        return d.year > 0 ? std::to_string(d.year) : tr("home.kind_movie");
+        // §4: the source the viewer picked for this download, as the source list described it
+        return d.sourceLabel.empty() ? line : line + "  \xC2\xB7  " + d.sourceLabel;
     }
 
     class DownloadsScreen : public Screen, public ui::ListView::Adapter {
     public:
+        int navSection() const override { return (int) screens::Section::Downloads; }   // NEXT1-FIX1
         explicit DownloadsScreen(App &a) : Screen(a) {
             ui::background(this);
             ui::Label *title = screens::header(this, tr("downloads.title"), "", screens::Section::Downloads);
@@ -236,14 +241,11 @@ namespace {
                     break;
                 case PadButton::L2:
                 case PadButton::R2:
-                    list->moveSelection((e.button == PadButton::L2 ? -1 : 1) * list->pageSize());
-                    break;
-                case PadButton::L1:
-                case PadButton::R1:
                 case PadButton::Left:
                 case PadButton::Right:
+                    // NEXT2 §5: the two tabs on L2 / R2 (and Left / Right); L1 / R1 are the navigation's
                     if (!e.repeat) {
-                        int t = e.button == PadButton::L1 || e.button == PadButton::Left ? 0 : 1;
+                        int t = e.button == PadButton::L2 || e.button == PadButton::Left ? 0 : 1;
                         if (t != tab) {
                             tab = t;
                             list->setSelected(0);
@@ -304,13 +306,12 @@ namespace {
             ui::Label *detail;
         };
 
-        // while selecting: true when the button was used (Up / Down and paging go on as usual)
+        // while selecting: true when the button was used (Up / Down go on as usual; the tabs, L2 / R2 and Left / Right,
+        // wait until the selection ends)
         bool selectionInput(const InputEvent &e) {
             switch (e.button) {
                 case PadButton::Up:
                 case PadButton::Down:
-                case PadButton::L2:
-                case PadButton::R2:
                     return false;
                 case PadButton::Cross:
                     if (!e.repeat && selected()) {
@@ -560,7 +561,8 @@ namespace {
             } else if (d) {
                 h.push_back({A::Options, tr("downloads.options")});
             }
-            h.push_back({A::Tabs, tr("downloads.switch_tab")});
+            h.push_back({A::Page, tr("downloads.switch_tab")});   // NEXT2 §5: the page's tabs
+            h.push_back({A::Tabs, tr("nav.sections")});           // the navigation (App::switchSection)
             h.push_back({A::Back, tr("common.back")});
             hints->setHints(h);
         }

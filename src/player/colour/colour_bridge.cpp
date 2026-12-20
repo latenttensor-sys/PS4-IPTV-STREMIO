@@ -181,10 +181,6 @@ extern "C" void *v7colour_open2(const char *matrix, const char *levels, const ch
     bool ok = colourmap::describe(matrix ? matrix : "", levels ? levels : "", primaries ? primaries : "",
                                   gamma ? gamma : "", peak, depth, src, why)
               && colourmap::build(src, s->tables, why);
-    if (ok && plain && !s->fit) {
-        why = "no colour mapping is only for halved pictures";
-        ok = false;
-    }
     if (ok && plain) {
         s->tables.flags |= CL_PLAIN;
     }
@@ -221,7 +217,7 @@ extern "C" void *v7colour_open2(const char *matrix, const char *levels, const ch
     current = s;
     if (ok) {
         LOG_I("colour", "converting %s %s on the %s (HDR peak %.0f nit)", what.c_str(),
-              plain ? "(halved only)" : "to BT.709 SDR", s->gpu ? "graphics processor" : "processor",
+              plain ? (s->fit ? "(halved only)" : "(8 bits only)") : "to BT.709 SDR", s->gpu ? "graphics processor" : "processor",
               s->tables.peak * 203.0);
     } else {
         LOG_W("colour", "%s: not converted (%s); its pictures are only described as BT.709 SDR", what.c_str(),

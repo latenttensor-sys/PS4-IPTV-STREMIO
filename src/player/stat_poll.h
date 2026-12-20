@@ -16,6 +16,8 @@
 #include <optional>
 #include <string>
 
+#include "buffer_state.h"
+
 struct mpv_handle;
 struct mpv_event;
 
@@ -24,6 +26,7 @@ struct StatValues {   // empty: mpv has no value now
     std::optional<bool> interlaced;   // video-frame-info/interlaced: the picture on screen (after the filters)
     std::optional<int64_t> outputRate, outputChannels, droppedFrames, decoderDrops, cacheSpeed;
     std::optional<double> timePos, cacheSeconds, videoBitrate, filterFps, avSync, audioPts;
+    std::optional<bufferstate::CacheState> cache;   // next cycle §8: demuxer-cache-state (ranges, rates)
 };
 
 class StatPoll {

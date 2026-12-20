@@ -6,8 +6,8 @@ export LC_ALL=C
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"; cd "$repo"
 out="${1:?output folder}"; shift; mkdir -p "$out"
 FLAGS="-std=c++17 -g -O2 -Wall -Wextra -Werror -Wno-unknown-pragmas -Wno-unused-function -pthread"
-SOURCES="tests/v7-ng7/test_split.cpp src/player/enhance/motion.cpp src/player/enhance/image.cpp src/player/enhance/task_pool.cpp
-    src/platform/clock.cpp src/i18n/i18n.cpp src/i18n/strings_en.cpp src/i18n/strings_tr.cpp src/core/utf8.cpp src/core/format.cpp
+SOURCES="tests/v7-ng7/test_split.cpp src/player/enhance/motion.cpp src/player/enhance/selection.cpp src/player/enhance/image.cpp src/player/enhance/task_pool.cpp
+    src/platform/clock.cpp src/i18n/i18n.cpp src/i18n/strings_en.cpp src/i18n/strings_tr.cpp src/i18n/strings_es.cpp src/i18n/strings_fr.cpp src/i18n/strings_de.cpp src/i18n/strings_pt.cpp src/i18n/strings_ru.cpp src/core/utf8.cpp src/core/format.cpp
     src/platform/log.cpp src/platform/redact.cpp src/platform/fs.cpp src/platform/thread_tuning.cpp src/platform/thread_id.cpp
     src/platform/termination.cpp"
 g++ $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined $SOURCES -o "$out/split_asan"

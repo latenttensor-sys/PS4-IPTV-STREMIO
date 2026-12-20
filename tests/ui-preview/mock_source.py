@@ -126,8 +126,39 @@ def metas(kind, first):
     return [{'id': f'pv{kind[0]}{i}', 'type': kind, 'name': TITLES[i % 16], 'poster': poster(i),
              'releaseInfo': str(YEARS[i % 16]), 'imdbRating': str(6.1 + i % 3)} for i in range(first, first + 12)]
 
+def many_streams(u):
+    """NEXT2 §6 (PREVIEW_MANY_STREAMS=1): a large list as real add-ons send it: long release names, streams that state
+    almost nothing, torrents with and without seeders, debrid cache marks, HDR / Dolby Vision / AV1, several languages"""
+    out = []
+    long_name = ('Charge.2022.MULTi.TRUEFRENCH.Turkish.German.Spanish.Russian.2160p.UHD.BluRay.REMUX.HDR10Plus.DV.'
+                 'HEVC.TrueHD.Atmos.7.1.DTS-HD.MA.5.1-ExtremelyLongReleaseGroupNameThatGoesOnAndOn')
+    base = [('1080p', 'Charge.2022.1080p.BluRay.x264.DTS.5.1 Dublaj\n💾 11.4 GB 🇹🇷', None),
+            ('4K HDR', long_name + '\n💾 58.2 GB', None),
+            ('[RD+] 1080p', 'Charge.2022.1080p.WEB-DL.DDP5.1.H.264 TR Altyazili\n💾 4.6 GB', None),
+            ('[RD download] 4K', 'Charge.2022.2160p.WEB-DL.DV.HDR.HEVC.DDP5.1.Atmos\n💾 16.9 GB', None),
+            ('Stream', '', None),
+            ('720p', 'Charge 2022 720p HDTV', None),
+            ('1080p AV1', 'Charge.2022.1080p.WEB.AV1.Opus.5.1\n💾 2.1 GB', None),
+            ('4K', 'Charge.2022.2160p.WEBRip.x265.10bit.HLG.AAC2.0 60fps\n💾 9.3 GB', None),
+            ('CAM', 'Charge.2022.CAM.x264', None),
+            ('1080p MULTi', 'Charge.2022.MULTi.1080p.BluRay.x264.AC3\n💾 8.1 GB', None)]
+    for i in range(40):
+        name, desc, _ = base[i % len(base)]
+        if i % 3 == 2:   # a torrent (Torrentio-like): seeders, sometimes none, sometimes not said
+            seeds = '' if i % 9 == 8 else f' 👤 {(i * 37) % 300 if i % 7 else 0}'
+            out.append({'name': f'Torrentio\n{name}', 'title': (desc or 'Charge.2022') + seeds,
+                        'infoHash': f'{i:02x}' * 20, 'fileIdx': 0})
+        else:
+            s = {'url': f'{u}?m{i}', 'name': name, 'description': desc}
+            if i % 4 == 0 and desc:
+                s['behaviorHints'] = {'filename': desc.split('\n')[0] + '.mkv'}
+            out.append(s)
+    return out
+
 def streams(which):
     u = f'{BASE}/video.mp4'
+    if which == 'a' and os.environ.get('PREVIEW_MANY_STREAMS'):
+        return many_streams(u)
     if which == 'a':
         return [{'url': u + '?1', 'name': '1080p', 'description': 'Charge.2022.1080p.BluRay.H264.DTS.5.1.mkv\n💾 11.4 GB 🇹🇷 Türkçe Dublaj',
                  'behaviorHints': {'filename': 'Charge.2022.1080p.BluRay.x264.DTS.mkv', 'videoSize': 12240656794}},
@@ -291,6 +322,9 @@ class H(BaseHTTPRequestHandler):
                                     'overview': PLOT, 'thumbnail': poster(e)} for s in (1, 2) for e in range(1, 9)]
                 return self.body(json.dumps({'meta': m}).encode())
             if p.startswith(f'/{w}/stream/'):
+                if w == 'a' and os.environ.get('PREVIEW_STREAM_DELAY_A'):
+                    # NATIVE6: the first add-on answers late (the source sheet open meanwhile lists it when it does)
+                    time.sleep(float(os.environ['PREVIEW_STREAM_DELAY_A']))
                 found = (recovery_streams(urllib.parse.unquote(p.split('/')[4][:-5])) if w == 'x'
                          else switch_streams() if w == 'y' else gap_streams() if w == 'z'
                          else public_streams() if w == 'h' else torrent_streams() if w == 't' else streams(w))

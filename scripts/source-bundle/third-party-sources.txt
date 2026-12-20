@@ -28,3 +28,6 @@ llvm-runtimes | llvm-project-12.0.1.src.tar.xz | 129cb25cd13677aad951ce5c2deb0fe
 # scripts/libtorrent-ps4/); Boost is used as headers only
 libtorrent | libtorrent-rasterbar-2.0.16.tar.gz | 8463b8d786141c3923dbf54ab34e5c3312af9913b591239cb0e30f66ead34b9b | https://github.com/arvidn/libtorrent/releases/download/v2.0.16/libtorrent-rasterbar-2.0.16.tar.gz
 boost | boost-1.86.0-b2-nodocs.tar.xz | a4d99d032ab74c9c5e76eddcecc4489134282245fffa7e079c5804b92b45f51d | https://github.com/boostorg/boost/releases/download/boost-1.86.0/boost-1.86.0-b2-nodocs.tar.xz
+# 1.1.0: network shares, built from source by scripts/build-libsmb2.sh (its PS4 settings are in v7-player/scripts/
+# libsmb2-ps4/)
+libsmb2 | libsmb2-6.3.tar.gz | 5011003fd091513f897e1ebbb8e1a40af634386df7199716348b7f77569a2790 | https://github.com/sahlberg/libsmb2/archive/refs/tags/libsmb2-6.3.tar.gz

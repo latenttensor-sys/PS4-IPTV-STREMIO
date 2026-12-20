@@ -3,6 +3,7 @@
 #include <map>
 
 #include "stream_facts.h"
+#include "stream_quality.h"
 
 namespace streamfacts {
 
@@ -144,8 +145,15 @@ namespace streamfacts {
 
     int variantFit(const HlsVariant &v) {
         // the long side: a portrait or an ultra-wide picture counts by its size, not by its height
+        const bool native = quality::engine() == quality::Engine::Native;
+        const bool hevc = has(v.codecs, "hvc1") || has(v.codecs, "hev1");
         if (v.width > 1920 || v.height > 1088) {
-            return 0;
+            // the native path plays 4K HEVC and H.264 up to 30 a second (stream_quality.h: Engine)
+            const bool avc = has(v.codecs, "avc1.") || has(v.codecs, "avc3.");
+            return native && v.width <= 4096 && v.height <= 2304 && v.fps <= 30.5 && (hevc || avc) ? 1 : 0;
+        }
+        if (native && hevc) {
+            return 1;   // 1080p at 50 / 60 fps as well: a quarter of the 4K50 it decodes in real time
         }
         // NG21: HDR10 / HLG up to 1080p plays since NG20 (colours converted on the graphics processor; software HEVC
         // 10-bit: 56 pictures/s on the console), at film and TV rates up to 30 a second

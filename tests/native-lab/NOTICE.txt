@@ -1,0 +1,15 @@
+V7 Native Lab
+Copyright (C) the V7 Player authors. Licensed under the GNU General Public License, version 3 (LICENSE.txt).
+Its complete source is in tests/native-lab, tests/gpu-lab and src/native of V7 Player.
+
+How to run compute work on the PS4's GPU was learned from garlic-llm (no code was taken from it):
+  garlic-llm, commit ce3c1497d35db882dae2e86b4fca6fbddc6b2482, GPL-3.0, https://github.com/leonardo-alegria/garlic-llm
+Video output and decoder structure layouts follow shadPS4 (GPL-2.0-or-later) and the OpenOrbis PS4 toolchain's
+library stubs; the HEVC decoder configuration follows Moonlight DX (GPL-3.0-or-later). No code was copied from them.
+
+This package contains:
+  FFmpeg 5.0 (4K packages only), LGPL-3.0-or-later, https://ffmpeg.org (built from PacBrew's recipe with mbedTLS)
+  Mbed TLS, Apache-2.0; zlib, zlib licence; bzip2, bzip2 licence (4K packages only)
+  DejaVu Sans glyphs (Bitstream Vera licence, LICENSE-DejaVu.txt)
+  musl, libc++ and the OpenOrbis PS4 toolchain's start-up code, under their own licences
+The test clips in media/ were made for V7 Player's tests by its authors (media/MEDIA-NOTICE.txt).

@@ -1,3 +1,4 @@
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 
@@ -227,7 +228,23 @@ bool LibraryStore::removeFromRecentlyWatched(const HistoryEntry &card) {
     return true;
 }
 
+bool LibraryStore::isLocalId(const std::string &id) {
+    if (id.size() != 22 || id.compare(0, 6, "local:") != 0) {   // i18n-exempt: technical value
+        return false;
+    }
+    for (size_t i = 6; i < id.size(); i++) {
+        if (!std::isxdigit((unsigned char) id[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
 const HistoryEntry *LibraryStore::progressOf(iptv::ContentType type, const std::string &id) const {
+    if (isLocalId(id)) {
+        auto it = local.find(id);
+        return type == iptv::ContentType::Movie && it != local.end() ? &it->second : nullptr;
+    }
     const ProfileData *d = current();
     if (d == nullptr || type == iptv::ContentType::Live) {
         return nullptr;
@@ -237,6 +254,32 @@ const HistoryEntry *LibraryStore::progressOf(iptv::ContentType type, const std::
 }
 
 void LibraryStore::updateProgress(const HistoryEntry &entry) {
+    if (isLocalId(entry.id)) {
+        if (entry.type != iptv::ContentType::Movie) {
+            return;
+        }
+        // only what resuming needs: no name, picture or address of the file is kept
+        HistoryEntry e;
+        e.type = iptv::ContentType::Movie;
+        e.id = entry.id;
+        e.position = entry.position;
+        e.duration = entry.duration;
+        e.watched = entry.watched;
+        e.watchedAt = entry.watchedAt;
+        e.activity = ++localSeq;
+        local[e.id] = e;
+        if (local.size() > LOCAL_LIMIT) {
+            auto oldest = local.begin();
+            for (auto it = local.begin(); it != local.end(); ++it) {
+                if (it->second.activity < oldest->second.activity) {
+                    oldest = it;
+                }
+            }
+            local.erase(oldest);
+        }
+        gen++;
+        return;
+    }
     if (entry.type == iptv::ContentType::Live || entry.id.empty()) {
         addHistory(entry);
         return;
@@ -251,6 +294,8 @@ void LibraryStore::updateProgress(const HistoryEntry &entry) {
         e.upNext = true;   // opened and left within its first seconds: the series stays in Continue Watching
     }
     d.progress[key] = e;
+    playingProfile = profile;
+    playingKey = key;
     auto removed = d.dismissed.find(key);
     if (removed != d.dismissed.end()) {
         // new playback progress (or the end) brings a removed item back; opening it or a short look does not
@@ -275,6 +320,15 @@ void LibraryStore::updateProgress(const HistoryEntry &entry) {
 }
 
 void LibraryStore::resetProgress(iptv::ContentType type, const std::string &id) {
+    if (isLocalId(id)) {
+        auto it = local.find(id);
+        if (it != local.end()) {
+            it->second.position = 0;
+            it->second.watched = false;
+            gen++;
+        }
+        return;
+    }
     ProfileData &d = data();
     auto it = d.progress.find(progressKey(type, id));
     if (it != d.progress.end()) {
@@ -476,6 +530,9 @@ std::unordered_map<std::string, int64_t> LibraryStore::lastActivity(iptv::Conten
 void LibraryStore::removeProfile(const std::string &profileId) {
     favs.erase(profileId);
     profiles.erase(profileId);
+    if (playingProfile == profileId) {
+        playingKey.clear();   // its playing entry goes with it (removed with the next history.json)
+    }
     gen++;
 }
 
@@ -537,6 +594,62 @@ std::string LibraryStore::serializeHistory() const {
     }
     root.set("profiles", std::move(profilesJson));
     return json::write(root, false);
+}
+
+std::string LibraryStore::serializeLocal() const {
+    std::vector<const HistoryEntry *> sorted;
+    for (const auto &e: local) {
+        sorted.push_back(&e.second);
+    }
+    std::sort(sorted.begin(), sorted.end(), [](const HistoryEntry *a, const HistoryEntry *b) {
+        return a->activity > b->activity;
+    });
+    json::Value root = json::Value::makeObject();
+    root.set("version", json::Value::makeInt(LOCAL_VERSION));
+    json::Value arr = json::Value::makeArray();
+    for (const HistoryEntry *e: sorted) {
+        json::Value r = json::Value::makeObject();
+        r.set("id", json::Value::makeString(e->id));
+        r.set("position", json::Value::makeNumber(e->position));
+        r.set("duration", json::Value::makeNumber(e->duration));
+        r.set("watched", json::Value::makeBool(e->watched));
+        r.set("watchedAt", json::Value::makeInt(e->watchedAt));
+        r.set("activity", json::Value::makeInt(e->activity));
+        arr.push(std::move(r));
+    }
+    root.set("positions", std::move(arr));
+    return json::write(root, false);
+}
+
+bool LibraryStore::deserializeLocal(const std::string &text, std::string *error) {
+    json::Value root;
+    std::string err;
+    if (!json::parse(text, root, &err) || root["version"].asInt(0) != LOCAL_VERSION) {
+        if (error) {
+            *error = "local-resume.json unreadable: " + (err.empty() ? std::string("bad version") : err);
+        }
+        return false;
+    }
+    local.clear();
+    localSeq = 0;
+    for (const auto &o: root["positions"].items()) {
+        HistoryEntry e;
+        e.type = iptv::ContentType::Movie;
+        e.id = o["id"].asString();
+        e.position = o["position"].asDouble(0);
+        e.duration = o["duration"].asDouble(0);
+        e.watched = o["watched"].asBool(false);
+        e.watchedAt = o["watchedAt"].asInt(0);
+        e.activity = o["activity"].asInt(0);
+        if (!isLocalId(e.id) || !std::isfinite(e.position) || e.position < 0 || !std::isfinite(e.duration)
+            || e.duration < 0 || local.size() >= LOCAL_LIMIT || local.count(e.id)) {
+            continue;   // damaged or over the bound: skipped, the rest is kept
+        }
+        localSeq = std::max(localSeq, e.activity);
+        local[e.id] = e;
+    }
+    gen++;
+    return true;
 }
 
 bool LibraryStore::deserializeFavorites(const std::string &text, std::string *error) {
@@ -635,16 +748,32 @@ bool LibraryStore::deserializeHistory(const std::string &text, std::string *erro
     return true;
 }
 
+bool LibraryStore::eraseFiles(const std::string &dataDir) {
+    bool gone = true;
+    for (const char *name: {"favorites.json", "history.json", LOCAL_FILE, PLAYING_FILE}) {
+        const std::string base = fs::join(dataDir, name);
+        for (const char *suffix: {"", ".bak", ".tmp", ".damaged", ".damaged-2", ".damaged-3"}) {
+            const std::string path = base + suffix;
+            if (fs::exists(path)) {
+                fs::removeFile(path);
+                gone = gone && !fs::exists(path);
+            }
+        }
+    }
+    return gone;
+}
+
 bool LibraryStore::load(std::string *warning) {
     std::string text, err;
-    for (int i = 0; i < 2; i++) {
-        std::string base = fs::join(dir, i == 0 ? "favorites.json" : "history.json");
+    for (int i = 0; i < 3; i++) {
+        std::string base = fs::join(dir, i == 0 ? "favorites.json" : i == 1 ? "history.json" : LOCAL_FILE);
         bool loaded = false;
         for (const std::string &path: {base, base + ".bak"}) {
             if (!fs::exists(path)) {
                 continue;
             }
-            if (readJson(path, text) && (i == 0 ? deserializeFavorites(text, &err) : deserializeHistory(text, &err))) {
+            if (readJson(path, text) && (i == 0 ? deserializeFavorites(text, &err) : i == 1 ? deserializeHistory(text, &err)
+                                                                                             : deserializeLocal(text, &err))) {
                 loaded = true;
                 if (path != base && warning) {
                     *warning += base + " unreadable, restored the previous copy. ";
@@ -661,11 +790,95 @@ bool LibraryStore::load(std::string *warning) {
             *warning += err + " ";
         }
     }
+    // a movie / episode that played when the process ended without notice: its last periodic entry
+    const std::string playing = fs::join(dir, PLAYING_FILE);
+    fs::restoreInterruptedSave(playing);
+    if (fs::exists(playing)) {
+        err.clear();
+        if (readJson(playing, text) && applyPlaying(text, &err)) {
+            if (warning) {
+                *warning += std::string(PLAYING_FILE) + ": the position of the last film played was restored (V7 ended "
+                            "while it played). ";
+            }
+        } else {
+            fs::removeFile(playing);   // older than history.json (already saved) or unreadable: nothing to keep
+            fs::removeFile(playing + ".bak");
+        }
+    }
     return true;
 }
 
-bool LibraryStore::snapshot(Snapshot &out) {
+std::string LibraryStore::serializePlaying() const {
+    auto p = profiles.find(playingProfile);
+    if (playingKey.empty() || p == profiles.end()) {
+        return "";
+    }
+    auto e = p->second.progress.find(playingKey);
+    if (e == p->second.progress.end()) {
+        return "";
+    }
+    json::Value root = json::Value::makeObject();
+    root.set("version", json::Value::makeInt(PLAYING_VERSION));
+    root.set("profile", json::Value::makeString(playingProfile));
+    root.set("entry", entryJson(e->second));
+    return json::write(root, false);
+}
+
+bool LibraryStore::applyPlaying(const std::string &text, std::string *error) {
+    json::Value root;
+    std::string err;
+    if (!json::parse(text, root, &err) || root["version"].asInt(0) != PLAYING_VERSION) {
+        if (error) {
+            *error = std::string(PLAYING_FILE) + " unreadable: " + (err.empty() ? std::string("bad version") : err);
+        }
+        return false;
+    }
+    const std::string who = root["profile"].asString();
+    HistoryEntry e = entryOf(root["entry"]);
+    if (who.empty() || e.id.empty() || isLocalId(e.id) || e.type == iptv::ContentType::Live || !std::isfinite(e.position)
+        || e.position < 0 || !std::isfinite(e.duration) || e.duration < 0) {
+        return false;   // nothing this store can take
+    }
+    const ProfileData &d = profiles[who];   // a profile's first film has no history.json entry yet
+    auto known = d.progress.find(progressKey(e.type, e.id));
+    if (known != d.progress.end() && known->second.activity >= e.activity) {
+        return false;   // history.json already has it (or something newer)
+    }
+    const std::string active = profile;
+    profile = who;
+    updateProgress(e);   // as when it was played: progress, Recently Watched, the newest activity of the profile
+    profile = active;
+    return true;
+}
+
+bool LibraryStore::snapshot(Snapshot &out, bool localOnly) {
     out = Snapshot();
+    // Local Media positions: their own small file (cheap to write while a film plays); never written before one exists
+    const bool forceL = writes->localFailed.exchange(false);
+    if (!local.empty() || localTaken) {
+        std::string l = serializeLocal();
+        out.writeLocal = !localTaken || forceL || l != lastLocal;
+        localTaken = true;
+        if (out.writeLocal) {
+            lastLocal = l;
+            out.local = std::move(l);
+        }
+    }
+    // the playing entry of a source's movie / episode: a few hundred bytes, cheap on the main thread
+    const bool forceP = writes->playingFailed.exchange(false);
+    std::string playing = serializePlaying();
+    if (localOnly) {
+        out.writePlaying = !playing.empty() && (forceP || playing != lastPlaying);
+        if (out.writePlaying) {
+            lastPlaying = playing;
+            out.playing = std::move(playing);
+        }
+        if (!out.writeLocal && !out.writePlaying) {
+            return false;
+        }
+        out.serial = ++nextSerial;
+        return true;
+    }
     std::string f = serializeFavorites();
     std::string h = serializeHistory();
     bool forceF = writes->favoritesFailed.exchange(false);
@@ -673,7 +886,7 @@ bool LibraryStore::snapshot(Snapshot &out) {
     out.writeFavorites = !snapshotTaken || forceF || f != lastFavorites;
     out.writeHistory = !snapshotTaken || forceH || h != lastHistory;
     snapshotTaken = true;
-    if (!out.writeFavorites && !out.writeHistory) {
+    if (!out.writeFavorites && !out.writeHistory && !out.writeLocal) {
         return false;
     }
     out.serial = ++nextSerial;
@@ -684,6 +897,8 @@ bool LibraryStore::snapshot(Snapshot &out) {
     if (out.writeHistory) {
         lastHistory = h;
         out.history = std::move(h);
+        out.removePlaying = true;   // history.json holds the playing entry as it is now
+        lastPlaying = playing;      // the next periodic save writes it again only when it moved on
     }
     return true;
 }
@@ -693,9 +908,18 @@ bool LibraryStore::write(const Snapshot &s, std::string *error) {
     if (!fs::ensureDir(dir, error)) {
         writes->favoritesFailed = writes->favoritesFailed || s.writeFavorites;
         writes->historyFailed = writes->historyFailed || s.writeHistory;
+        writes->localFailed = writes->localFailed || s.writeLocal;
         return false;
     }
     bool ok = true;
+    if (s.writeLocal && s.serial > writes->localSerial) {
+        if (fs::writeFileAtomic(fs::join(dir, LOCAL_FILE), s.local, error)) {
+            writes->localSerial = s.serial;
+        } else {
+            writes->localFailed = true;
+            ok = false;
+        }
+    }
     // a newer snapshot of the same file may already be on disk (written by another thread): never go back
     if (s.writeFavorites && s.serial > writes->favoritesSerial) {
         if (fs::writeFileAtomic(fs::join(dir, "favorites.json"), s.favorites, error)) {
@@ -714,6 +938,23 @@ bool LibraryStore::write(const Snapshot &s, std::string *error) {
         }
     } else if (!ok && s.writeHistory) {
         writes->historyFailed = true;
+    }
+    if (s.writePlaying && s.serial > writes->playingSerial) {
+        if (fs::writeFileAtomic(fs::join(dir, PLAYING_FILE), s.playing, error)) {
+            writes->playingSerial = s.serial;
+        } else {
+            writes->playingFailed = true;
+            ok = false;
+        }
+    }
+    // history.json now holds it; a newer playing entry written meanwhile (a later serial) stays
+    if (s.removePlaying && writes->historySerial == s.serial && s.serial > writes->playingSerial) {
+        const std::string playing = fs::join(dir, PLAYING_FILE);
+        if (fs::exists(playing) || fs::exists(playing + ".bak")) {
+            fs::removeFile(playing);
+            fs::removeFile(playing + ".bak");
+        }
+        writes->playingSerial = s.serial;
     }
     return ok;
 }

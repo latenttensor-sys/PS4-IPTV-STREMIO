@@ -65,7 +65,9 @@ namespace actions {
                     pad(PadButton::Square, letter('e')),                                          // Edit
                     pad(PadButton::Square, letter('d')),                                          // Download
                     pad(PadButton::Square, letter('p')),                                          // PauseResume
-                    pad(PadButton::Triangle, letter('o')),                                        // MoreOptions
+                    pad(PadButton::Triangle, letter('m')),                                        // MoreOptions (M:
+                                                                                                  // NEXT1-FIX1, O is
+                                                                                                  // Options)
                     pad(PadButton::Triangle, letter('r')),                                        // Refresh
                     pad(PadButton::Triangle, letter('r')),                                        // Restart
                     pad(PadButton::Triangle, letter('i')),                                        // Info

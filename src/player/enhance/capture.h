@@ -25,12 +25,16 @@ namespace enhance {
         // from: restored when restoration shows it), so the PC can rebuild that made picture from the very same pair
         enum Kind { Source = 0, Made = 1, Substitute = 2, PairSource = 3 };
 
+        // NATIVE5-FIX1: added to a made picture's quality when its pair was made by NATIVE4's engine (the motion engine
+        // stepped down: Effort::select off), so the PC rebuilds it with that engine
+        constexpr int LIGHT_ENGINE = 100;
+
         struct Frame {
             double time = 0;            // its presentation time (media seconds)
             int kind = Source;
             uint64_t pair = 0;          // the source pair it belongs to (made pictures and substitutes)
             double phase = 0;           // between the pair's sources
-            int quality = 0;            // the pair's quality (enhance::Quality)
+            int quality = 0;            // the pair's quality (enhance::Quality), + LIGHT_ENGINE (NATIVE5-FIX1)
             bool elsewhere = false;     // made on the graphics processor
             double capturedAt = 0;      // monotonic seconds when it was copied
             int width = 0, height = 0;

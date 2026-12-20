@@ -84,7 +84,8 @@ namespace protocols {
         }
         // unchanged since v0.1: what the FFmpeg build opens besides HTTPS (plain HTTP behaves exactly as before)
         // NG27: "v7t" = a torrent stream of the app's engine (torrent/mpv_bridge.h; only streams the app opened exist)
-        static const char *const SUPPORTED[] = {"http", "rtmp", "rtp", "udp", "tcp", "ftp", "file", "v7t"};
+        // NEXT1 P8: "v7smb" = a file of a network share (smb/mpv_bridge.h; only files the app registered exist)
+        static const char *const SUPPORTED[] = {"http", "rtmp", "rtp", "udp", "tcp", "ftp", "file", "v7t", "v7smb"};
         for (const char *p: SUPPORTED) {
             if (s == p) {
                 return Verdict::Ok;

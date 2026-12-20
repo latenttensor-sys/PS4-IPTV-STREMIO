@@ -282,6 +282,10 @@ namespace {
                 names.push_back(tr("m3u.refresh"));
                 acts.push_back([this, id] { refreshPlaylist(id); });
             }
+            if (screens::hasSourcePreferences(p)) {
+                names.push_back(tr("source_prefs.title"));   // §9
+                acts.push_back([this, id] { screens::showSourcePreferences(app, id); });
+            }
             names.push_back(tr("common.delete"));
             acts.push_back([this, id] {
                 if (const Profile *q = app.profiles().find(id)) {
@@ -348,6 +352,9 @@ namespace {
                             app.stremio().forget(id);
                         }
                         app.profiles().remove(id);
+                        if (app.settings().get().sourceOverrides.erase(id) > 0) {
+                            app.settings().save();   // §9: its own playback preferences go with it
+                        }
                         if (playlist) {
                             CatalogCache(APP_DATA_DIR).remove(id, M3uService::CACHE_NAME);   // the saved playlist
                         }
@@ -382,6 +389,9 @@ namespace {
             const Profile &p = profiles[(size_t) index];
             detailTitle->setText(p.name);
             std::string body = tr("source.type") + "\n" + screens::sourceTypeName(p.type) + "\n\n";
+            if (screens::hasSourcePreferences(p)) {   // §9: high enough to be seen (the panel cuts what does not fit)
+                body += tr("source_prefs.title") + "\n" + screens::sourcePreferencesSummary(app, p) + "\n\n";
+            }
             if (p.isPlaylist()) {
                 body += tr("playlist.url") + "\n" + screens::sourceLocation(p) + "\n\n" + tr("playlist.user_agent")
                         + "\n" + (p.userAgent.empty() ? tr("playlist.user_agent_default") : p.userAgent);

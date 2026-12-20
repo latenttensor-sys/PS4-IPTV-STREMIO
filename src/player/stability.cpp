@@ -82,7 +82,15 @@ namespace stability {
     }
 
     Options decoderQueueOptions() {
-        return {{"vd-queue-enable", "yes"}, {"vd-queue-max-samples", "12"}, {"vd-queue-max-bytes", "48MiB"},
+#if V7_NATIVE
+        // The native path's heap has 2560 MiB: 12 decoded pictures wait in 4K as well (25 MB each in 10 bits). 48 MiB
+        // hold one or two: NATIVE3's console decoded 2160p50 as fast as it plays and still dropped 174 of 740 pictures,
+        // every slower moment of the decoder at once a late picture.
+        constexpr const char *bytes = "320MiB";
+#else
+        constexpr const char *bytes = "48MiB";
+#endif
+        return {{"vd-queue-enable", "yes"}, {"vd-queue-max-samples", "12"}, {"vd-queue-max-bytes", bytes},
                 {"vd-queue-max-secs", "0.6"}};
     }
 

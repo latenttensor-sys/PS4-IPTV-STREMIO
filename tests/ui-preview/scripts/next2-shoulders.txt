@@ -1,0 +1,73 @@
+# NEXT2 §5: L1 / R1 = the navigation on every top-level page (the icon pages too: one press each, whatever has the
+# focus); L2 / R2 = the page's own tabs / filters / categories (Search filters, Favorites types, Downloads tabs,
+# Settings categories, Live TV / Movies / Series categories). The held walk (NEXT1-FIX1) is kept.
+wait 7
+expect home
+press r1 2
+wait 3
+expect live
+shot 00-live
+press r2 1
+wait 1
+shot 01-live-r2-next-category
+press right 1
+wait 1
+press r2 1
+wait 1
+shot 02-live-r2-from-the-channels
+press r1 3
+wait 2
+expect local-media
+press r1 1
+wait 2
+expect search
+shot 03-search-one-press
+press r2 1
+wait 1
+shot 04-search-r2-filter
+press r2 5
+wait 1
+expect search
+shot 05-search-r2-last-filter-stays
+press r1 1
+wait 2
+expect favorites
+press r2 1
+wait 1
+shot 06-favorites-r2-type
+press r1 1
+wait 2
+expect downloads
+press r2 1
+wait 1
+shot 07-downloads-r2-tab
+press r1 1
+wait 2
+expect settings
+press r2 1
+wait 1
+shot 08-settings-r2-category
+press right 1
+wait 1
+press r2 1
+wait 1
+shot 09-settings-r2-from-the-items
+press l1 1
+wait 2
+expect downloads
+press l1 1
+wait 2
+expect favorites
+press l1 1
+wait 2
+expect search
+press l1 1
+wait 2
+expect local-media
+down l1
+wait 2.5
+shot 10-held-l1-walk
+up l1
+wait 3
+expect home
+quit

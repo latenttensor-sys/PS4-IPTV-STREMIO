@@ -5,7 +5,11 @@
 #include "build_info.h"
 /* NG15: the build is in the log's name: only this build's logs are kept (platform/diag_retention.h) */
 #define HWDIAG_TITLE_ID "V7PLAYER-" BUILD_CHECKPOINT_ID
+#if V7_NATIVE_TEST_TITLE
+#define HWDIAG_DATA_DIR "/data/V7NATIVE/hwdec"
+#else
 #define HWDIAG_DATA_DIR "/data/PS4IPTV/hwdec"
+#endif
 #define HWDIAG_EXPORT_AT_START 0   /* NG15: no history export at all (NG13-FIX2 moved it off the main thread) */
 #define HWDIAG_USB_MIRROR 0        /* NG15: nothing goes to a USB drive by itself; the diagnostics ZIP takes the log */
 #include "../../../../tests/hwdec-suite-1/runtime.inc"

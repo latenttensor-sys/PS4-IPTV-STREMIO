@@ -270,26 +270,43 @@ namespace reportstore {
         return names;
     }
 
+    namespace {
+        // the budget walk: newest first; `remove` deletes what is over it, otherwise it is only counted
+        Budget walkBudget(const std::string &reportsDir, size_t keep, int64_t maxBytes, size_t keepCaptures,
+                          int64_t captureBytes, bool remove) {
+            Budget b;
+            const std::vector<std::string> names = listLocal(reportsDir);
+            size_t seen[2] = {0, 0};
+            int64_t total[2] = {0, 0};
+            for (const std::string &name: names) {
+                const int c = isCaptures(name) ? 1 : 0;
+                const size_t limit = c ? keepCaptures : keep;
+                const int64_t budget = c ? captureBytes : maxBytes;
+                const std::string path = slashed(reportsDir) + name;
+                const int64_t size = std::max<int64_t>(0, fs::fileSize(path));
+                b.files++;
+                b.bytes += size;
+                if (seen[c] > 0 && (seen[c] >= limit || total[c] + size > budget)) {
+                    b.over++;
+                    b.overBytes += size;
+                    if (remove && fs::removeFile(path)) b.removed++;
+                    continue;
+                }
+                seen[c]++;
+                total[c] += size;
+            }
+            return b;
+        }
+    }
+
     int pruneLocal(const std::string &reportsDir, size_t keep, int64_t maxBytes, size_t keepCaptures,
                    int64_t captureBytes) {
-        const std::vector<std::string> names = listLocal(reportsDir);
-        int removed = 0;
-        size_t seen[2] = {0, 0};
-        int64_t total[2] = {0, 0};
-        for (const std::string &name: names) {
-            const int c = isCaptures(name) ? 1 : 0;
-            const size_t limit = c ? keepCaptures : keep;
-            const int64_t budget = c ? captureBytes : maxBytes;
-            const std::string path = slashed(reportsDir) + name;
-            const int64_t size = std::max<int64_t>(0, fs::fileSize(path));
-            if (seen[c] > 0 && (seen[c] >= limit || total[c] + size > budget)) {
-                if (fs::removeFile(path)) removed++;
-                continue;
-            }
-            seen[c]++;
-            total[c] += size;
-        }
-        return removed;
+        return walkBudget(reportsDir, keep, maxBytes, keepCaptures, captureBytes, true).removed;
+    }
+
+    Budget localBudget(const std::string &reportsDir, size_t keep, int64_t maxBytes, size_t keepCaptures,
+                       int64_t captureBytes) {
+        return walkBudget(reportsDir, keep, maxBytes, keepCaptures, captureBytes, false);
     }
 
     bool exportTest(const std::string &reportsDir, const std::vector<std::string> &roots, const std::string &build,

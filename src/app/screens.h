@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "live_nav.h"
+#include "../smb/smb_share.h"
 #include "../iptv/models.h"
 #include "../media/user_playlists.h"
 
@@ -94,6 +95,10 @@ namespace screens {
         // Stremio add-ons: a stream picked on the details page (the player's stream key: add-on id + what the stream
         // says about itself); "" = the automatic choice
         std::string pickedStream;
+        // NEXT1 P8: a Local Media file on a network share (streamUrl "v7smb://<n>"): the folder its subtitle files were
+        // copied to and the video's own name (they are matched by it as a drive's sidecars are); "" for other items
+        std::string sidecarDir;
+        std::string sidecarVideoName;
     };
 
     // Discover: movies and series together as rows of posters (the add-ons' catalogs / the source's categories)
@@ -181,9 +186,26 @@ namespace screens {
     Screen *makeChoicePicker(App &app, const std::string &title, const std::vector<std::string> &options, int current,
                              std::function<void(int)> onChoice);
 
+    // §11.2: the subtitle timing adjuster over the playing video: Left / Right -/+ 0.25 s, L1 / R1 -/+ 5 s, Square
+    // 0.00, Cross / Circle close. onChange(seconds) at every change (applied at once); format: the value's text
+    Screen *makeTimingAdjuster(App &app, const std::string &title, double seconds,
+                               std::function<std::string(double)> format, std::function<void(double)> onChange);
+
+    // NEXT1 P8: add / edit a network share of Local Media (screens/network_share_screen.cpp): name, address, user name,
+    // password; Test signs in and lists it, Save keeps it (SmbStore). onSaved(id) after a save, on the main thread.
+    Screen *makeNetworkShareEdit(App &app, const smb::Server &server, std::function<void(const std::string &)> onSaved);
+
     Screen *makeDialog(App &app, const std::string &title, const std::string &message,
                        const std::vector<std::string> &buttons, std::function<void(int)> onChoice,
                        bool destructive = false);
+
+    // §9: a source's own playback preferences (screens/source_prefs.cpp): Sources > Options > Playback preferences
+    bool hasSourcePreferences(const iptv::Profile &profile);
+
+    void showSourcePreferences(App &app, const std::string &profileId);
+
+    // the preferences the source sets ("Audio: Türkçe · Subtitles: On when available"), or "Like Settings"
+    std::string sourcePreferencesSummary(App &app, const iptv::Profile &profile);
 }
 
 #endif // PS4IPTV_APP_SCREENS_H

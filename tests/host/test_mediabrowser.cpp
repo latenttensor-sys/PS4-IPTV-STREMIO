@@ -315,3 +315,14 @@ TEST(mediabrowser_external_subtitles) {
     CHECK(!mediabrowser::parseExternalSubtitles("not json", BASE, "t", subs));
     CHECK(!mediabrowser::parseExternalSubtitles(R"({"Name":"no id"})", BASE, "t", subs));
 }
+
+// next cycle P8 (§16): Jellyfin 12 dropped the "/emby" and "/mediabrowser" prefixes; the sign-in asks once without them
+TEST(mediabrowser_legacy_prefix) {
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("http://nas:8096/emby"), std::string("http://nas:8096"));
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("https://media.example.com/jf/EMBY"), std::string("https://media.example.com/jf"));
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("http://nas:8096/mediabrowser"), std::string("http://nas:8096"));
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("http://nas:8096"), std::string(""));
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("http://nas:8096/jellyfin"), std::string(""));
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix("http://emby"), std::string(""));   // a host named emby, no path
+    CHECK_EQ(mediabrowser::withoutLegacyPrefix(""), std::string(""));
+}

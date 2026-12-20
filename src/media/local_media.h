@@ -150,6 +150,17 @@ namespace localmedia {
     // reads a .strm file (at most MAX_STREAM_LINK_BYTES) and parses it; error "unreadable" / "too large" / parse reasons
     bool readStreamLink(const std::string &path, std::string &url, std::string &error);
 
+    // FIX1: the identity of a media file for resume, the same wherever its drive is mounted (/usb0 or /usb1, another
+    // folder): "local:" + 16 hex digits of a 64-bit hash of its name, its size and 64 KiB read from its start and from
+    // its middle. Two files that merely share a name (another film, another encode) differ in size or content. No path
+    // is in it. "" when the file cannot be read (nothing is then remembered). Reads at most 128 KiB.
+    std::string resumeId(const std::string &path);
+    constexpr size_t RESUME_SAMPLE_BYTES = 65536;
+    // the same from the parts (host tests)
+    std::string resumeIdOf(const std::string &name, int64_t size, const std::string &head, const std::string &middle);
+    // a resume id (never confused with an address or a path)
+    bool isResumeId(const std::string &id);
+
     class Formats {
 
     public:

@@ -1,0 +1,55 @@
+# NEXT1-FIX1 F2: L1 / R1 through every destination. A press opens the neighbour; held, the highlight walks on and the
+# destination under it opens when let go; the ends stop; Search / Favorites / Downloads pass the press on past the ends
+# of their own filters / tabs (Settings keeps its categories). NEXT2 §5: the icon pages' own tabs moved to L2 / R2,
+# so one press each now (next2-shoulders.txt checks their L2 / R2)
+wait 7
+expect home
+shot 00-home
+press r1 1
+wait 2
+expect discover
+shot 01-press-discover
+down r1
+wait 0.55
+shot 02-held-walking
+up r1
+wait 3
+where 03-let-go
+shot 03-let-go-opened
+press l1 14
+wait 2
+expect home
+shot 04-back-home-by-presses
+press r1 5
+wait 2
+expect local-media
+press r1 1
+wait 2
+expect search
+press r1 1
+wait 2
+expect favorites
+press r1 1
+wait 2
+expect downloads
+press r1 1
+wait 2
+expect settings
+shot 05-settings
+press r1 1
+wait 2
+expect settings
+press o 1
+wait 2
+expect home
+press r1 5
+wait 2
+expect local-media
+down l1
+wait 2.5
+shot 06-held-l1-walk
+up l1
+wait 3
+expect home
+shot 07-home-again
+quit

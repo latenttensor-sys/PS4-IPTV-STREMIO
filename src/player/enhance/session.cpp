@@ -27,6 +27,9 @@ namespace enhance {
 
         constexpr size_t STACK_BYTES = 512 * 1024;
         constexpr int FILTER_ROOM = 3;   // pictures on their way when only restoration runs
+        // NATIVE5: with restoration as well, the clock starts with this many groups ready, or after this long
+        constexpr int PRIME_RESTORE_GROUPS = 6;
+        constexpr double PRIME_RESTORE_WAIT = 0.6;
         constexpr int MEASURE_EVERY = 4;   // NG18: one picture in so many has its defects measured
         constexpr auto LIVE_WAIT = std::chrono::milliseconds(5);
         // NG18: a live source picture being restored is waited for longer (the graphics processor's few ms, in turn
@@ -155,6 +158,12 @@ namespace enhance {
         const V7VideoFrames *frames;
         std::shared_ptr<Picture> first, second;
         Quality quality = Quality::High;
+        bool light = false;                // NATIVE5-FIX1: made by NATIVE4's engine (the motion engine stepped down)
+        bool deadline = false;             // NATIVE5-FIX2: ... for this pair alone: Selection would be late
+        bool probe = false;                // NATIVE5-FIX3: Selection made it to measure itself (SelectBudget)
+        bool gated = false;                // NATIVE5-FIX4: NATIVE4's engine by the film's gate (SelectGate)
+        double lead = std::numeric_limits<double>::quiet_NaN();   // NATIVE5-FIX3: start to its first picture's time
+        double speed = 1;                  // NATIVE5-FIX2: the playback speed it was planned at
         uint64_t number = 0;
         std::vector<Output> outputs;
         bool cut = false, failed = false;  // another scene; no memory
@@ -263,6 +272,10 @@ namespace enhance {
 
     int VideoSession::ahead() const {
         std::lock_guard<std::mutex> l(mutex);
+        return aheadLocked();
+    }
+
+    int VideoSession::aheadLocked() const {
         int n = 0;
         for (const Item &i: items) {
             if (!ready(i)) {
@@ -323,7 +336,69 @@ namespace enhance {
     void VideoSession::accept(const std::shared_ptr<Picture> &p, void *raw) {
         bool bypass;
         double hz;
-        Rung rung = Control::get().active(bypass, hz);
+        Rung rung = Control::get().active(bypass, hz, now(), selectionEngine());
+        {
+            // NATIVE5 Picture Restoration Auto: why it does nothing now, in the log at each change (never silent)
+            uint64_t yields = 0;
+            const int state = Control::get().autoRestore(yields);
+            if (state != autoRestore && state >= 0) {
+                LOG_I("motion", "filter session %llu: picture restoration (Auto) %s (it gave way %llu time(s) in this "
+                      "video)", (unsigned long long) sessionId,
+                      state == 1 ? "leaves this source as it is (larger than 1080p, more than 8 bits, or HDR)"
+                      : state == 2 ? "gives way to keep the pictures on time" : "restores",
+                      (unsigned long long) yields);
+            }
+            autoRestore = state;
+            // NATIVE5-FIX1: the motion engine's steps down and back, in the log at each change (never silent)
+            EngineStep why = EngineStep::None;
+            uint64_t steps = 0;
+            const bool light = Control::get().lightMotion(why, steps);
+            if (light != lightEngine) {
+                if (light) {
+                    const Stats st = Control::get().stats();
+                    LOG_I("motion", "filter session %llu: motion engine steps down to NATIVE4's for %.0f s (%s; step "
+                          "%llu in this video)", (unsigned long long) sessionId, st.motionLightLeft,
+                          why == EngineStep::Missed ? "pictures were missed or late"
+                          : "the graphics processor's drawing neared its limit",
+                          (unsigned long long) steps);
+                } else {
+                    LOG_I("motion", "filter session %llu: motion engine back to Selection (%llu step(s) down in this "
+                          "video)", (unsigned long long) sessionId, (unsigned long long) steps);
+                }
+                lightEngine = light;
+            }
+            uint64_t motionYields = 0;   // NATIVE5-FIX3: 4K's smoothing gives way, in the log
+            const bool yielding = Control::get().motionYielding(motionYields);
+            if (yielding != motionYielding) {
+                // NATIVE5-FIX4: for the rest of the video, and why (the player then takes the processing out)
+                const Stats st = Control::get().stats();
+                LOG_I("motion", "filter session %llu: %s (missed with NATIVE4's engine %llu, mpv kept dropping %llu, "
+                      "slower than real time %llu)", (unsigned long long) sessionId,
+                      yielding ? "motion smoothing goes back to Original for the rest of this video: the source is "
+                                 "larger than 1080p (decoded by the processor) and it did not keep up"
+                               : "motion smoothing on again",
+                      (unsigned long long) st.yieldsMissed, (unsigned long long) st.yieldsDrops,
+                      (unsigned long long) st.yieldsSlow);
+                motionYielding = yielding;
+            }
+            // NATIVE5-FIX4: the film engine's gate, in the log at each change (never silent)
+            const SelectGate &g = Control::get().selectGate();
+            const int gateNow = (int) g.current() * 16 + (int) g.reason();
+            if (gateNow != gateSeen && g.current() != SelectGate::State::Waiting && g.current() != SelectGate::State::Grace) {
+                LOG_I("motion", "filter session %llu: film engine %s: %s (Selection's time %.1f ms; admitted %llu, gave "
+                      "way %llu time(s) in this video)", (unsigned long long) sessionId,
+                      g.current() == SelectGate::State::Selection ? "Selection" : "NATIVE4",
+                      SelectGate::whyText(g.reason()), g.estimate() * 1000, g.admissions(), g.demotions());
+                gateSeen = gateNow;
+            }
+        }
+        const double nowSpeed = Control::get().speed();
+        if (nowSpeed != speed) {   // §12: the plan and the pull clock are in screen time: they start again
+            speed = nowSpeed;
+            grid = NONE;
+            films.reset();
+            filmOffset.store(std::numeric_limits<double>::quiet_NaN(), std::memory_order_relaxed);
+        }
         p->live = rung.settings.live;
         bool feederFull = false;
         if (p->live) {
@@ -353,9 +428,10 @@ namespace enhance {
             LOG_I("motion", "filter session %llu first input: pts=%.6f live=%d cadence=%d refresh=%.3f restoration=%d",
                   (unsigned long long) sessionId, p->time, p->live, static_cast<int>(a.smooth), hz, a.restore);
             priming = !p->live && pixels && progressive && w >= 128 && h >= 128;
+            primeRestoring = a.restore;
             newInput = false;
         }
-        priming = priming && progressive && continuous && pixels && fps <= MAX_SMOOTH_FPS;
+        priming = priming && progressive && continuous && pixels && fps <= MAX_SMOOTH_FPS && smoothAtSpeed(fps, speed);
         if (!priming) firstPair.reset();
         if (!processor) {
             idle = Idle::Unavailable;
@@ -365,8 +441,8 @@ namespace enhance {
             idle = Idle::Format;
         } else if (want && !progressive) {
             idle = Idle::Interlaced;
-        } else if (want && fps > MAX_SMOOTH_FPS) {
-            idle = Idle::AlreadySmooth;
+        } else if (want && (fps > MAX_SMOOTH_FPS || !smoothAtSpeed(fps, speed))) {
+            idle = Idle::AlreadySmooth;   // §12: also a source shown faster than MAX_SMOOTH_FPS by the speed
         } else if (want && (memoryFailed || w < 128 || h < 128)) {
             idle = memoryFailed ? Idle::Memory : Idle::Format;
         } else if (want && (long) w * h > MAX_PROCESSOR_PIXELS && !Control::get().makerDraws()) {
@@ -374,13 +450,33 @@ namespace enhance {
         }
         // until the pace is known nothing is made between (a 50 fps stream would be interpolated for a moment)
         const bool smoothing = want && fps > 0 && idle == Idle::None;
+        // NATIVE5-FIX4: what the film's gate knows of this source (SelectGate::Prior): its pixels a second on the screen,
+        // and whether restoration works on it
+        {
+            const double rate = fps > 0 ? (double) w * h * fps * speed : 0;
+            const bool restoring = a.restore && restoreAtSpeed(fps, speed);
+            if (!p->live && (std::fabs(rate - gatePixelRate) > 1e-3 * rate || restoring != gateRestoring)) {
+                Control::get().gatePrior(rate, restoring);   // only when it changes (the rate settles in the first pictures)
+            }
+            gatePixelRate = rate;
+            gateRestoring = restoring;
+        }
 
         if (pixels) {
             p->from = p->image = imageOf(view);
         }
         // NG18: every picture of a stream is restored (also live ones while the feeder is full: unlike NG17's
         // processor filters this is the graphics processor's work), or, when nothing can restore them, none is
-        if (a.restore && pixels) {
+        const bool speedStopsRestore = a.restore && !restoreAtSpeed(fps, speed);   // §12
+        if (speedStopsRestore != restoreSpeedLimited) {
+            restoreSpeedLimited = speedStopsRestore;
+            LOG_I("motion", "filter session %llu: picture restoration %s at %.2fx (%.1f source pictures a second)",
+                  (unsigned long long) sessionId, speedStopsRestore ? "paused" : "back", speed, fps * speed);
+            Control::get().updateForSession(sessionId, [speedStopsRestore](Stats &st) {
+                st.speedLimited = speedStopsRestore;
+            });
+        }
+        if (a.restore && pixels && !speedStopsRestore) {
             Restorer *const restorer = Control::get().restorer();
             const bool can = restorer != nullptr && restorer->usable() && w >= 64 && h >= 64 && w % 8 == 0;
             if (can != restoreLogged) {
@@ -419,7 +515,13 @@ namespace enhance {
         const bool backlog = feederFull || (p->live && (pairs.size() >= LIVE_LOOKAHEAD || (held && !held->wantsSmall)));
         if (held) {
             if (smoothing && continuous) {
-                const std::vector<Instant> plan = instants(held->time, p->time, a.smooth, hz, grid, fps);
+                // §12: planned in screen time (the times / speed), then back in the video's time; at 1x the same
+                // numbers exactly
+                std::vector<Instant> plan = instants(held->time / speed, p->time / speed, a.smooth, hz, grid,
+                                                     fps * speed);
+                for (Instant &at: plan) {
+                    at.time *= speed;
+                }
                 if (!backlog) {
                     try {
                         pair = std::make_shared<Pair>(&frames);
@@ -462,6 +564,7 @@ namespace enhance {
                     pair->quality = rung.quality;
                     pair->live = p->live;
                     pair->sports = a.sports;
+                    pair->speed = speed;   // NATIVE5-FIX2: for its deadline (the worker's copy)
                     pair->number = ++pairNumber;
                     p->pair = pair;
                     if (priming && !firstPair) firstPair = pair;
@@ -487,8 +590,9 @@ namespace enhance {
             groups++;
             items.insert(items.end(), added.begin(), added.end());
         }
-        room = priming ? std::max(5, pool.threads() + 2) : smoothing ? (p->live ? LIVE_LOOKAHEAD : pool.threads() + 2)
-                      : p->restore ? FILTER_ROOM : 1;
+        room = priming ? std::max(5, pool.threads() + 2)
+                       : smoothing ? (p->live ? LIVE_LOOKAHEAD : filmRoom(pool.threads(), p->restore))   // NATIVE6
+                       : p->restore ? FILTER_ROOM : 1;
 
         const int queued = groups + (held ? 1 : 0);
         const double behind = smoothing && fps > 0 ? (double) std::max(0, queued - 1) / fps * 1000 : 0;
@@ -550,9 +654,8 @@ namespace enhance {
 
     void VideoSession::prepare(Picture &p) {
         const double start = now();
-        static std::atomic<uint64_t> keys{0};
         if (p.restore) {
-            restoreOne(p, keys.fetch_add(1, std::memory_order_relaxed) + 1);
+            restoreOne(p, newImageKey());   // NATIVE5-FIX2: one source of keys
         }
         if (p.wantsSmall) {
             p.small = spareSmall().take(w, h);
@@ -561,7 +664,7 @@ namespace enhance {
             }
         }
         // its pixels are final: they can be told apart from every other picture's
-        p.image.key = keys.fetch_add(1, std::memory_order_relaxed) + 1;
+        p.image.key = newImageKey();
         p.work = now() - start;
         const double ms = p.work * 1000;
         Control::get().updateForSession(sessionId, [ms](Stats &st) { st.filter.add(ms); });
@@ -681,21 +784,123 @@ namespace enhance {
         motion->setSplit([helpers](int n, const std::function<void(int)> &f) { helpers->parallel(n, f); });
         Effort effort = effortOf(pair.quality);
         effort.broadcast = pair.live || pair.sports;
+        // NATIVE5-FIX1: stepped down for now (Control::engine()): decided when the pair starts, so the pairs already
+        // waiting follow a step down at once (only those analysed before it are still drawn by Selection)
+        // NATIVE5-FIX4: a film's pair (not live, not a capture step's offline pictures): its time and period for the
+        // engine's rule, whichever engine makes it
+        const bool film = !pair.live && !pair.outputs.empty() && !Control::get().offline() && !Control::get().held();
+        const bool gated = film && effort.select && !fix3Budget();   // the Selection engine is on (not NATIVE4-only)
+        double period = 0;
+        double filmAt = std::numeric_limits<double>::quiet_NaN();   // NATIVE5-FIX6: the pull clock's offset (film)
+        if (film) {
+            const double offset = filmOffset.load(std::memory_order_relaxed);
+            filmAt = offset;
+            const double t0 = pair.first->time, t1 = pair.second->time;
+            const double due = (t0 + pair.outputs[0].phase * (t1 - t0)) / std::max(pair.speed, 0.01) + offset;
+            pair.lead = due - start;
+            period = (t1 - t0) / std::max(pair.speed, 0.01);
+        }
+        // 1.1.0 (NATIVE6's Full Validation, play-live-720: 22 missed of 1112): Selection only beside the graphics
+        // processor's drawing and choice. Without them (the processor-only fallback up to 720p: no GPU, or its crash
+        // guard) its fields, consistency and drawing on the processor cost ~23 ms a pair on top of the search; that
+        // path keeps NATIVE4's engine, which 1.0.0 used there (0 missed in the same step). Not while Selection is held
+        // (the Validation's capture steps and the engine checks keep one engine, whoever draws)
+        if (effort.select && !Control::get().held()) {
+            PictureMaker *const drawer = Control::get().maker();
+            if (drawer == nullptr || !drawer->drawing() || !drawer->selects()) {
+                effort.select = false;
+            }
+        }
+        if (effort.select) {
+            EngineStep why = EngineStep::None;
+            uint64_t steps = 0;
+            effort.select = !Control::get().lightMotion(why, steps);
+            pair.light = !effort.select;
+            // NATIVE5-FIX4: by the film's gate (SelectGate): NATIVE4's engine unless Selection is admitted
+            if (effort.select && gated && !Control::get().selectGate().choose(start, pair.lead, period)) {
+                effort.select = false;
+                pair.gated = true;
+            }
+            // NATIVE5-FIX2: a film's pair Selection would finish after its first picture is due (the pull clock: then
+            // the nearer source picture would be shown) is made by NATIVE4's engine, this pair alone
+            // NATIVE5-FIX3: by SelectBudget (select_budget.h): a likely-late pair goes to NATIVE4, with probes. Since
+            // NATIVE5-FIX4 only the Validation's replay of NATIVE5-FIX3 (fix3Budget())
+            if (effort.select && film && fix3Budget()) {
+                switch (budget.choose(pair.lead, start)) {
+                    case SelectBudget::Choice::Selection:
+                        break;
+                    case SelectBudget::Choice::Probe:
+                        pair.probe = true;
+                        break;
+                    case SelectBudget::Choice::Light:
+                        effort.select = false;
+                        pair.light = pair.deadline = true;
+                        break;
+                }
+            }
+        }
         PictureMaker *const maker = Control::get().maker();
         const bool scene = motion->analyse(pair.first->image, *pair.first->small, pair.second->image,
                                            *pair.second->small, effort, &pair.cancelled,
                                            maker != nullptr ? maker->motion() : nullptr);
+        const double searchEnd = now();   // NATIVE5-FIX6: the vectors are here (the inputs of every picture)
         const bool searchedElsewhere = motion->searchedElsewhere();
         const bool kept = scene && motion->keptAsScene();
         const bool still = scene && samePixels(pair.first->image.p[0], pair.second->image.p[0]);
         uint64_t calculated = 0;
         for (size_t i = 0; i < pair.outputs.size(); ++i) {
             Pair::Output &o = pair.outputs[i];
+            // NATIVE5-FIX6: the last picture of a film pair with three (Stats::lastOf3): when its drawing began, ended,
+            // what it waited and took (lastPaintTiming), and its time on the film's pull clock
+            const bool lastOf3 = std::isfinite(filmAt) && pair.outputs.size() >= 3 && i + 1 == pair.outputs.size();
+            const double drawStart = now();
+            lastPaintTiming() = PaintTiming();
             o.made = scene && !pair.cancelled.load(std::memory_order_relaxed)
                      && motion->render(pair.first->image, pair.second->image, o.phase, o.image, &pair.cancelled, maker);
+            if (lastOf3 && o.made) {
+                const double drawEnd = now();
+                const double t0 = pair.first->time, t1 = pair.second->time;
+                const double due = (t0 + o.phase * (t1 - t0)) / std::max(pair.speed, 0.01) + filmAt;
+                const PaintTiming paint = lastPaintTiming();
+                Control::get().updateForSession(sessionId, [=](Stats &st) {
+                    st.lastOf3++;
+                    const double margin = due - drawEnd;
+                    // its own work is all that could not be moved: begun later than that before its time, its inputs
+                    // (the vectors, the pair's earlier pictures) were late; else it waited (a place, others' work)
+                    const double own = paint.own > 0 ? paint.own : 0;
+                    if (margin >= 0) {
+                        st.lastOf3MarginMs.add(margin * 1000);
+                    } else {
+                        st.lastOf3Late++;
+                        st.lastOf3LateMs.add(-margin * 1000);
+                        if (drawStart + own > due) {
+                            st.lastOf3InputsLate++;
+                        } else {
+                            st.lastOf3Waited++;
+                        }
+                    }
+                    st.lastOf3InputsMs.add(std::max(0.0, due - drawStart) * 1000);
+                    st.lastOf3SearchMs.add(std::max(0.0, due - searchEnd) * 1000);
+                    if (paint.set) {
+                        st.lastOf3PlaceMs.add(paint.place * 1000);
+                        st.lastOf3SendMs.add(paint.sending * 1000);
+                        if (paint.own > 0) st.lastOf3OwnMs.add(paint.own * 1000);
+                    }
+                });
+            }
             o.elsewhere = o.made && motion->madeElsewhere();
             calculated += o.made;
-            if (o.made && calculated == 1) pair.firstPhaseSeconds = now() - start;
+            if (o.made && calculated == 1) {
+                const double t = now();
+                pair.firstPhaseSeconds = t - start;
+                const bool warm = maker != nullptr && maker->checking();
+                if (effort.select && fix3Budget()) {   // NATIVE5-FIX3: what a Selection pair takes now (not while the maker checks)
+                    budget.done(pair.firstPhaseSeconds, pair.lead, std::exchange(pair.probe, false), warm);
+                }
+                if (gated) {   // NATIVE5-FIX4: the queue's room with either engine, and Selection's time
+                    Control::get().selectGate().done(t, pair.firstPhaseSeconds, pair.lead, period, effort.select, warm);
+                }
+            }
             if (o.made && i + 1 < pair.outputs.size()) {
                 // The consumer can present this phase while the same worker
                 // reconstructs the next. Pair-wide timing still ends at done.
@@ -704,9 +909,38 @@ namespace enhance {
                 changed.notify_all();
             }
         }
+        if (std::exchange(pair.probe, false)) {
+            budget.probeAbandoned();   // NATIVE5-FIX3: a probe that made no picture (a cut, stopped)
+        }
         const bool searched = !pair.cancelled.load(std::memory_order_relaxed);
         if (calculated || searched) {
-            Control::get().updateForSession(sessionId, [calculated, searched, searchedElsewhere, still, kept](Stats &st) {
+            const bool selected = effort.select, light = pair.light && !pair.deadline, deadline = pair.deadline;
+            const bool byGate = pair.gated;   // NATIVE5-FIX4
+            const bool staged = motion->selected();
+            double stage[Selection::STAGES] = {};
+            int shared = 0;
+            if (staged) {
+                std::copy(motion->selector().stageSeconds(), motion->selector().stageSeconds() + Selection::STAGES, stage);
+                shared = motion->selector().sharedSources();
+            }
+            const unsigned long long probes = budget.probeCount(), probesLate = budget.failedProbes();
+            Control::get().updateForSession(sessionId, [calculated, searched, searchedElsewhere, still, kept, selected,
+                                                        light, deadline, staged, stage, shared, probes,
+                                                        probesLate, byGate](Stats &st) {
+                st.selectionPairs += selected;   // NATIVE5-FIX2
+                st.gatePairs += byGate;          // NATIVE5-FIX4
+                st.lightPairs += light;
+                st.deadlinePairs += deadline;
+                st.selectProbes = probes;           // NATIVE5-FIX3
+                st.selectProbesLate = probesLate;
+                if (staged) {
+                    st.selectStaged++;
+                    st.sourcesShared += (uint64_t) shared;
+                    static_assert(Selection::STAGES == 5, "Stats::selectStageMs");
+                    for (int i = 0; i < Selection::STAGES; i++) {
+                        st.selectStageMs[i] += (stage[i] * 1000 - st.selectStageMs[i]) / (double) st.selectStaged;
+                    }
+                }
                 st.calculated += calculated;
                 st.keptScenes += kept;
                 st.searched += searched;
@@ -803,6 +1037,17 @@ namespace enhance {
                 // Finish the first expensive pair before starting the playback clock.
                 std::unique_lock<std::mutex> l(mutex);
                 changed.wait(l, [this] { return firstPair->done; });
+                if (primeRestoring) {
+                    // NATIVE5: restoration and smoothing share the graphics processor, and its first pictures are
+                    // checked against the processor's (gpu/painter.h): NATIVE4's play-restore-60 missed 17 pictures in
+                    // its first seconds with 4 groups ready, none after them. A few more before the clock runs (at most
+                    // PRIME_RESTORE_WAIT s; mpv starts the sound with the first picture)
+                    // (system_clock as the waits below: the PS4's steady_clock counts processor time)
+                    const auto until = std::chrono::system_clock::now()
+                                       + std::chrono::milliseconds((long long) (PRIME_RESTORE_WAIT * 1000));
+                    const int wanted = std::min(PRIME_RESTORE_GROUPS, room - 1);   // what the room can hold
+                    changed.wait_until(l, until, [this, wanted] { return aheadLocked() >= wanted; });
+                }
                 l.unlock();
                 const int readyGroups = ahead();
                 Control::get().updateForSession(sessionId, [readyGroups](Stats &st) { st.startupBuffered = readyGroups; });
@@ -832,7 +1077,8 @@ namespace enhance {
             }
             const bool liveItem = items.front().pair ? items.front().pair->live : items.front().source->live;
             if (here && !liveItem) {
-                films.onTime(items.front().time, now());   // NG28-FIX1: mpv asked for it no later than it was ready
+                films.onTime(items.front().time / speed, now());   // NG28-FIX1: mpv asked for it no later than it was ready
+                filmOffset.store(films.deadline(0.0), std::memory_order_relaxed);   // NATIVE5-FIX2
             }
             if (!here) {
                 if (!ended && wantsInput()) {
@@ -861,7 +1107,9 @@ namespace enhance {
                 } else {
                     // NG28-FIX1 (pull_clock.h): a film's picture is waited for until it is due, then the nearer source
                     // picture is shown in its place: a later picture would only make mpv drop pictures
-                    const double due = films.deadline(next.time);
+                    // NATIVE5-FIX2: offline picture quality waits for every made picture (Control::setOfflineQuality)
+                    const double due = Control::get().offline() ? std::numeric_limits<double>::quiet_NaN()
+                                                                 : films.deadline(next.time / speed);
                     bool inTime = true;
                     if (std::isfinite(due)) {
                         const double left = due - start;
@@ -873,6 +1121,11 @@ namespace enhance {
                     if (!inTime) {
                         filmLate++;
                         if (next.pair) {
+                            // NATIVE5-FIX6: which picture of the pair missed first (the later ones go with it)
+                            const bool last3 = next.pair->outputs.size() >= 3 && next.output + 1 == next.pair->outputs.size();
+                            Control::get().updateForSession(sessionId, [last3](Stats &st) {
+                                (last3 ? st.missedLastOf3 : st.missedOther)++;
+                            });
                             next.pair->late = true;
                             next.pair->cancelled = true;
                         } else {
@@ -965,7 +1218,7 @@ namespace enhance {
             // NG17-FIX3: engineering capture (capture.h; armed only by the Validation's capture step)
             const uint64_t capturePair = item.pair ? item.pair->number : 0;
             const double capturePhase = item.pair && !item.source ? item.pair->outputs[item.output].phase : 0;
-            const int captureQuality = item.pair ? (int) item.pair->quality : 0;
+            const int captureQuality = item.pair ? (int) item.pair->quality + (item.pair->light ? capture::LIGHT_ENGINE : 0) : 0;
             const restoration::Strength captureStrength = shownRestored && shownPicture ? shownPicture->strength
                                                                                         : restoration::Strength();
             const bool captureClean = shownRestored && shownPicture != nullptr && shownPicture->clean;
@@ -993,14 +1246,19 @@ namespace enhance {
                                                                                           : capture::Source,
                                capturePair, capturePhase, captureQuality, elsewhere, &captureStrength, captureClean);
                 countOutput(time, generated, fullQuality, elsewhere, substitute, sceneCut);
-                films.pulled(time);
+                films.pulled(time / speed);
+                filmOffset.store(films.deadline(0.0), std::memory_order_relaxed);   // NATIVE5-FIX2
                 if (filmLate > reportedLate) {
                     const uint64_t more = filmLate - reportedLate;
                     reportedLate = filmLate;
                     Control::get().updateForSession(sessionId, [more](Stats &st) { st.lateReplaced += more; });
                 }
                 *out = frame;
-                if (!std::exchange(delivered, true)) exitflow::step(exitflow::Step::FirstFrameOut);
+                if (!std::exchange(delivered, true)) {
+                    exitflow::step(exitflow::Step::FirstFrameOut);
+                    // NATIVE5-FIX4: the grace of a start or a seek begins with its first picture (SelectGate)
+                    Control::get().firstPicture(now(), gatePixelRate, gateRestoring);
+                }
                 return V7VIDEO_FRAME;
             }
         }

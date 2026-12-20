@@ -15,6 +15,7 @@ namespace v7hw {
     namespace {
         bool active = false, pending = false, timed = false;
         int64_t leadUs = 0;
+        uint32_t playback = 0;   // which one: a picture counts for its own
         uint64_t presents = 0, first = 0, last = 0, maxGap = 0, targetSamples = 0, requestsLate = 0, uploadsLate = 0;
         int64_t targetInProcessUs = 0, worstTargetUs = 0;
         std::array<uint64_t, 501> gaps{}, lateSwaps{};
@@ -50,6 +51,7 @@ namespace v7hw {
 
     void beginPlayback() {
         active = true;
+        playback++;
         pending = timed = false;
         presents = first = last = maxGap = targetSamples = requestsLate = uploadsLate = 0;
         worstTargetUs = 0;
@@ -78,9 +80,19 @@ namespace v7hw {
     void afterSwap() {
         // Our mpv context uses audio timing. Acknowledging swaps there makes
         // libmpv's VO wait for each SDL swap before it can start its next frame.
-        if (!pending) return;
+        if (pending) shown(takeTicket(), static_cast<int64_t>(hwi_clock()));
+    }
+
+    Ticket takeTicket() {
+        const Ticket t{pending, timed, targetInProcessUs, playback};
         pending = false;
-        const uint64_t now = hwi_clock();
+        return t;
+    }
+
+    void shown(const Ticket &ticket, int64_t clockUs) {
+        // (the last picture of the playback before may reach the screen when the next one has begun)
+        if (!active || !ticket.pending || ticket.playback != playback || clockUs <= 0) return;
+        const uint64_t now = static_cast<uint64_t>(clockUs);
         if (presents) {
             const uint64_t gap = now - last;
             gaps[std::min<uint64_t>(gap / 1000, gaps.size() - 1)]++;
@@ -90,9 +102,9 @@ namespace v7hw {
         }
         last = now;
         presents++;
-        if (timed) {
+        if (ticket.timed) {
             targetSamples++;
-            const int64_t late = static_cast<int64_t>(now) - targetInProcessUs;
+            const int64_t late = static_cast<int64_t>(now) - ticket.targetInProcessUs;
             worstTargetUs = std::max(worstTargetUs, late);
             lateSwaps[std::min<size_t>(lateSwaps.size() - 1, static_cast<size_t>(std::max<int64_t>(0, late) / 1000))]++;
             const int64_t bin = std::clamp<int64_t>((late + OFFSET_LOW * 1000 + 500000) / 1000 - 500, 0,
@@ -100,7 +112,7 @@ namespace v7hw {
             offsets[static_cast<size_t>(bin)]++;
             if (previousSwap != 0 && rhythmRefreshUs > 0) {
                 const int64_t shown = static_cast<int64_t>(now) - previousSwap;
-                const int64_t asked = targetInProcessUs - previousTarget;
+                const int64_t asked = ticket.targetInProcessUs - previousTarget;
                 rhythmSamples++;
                 if (std::llabs(shown - asked) * 4 >= rhythmRefreshUs * 3) {
                     const bool hold = cadenceHold(shown, asked, rhythmRefreshUs);
@@ -109,7 +121,7 @@ namespace v7hw {
                 }
             }
             previousSwap = static_cast<int64_t>(now);
-            previousTarget = targetInProcessUs;
+            previousTarget = ticket.targetInProcessUs;
         } else {
             previousSwap = 0;
         }

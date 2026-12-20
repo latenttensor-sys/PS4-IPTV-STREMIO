@@ -5,6 +5,9 @@ Checks: the PS4 package's integrity and signature (PkgTool), every packaged file
 directory, the title identity of the edition (TITLE, TITLE_ID, CONTENT_ID, APP_VER), its icon, the licence, notices
 and source note in every package, no engineering content (Validation suite, test clips), the executable's edition
 tag and release identity, and the engine's parts (V7's FFmpeg filters and PS4 hardware decoder) present.
+1.1.0: the native video path as a release - category "gd" with its memory attribute, the editions' titles and V7
+Player's own data folder (never the native test title VNPL00001 or its folder, no first-start copy), no Smart Audio
+Matching (private), the account's catalog order read (never written).
 Usage: verify_release.py <lite|premium> <release id> <version> <build dir> <pkg> <new output dir>
 """
 
@@ -73,6 +76,9 @@ def main():
     require(fields.get("TITLE") == title, f"title {fields.get('TITLE')!r}, expected {title!r}")
     require(fields.get("TITLE_ID") == title_id and fields.get("CONTENT_ID") == content_id, "wrong title identity")
     require(fields.get("APP_VER") == fields.get("VERSION") == app_ver, f"APP_VER {fields.get('APP_VER')}, expected {app_ver}")
+    # 1.1.0: the native path's package, as the NATIVE checkpoints the console ran (4608 MiB of direct memory)
+    require(fields.get("CATEGORY") == "gd", f"category {fields.get('CATEGORY')!r}, expected 'gd'")
+    require(fields.get("ATTRIBUTE") == 536870912, f"attribute {fields.get('ATTRIBUTE')!r}, expected 536870912")
 
     require(digest(actual["sce_sys/icon0.png"]) == digest(REPO / icon), f"the icon is not {icon}")
     require(digest(actual["sce_sys/pic1.png"]) == digest(REPO / "assets/pic1.png"), "the start image differs")
@@ -96,6 +102,20 @@ def main():
             "the build machine's folder names are in the executable")
     symbols = run(["nm", "-P", "--defined-only", exe], out / "symbols.txt")
     defined = {parts[0] for line in symbols.splitlines() if len(parts := line.split()) >= 2}
+    # 1.1.0: the native path, in V7 Player's own folder; nothing of the native test title, no Smart Audio Matching
+    require("v7_heap_state" in defined and any(d.startswith("_ZN6native6screen") for d in defined),
+            "the native video path is not in the executable")
+    require(b"/data/PS4IPTV/\0" in self_bytes and b"/data/PS4IPTV/playlists/\0" in self_bytes,
+            "V7 Player's data folder is not the executable's")
+    require(b"V7NATIVE" not in self_bytes and b"VNPL00001" not in self_bytes,
+            "the native test title or its folder is in a release package")
+    for name, what in (("_ZN6native10firststart", "the test title's first-start copy"),
+                       ("_ZN10audiomatch", "Smart Audio Matching"), ("_ZN10smartaudio", "Smart Audio Matching")):
+        found = sorted(d for d in defined if d.startswith(name))
+        require(not found, f"{what} is in a release package: {found[:2]}")
+    require(any(d.startswith("_ZN13stremio_order8fromUser") for d in defined)
+            and b"premiumPrefs\0" in self_bytes and b"saveCatalogWeights" not in self_bytes,
+            "the account's catalog order is not read, or something would write it")
     for needed in ("ff_vf_v7video", "ff_vf_v7colour", "ff_h264_ps4_decoder", "ff_hls_demuxer",
                    "_ZN8Playback11onPreloadedEm", "v7_edition_tag"):
         require(needed in defined, f"{needed} missing from the executable")

@@ -12,7 +12,7 @@ s="$repo/src"
 g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-unused-parameter -pthread -DV7_SUBPROBE_HOST -I"$ass/libass/include" -I"$s" \
     "$here/fonts_folder_check.cpp" "$s/player/subtitle_probe.cpp" "$s/player/subtitle_font_cache.cpp" \
     "$s/platform/fs.cpp" "$s/platform/log.cpp" "$s/platform/clock.cpp" "$s/platform/redact.cpp" \
-    "$s/core/format.cpp" "$s/core/utf8.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" \
+    "$s/core/format.cpp" "$s/core/utf8.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" "$s/i18n/strings_es.cpp" "$s/i18n/strings_fr.cpp" "$s/i18n/strings_de.cpp" "$s/i18n/strings_pt.cpp" "$s/i18n/strings_ru.cpp" \
     -Wl,--wrap=sub_get_bitmaps,--wrap=ass_render_frame,--wrap=FT_New_Face,--wrap=FT_New_Memory_Face,--wrap=ass_set_fonts_dir,--wrap=ass_set_fonts \
     "$ass/libass/lib/libass.a" "$ass/fribidi/lib/libfribidi.a" "$ass/freetype/lib/libfreetype.a" -lstdc++ -lm -ldl \
     -o "$out/fonts_folder_check"

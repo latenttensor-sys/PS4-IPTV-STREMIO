@@ -73,7 +73,11 @@ namespace {
                 {"browse-categories", {Action::Confirm, Action::Tabs, Action::Search, Action::Options, Action::Back}},
                 {"browse-grid", {Action::Details, Action::Favorite, Action::Tabs, Action::Options, Action::Back}},
                 {"movie-detail", {Action::Confirm, Action::Favorite, Action::Back}},
-                {"series-detail-episodes", {Action::Confirm, Action::Download, Action::Options, Action::Tabs, Action::Back}},
+                // NEXT1-FIX1 §4: Options = the episode's download, Triangle = its other actions, Square = favorite
+                {"series-detail-episodes", {Action::Confirm, Action::Options, Action::MoreOptions, Action::Favorite,
+                                            Action::Tabs, Action::Back}},
+                {"series-detail-episodes-no-downloads", {Action::Confirm, Action::Options, Action::Favorite, Action::Tabs,
+                                                         Action::Back}},
                 {"series-detail", {Action::Confirm, Action::Tabs, Action::Favorite, Action::Back}},
                 {"search-typing", {Action::Type, Action::TextBackspace, Action::TextSpace, Action::Tabs, Action::Back}},
                 {"search-results", {Action::Confirm, Action::Tabs, Action::Page, Action::Back}},
@@ -184,7 +188,10 @@ TEST(hints_shortcuts_only_where_declared) {
     const std::vector<Action> profiles = screenSets().at("profiles");
     CHECK(routed(letter("e"), profiles) == PadButton::Square && routed(key(kbd::Key::Delete), profiles) == PadButton::Triangle);
     const std::vector<Action> downloads = screenSets().at("downloads");
-    CHECK(routed(letter("p"), downloads) == PadButton::Square && routed(letter("o"), downloads) == PadButton::Triangle);
+    CHECK(routed(letter("p"), downloads) == PadButton::Square && routed(letter("m"), downloads) == PadButton::Triangle);
+    const std::vector<Action> episodes = screenSets().at("series-detail-episodes");   // NEXT1-FIX1 §4
+    CHECK(routed(letter("o"), episodes) == PadButton::Options && routed(letter("m"), episodes) == PadButton::Triangle);
+    CHECK(routed(letter("f"), episodes) == PadButton::Square);
     const std::vector<Action> player = screenSets().at("vod-player");
     CHECK(routed(letter(" "), player) == PadButton::Cross);                   // Space: play / pause
     CHECK(routed(letter("n"), player) == PadButton::R1 && routed(letter("i"), player) == PadButton::Triangle);
@@ -257,6 +264,7 @@ TEST(hints_key_labels) {
     CHECK_EQ(first(Action::Favorite), std::string("F"));
     CHECK_EQ(first(Action::Search), std::string("S"));
     CHECK_EQ(first(Action::Options), std::string("O"));
+    CHECK_EQ(first(Action::MoreOptions), std::string("M"));   // NEXT1-FIX1: never O again (Options and More together)
     CHECK_EQ(first(Action::NextEpisode), std::string("N"));
     CHECK_EQ(first(Action::PlayNow), std::string("Enter"));
     CHECK_EQ(first(Action::WatchCredits), std::string("Esc"));
@@ -390,4 +398,53 @@ TEST(hints_every_screen_action_has_a_keyboard_key) {
             CHECK(false);
         }
     }
+}
+
+// NEXT2 §5 (owner): L1 / R1 are the global navigation on every top-level page, whatever has the focus (App::switchSection
+// takes them before the page: Screen::navSection), and the pages' own tabs, filters and categories are L2 / R2. No
+// top-level page handles L1 / R1 itself (a conflicting page binding), and their hints name the navigation for L1 / R1.
+TEST(hints_top_level_pages_leave_l1_r1_to_the_navigation) {
+    const char *src = std::getenv("PS4IPTV_SOURCE_DIR");
+    if (src == nullptr) {
+        std::printf("  (PS4IPTV_SOURCE_DIR not set: source scan skipped)\n");
+        return;
+    }
+    auto read = [&](const char *rel) {
+        std::ifstream f(std::filesystem::path(src) / rel);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        return ss.str();
+    };
+    const char *pages[] = {"screens/home_screen.cpp", "screens/discover_screen.cpp", "screens/live_screen.cpp",
+                           "screens/browse_screen.cpp", "screens/local_media_screen.cpp", "screens/search_screen.cpp",
+                           "screens/favorites_screen.cpp", "screens/downloads_screen.cpp", "screens/settings_screens.cpp"};
+    for (const char *p: pages) {
+        const std::string text = read(p);
+        CHECK(!text.empty());
+        if (text.find("PadButton::L1") != std::string::npos || text.find("PadButton::R1") != std::string::npos) {
+            std::printf("  %s handles L1 / R1 itself\n", p);
+            CHECK(false);
+        }
+        // L1 / R1's hint on these pages is the navigation's, never one of the page's own tabs
+        const std::regex tabs("A::Tabs, tr\\(\"([a-z_.]+)\"\\)");
+        for (std::sregex_iterator it(text.begin(), text.end(), tabs), end; it != end; ++it) {
+            if ((*it)[1].str() != "nav.sections") {
+                std::printf("  %s: L1 / R1 hint \"%s\"\n", p, (*it)[1].str().c_str());
+                CHECK(false);
+            }
+        }
+    }
+    // the icon pages' own tabs are on L2 / R2 (and their hint says so)
+    for (const char *p: {"screens/search_screen.cpp", "screens/favorites_screen.cpp", "screens/downloads_screen.cpp",
+                         "screens/settings_screens.cpp", "screens/live_screen.cpp", "screens/browse_screen.cpp"}) {
+        const std::string text = read(p);
+        CHECK(text.find("PadButton::L2") != std::string::npos && text.find("PadButton::R2") != std::string::npos);
+        CHECK(text.find("{A::Page, tr(") != std::string::npos);
+    }
+    // the app takes L1 / R1 on every navigation destination (navSection), not only on the tabs' pages
+    const std::string app = read("app/app.cpp");
+    const size_t at = app.find("bool App::switchSection(");
+    CHECK(at != std::string::npos);
+    const std::string body = app.substr(at, app.find("bool App::stepDestination(") - at);
+    CHECK(body.find("navSection() == 0") != std::string::npos && body.find("topSection()") == std::string::npos);
 }

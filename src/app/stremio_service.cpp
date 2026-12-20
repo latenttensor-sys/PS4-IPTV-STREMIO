@@ -89,7 +89,7 @@ namespace {
     template<typename Item, typename Parse, typename Id>
     bool crawl(const std::string &base, const stremio::Manifest &m, const std::string &type, const CancelToken &token,
                std::vector<Category> &categories, std::vector<Item> &items, std::string &error, Parse parse, Id id,
-               int maxPages, std::vector<sources::PageCursor> &more) {
+               int maxPages, std::vector<sources::PageCursor> &more, const std::set<std::string> &hidden) {
         struct State {
             const stremio::Catalog *catalog;
             std::string cat;
@@ -99,7 +99,8 @@ namespace {
         };
         std::vector<State> states;
         for (const auto &c: m.catalogs) {
-            if (c.type == type) {
+            // 1.1.0: a catalog the account hides on its board is not asked
+            if (c.type == type && hidden.count(stremio::categoryId(c)) == 0) {
                 states.push_back({&c, stremio::categoryId(c)});
             }
         }
@@ -294,8 +295,8 @@ void StremioService::notePlays(Manifests &m, const Addon &addon, const std::stri
     }
 }
 
-void StremioService::readOptions(const stremio::Streams &streams, const Addon &addon, const std::string &name,
-                                 std::vector<sources::StreamOption> &out) {
+size_t StremioService::readOptions(const stremio::Streams &streams, const Addon &addon, const std::string &name,
+                                   std::vector<sources::StreamOption> &out) {
     std::vector<sources::StreamOption> all;
     for (const auto &st: streams.playable) {
         sources::StreamOption o;
@@ -318,21 +319,32 @@ void StremioService::readOptions(const stremio::Streams &streams, const Addon &a
         all.push_back(std::move(o));
     }
     // 1.0.0: over MAX_STREAM_OPTIONS, a share of each resolution (streamchoice::keepBalanced), not the add-on's first
-    for (size_t i: streamchoice::keepBalanced(all, MAX_STREAM_OPTIONS)) {
+    const std::vector<size_t> kept = streamchoice::keepBalanced(all, MAX_STREAM_OPTIONS);
+    out.reserve(out.size() + kept.size());
+    for (size_t i: kept) {
         out.push_back(std::move(all[i]));
     }
+    return all.size() - kept.size();
 }
 
 std::vector<StremioService::Member> StremioService::members(const Profile &session) const {
     if (session.isStremioSource()) {
         std::vector<Member> out = sourceAddons ? sourceAddons(session) : std::vector<Member>();
         if (out.size() > MAX_ADDONS) {
+            LOG_W("stremio", "the account has %zu active add-ons: the first %zu are used", out.size(), MAX_ADDONS);
             out.resize(MAX_ADDONS);
         }
         // the saved manifests: the source opens without asking every add-on for its manifest first
         std::lock_guard<std::mutex> lock(manifests->lock);
         for (auto &m: out) {
-            if (m.manifestJson.empty() || manifests->known.count(m.manifestUrl) > 0) {
+            if (m.manifestJson.empty()) {
+                continue;
+            }
+            // NEXT4 §9: a manifest the account changed (an add-on updated or reconfigured under the same address)
+            // replaces the one this run knew; one read from the add-on itself and saved since stays
+            auto it = manifests->known.find(m.manifestUrl);
+            if (it != manifests->known.end()
+                && (it->second->json == m.manifestJson || it->second->fromHub == m.manifestJson)) {
                 continue;
             }
             auto made = std::make_shared<Addon>();
@@ -340,6 +352,11 @@ std::vector<StremioService::Member> StremioService::members(const Profile &sessi
                 made->manifestUrl = m.manifestUrl;
                 made->base = stremio::baseOf(m.manifestUrl);
                 made->json = m.manifestJson;
+                made->fromHub = m.manifestJson;
+                if (it != manifests->known.end()) {
+                    LOG_I("stremio", "an add-on's manifest changed in the account: the new one is used (version %s -> %s)",
+                          it->second->manifest.version.c_str(), made->manifest.version.c_str());
+                }
                 manifests->known[m.manifestUrl] = made;
             }
         }
@@ -376,8 +393,10 @@ std::vector<StremioService::Member> StremioService::members(const Profile &sessi
 std::vector<std::string> StremioService::addonNames(const Profile &session) const {
     std::vector<std::string> names;
     std::vector<std::string> helpers;
+    // NATIVE6: the members first (members() takes the same lock: a std::mutex is not taken twice)
+    const std::vector<Member> list = members(session);
     std::lock_guard<std::mutex> lock(manifests->lock);
-    for (const auto &m: members(session)) {
+    for (const auto &m: list) {
         auto it = manifests->known.find(m.manifestUrl);
         std::string name = it != manifests->known.end() && !it->second->manifest.name.empty()
                            ? it->second->manifest.name : m.name;
@@ -556,6 +575,11 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
         libraryOf(libraryMovies, librarySeries);
     }
     std::vector<Item> library = pickLibrary<Item>(libraryMovies, librarySeries);
+    // 1.1.0: the account's board order, hidden catalogs and names (Stremio's apps show the same)
+    std::map<std::string, stremio_order::Look> looks;
+    if (profile.isStremioSource() && boardOf) {
+        looks = boardOf(profile);
+    }
     std::string name = std::string("stremio ") + (movies ? "movies" : "series") + (fromCache ? " (cache)" : "");
     return jobs.submit(fromCache ? JobPriority::High : JobPriority::Normal, name, [=](const CancelToken &token) {
         const char *type = movies ? "movie" : "series";
@@ -563,6 +587,7 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
         CatalogCache cache(dataDir);
         struct Part {
             std::string addon;
+            std::string url;      // 1.1.0: its manifest address (the account's board order is keyed by it)
             std::string prefix;   // category ids of this add-on: "<source id>/<type>/<catalog id>"
             std::vector<Category> categories;
             std::vector<Item> items;
@@ -570,6 +595,7 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
         };
         std::vector<Part> parts;
         int answered = 0;
+        size_t listing = 0;   // NATIVE6: add-ons with catalogs of the type read so far (MAX_CATALOG_ADDONS)
         std::string firstError;
         int64_t oldest = 0;
         int64_t now = clockx::unixNow();
@@ -582,6 +608,15 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
             }
             Part part;
             part.addon = m.name;
+            part.url = m.manifestUrl;
+            // 1.1.0: this add-on's catalogs the account hides ("<type>/<catalog id>")
+            std::set<std::string> hidden;
+            const std::string keyPrefix = m.manifestUrl + "|" + type + "|";
+            for (auto it = looks.lower_bound(keyPrefix); it != looks.end() && it->first.compare(0, keyPrefix.size(), keyPrefix) == 0; ++it) {
+                if (it->second.hidden) {
+                    hidden.insert(std::string(type) + "/" + it->first.substr(keyPrefix.size()));
+                }
+            }
             const std::string cacheKey = m.key.empty() ? m.profileId : m.key;
             part.prefix = cacheKey + "/";
             bool got = false;
@@ -600,11 +635,18 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
                     if (!any) {
                         continue;   // a streams add-on, or one without this type: nothing to list
                     }
+                    if (++listing > MAX_CATALOG_ADDONS) {
+                        if (listing == MAX_CATALOG_ADDONS + 1) {
+                            LOG_W("stremio", "more than %zu add-ons list %s catalogs: the first %zu are read", MAX_CATALOG_ADDONS,
+                                  type, MAX_CATALOG_ADDONS);
+                        }
+                        continue;
+                    }
                     std::string e;
                     bool ok = crawl<Item>(a->base, a->manifest, type, token, part.categories, part.items, e,
                                           [](const std::string &b, const std::string &cat, std::vector<Item> &g, int &n) {
                                               return parsePage(b, cat, g, n);
-                                          }, [](const Item &i) { return idOf(i); }, FIRST_PAGES, part.more);
+                                          }, [](const Item &i) { return idOf(i); }, FIRST_PAGES, part.more, hidden);
                     if (token.canceled()) {
                         return;
                     }
@@ -652,30 +694,65 @@ CancelToken StremioService::loadCatalog(const Profile &profile, const std::strin
             out->message = firstError;   // no add-on answered: the list on screen stays
             return;
         }
-        // one list: each add-on's catalogs in collection order, named after the add-on when several contribute
+        // one list: each add-on's catalogs in collection order, named after the add-on when several contribute.
+        // 1.1.0: in the account's board order instead, without the catalogs it hides, under the names it gives them
+        // (stremio_order::arrange; a saved copy from before a catalog was hidden loses it here too). The first
+        // catalog shown keeps a title that several list.
+        struct Slot {
+            size_t part;
+            size_t category;
+        };
+        std::vector<Slot> slots;
+        std::vector<std::string> keys;
+        for (size_t p = 0; p < parts.size(); p++) {
+            for (size_t c = 0; c < parts[p].categories.size(); c++) {
+                const std::string &cid = parts[p].categories[c].id;   // "<type>/<catalog id>"
+                size_t slash = cid.find('/');
+                slots.push_back({p, c});
+                keys.push_back(slash == std::string::npos ? std::string()
+                                                          : stremio_order::key(parts[p].url, cid.substr(0, slash),
+                                                                               cid.substr(slash + 1)));
+            }
+        }
+        std::vector<std::unordered_map<std::string, std::vector<size_t>>> byCategory(parts.size());
+        for (size_t p = 0; p < parts.size(); p++) {
+            for (size_t k = 0; k < parts[p].items.size(); k++) {
+                byCategory[p][parts[p].items[k].categoryId].push_back(k);
+            }
+        }
         std::vector<Category> categories;
         std::vector<Item> items;
         std::unordered_set<std::string> seen;
-        for (auto &part: parts) {
-            std::unordered_set<std::string> used;   // categories keeping at least one title (not all listed before)
-            for (auto &i: part.items) {
+        size_t hiddenCount = 0, renamed = 0;
+        std::vector<stremio_order::Placed> placed = stremio_order::arrange(keys, looks);
+        hiddenCount = slots.size() - placed.size();
+        for (const auto &pl: placed) {
+            Part &part = parts[slots[pl.index].part];
+            const Category &c = part.categories[slots[pl.index].category];
+            bool used = false;   // keeps at least one title (not all listed before)
+            for (size_t k: byCategory[slots[pl.index].part][c.id]) {
+                Item &i = part.items[k];
                 if ((int) items.size() < stremio::MAX_ITEMS && seen.insert(idOf(i)).second) {
-                    used.insert(i.categoryId);
+                    used = true;
                     i.categoryId = part.prefix + i.categoryId;
                     items.push_back(std::move(i));
                 }
             }
-            for (const auto &c: part.categories) {
-                if (used.count(c.id) > 0) {
-                    categories.push_back({part.prefix + c.id,
-                                          parts.size() > 1 ? c.name + "  \xC2\xB7  " + part.addon : c.name, ""});
-                }
+            if (!used) {
+                continue;
             }
+            const std::string shown = pl.title.empty() ? c.name : pl.title;
+            renamed += pl.title.empty() ? 0 : 1;
+            categories.push_back({part.prefix + c.id, parts.size() > 1 ? shown + "  \xC2\xB7  " + part.addon : shown, ""});
             for (const auto &m: part.more) {
-                if (used.count(m.categoryId) > 0) {
+                if (m.categoryId == c.id) {
                     out->more.push_back({part.prefix + m.categoryId, m.skip});
                 }
             }
+        }
+        if (!looks.empty()) {
+            LOG_I("stremio", "%s: the account's catalog order (%zu catalogs shown, %zu hidden, %zu renamed)", type,
+                  categories.size(), hiddenCount, renamed);
         }
         std::vector<std::string> libraryIds;
         const std::string libraryId = libraryCategory(type);
@@ -911,10 +988,17 @@ CancelToken StremioService::loadSeriesInfo(const Profile &profile, const std::st
 
 CancelToken StremioService::streams(const Profile &session, bool episode, const std::string &id,
                                     std::function<void(const StreamsUpdate &)> onUpdate) {
+    if (session.isStremioSource() && onTitleStreams) {
+        onTitleStreams();   // NEXT4 §9: the account's add-ons fresh enough (asked in the background when not)
+    }
     struct Answer {
         bool asked = false;      // the add-on answers "stream" for the title (or could not be read)
+        bool notForTitle = false;
         AddonState state;
         std::vector<sources::StreamOption> options;
+        stremio::Streams counts;   // NATIVE6: what its answers held (playable cleared once read): the summary
+        size_t received = 0;
+        size_t overBound = 0;
     };
     struct Shared {
         std::vector<Answer> answers;   // one per member; main thread only (each job hands its answer over)
@@ -945,16 +1029,44 @@ CancelToken StremioService::streams(const Profile &session, bool episode, const 
             }
         }
     }
-    auto publish = [shared, onUpdate]() {
+    const size_t memberCount = list.size();
+    auto publish = [shared, onUpdate, memberCount]() {
         StreamsUpdate u;
+        StreamsUpdate::Tally &t = u.tally;
+        t.members = memberCount;
         for (const auto &a: shared->answers) {
+            t.notForTitle += a.notForTitle ? 1 : 0;
             if (!a.asked) {
                 continue;
             }
             u.addons.push_back(a.state);
-            streamchoice::merge(u.options, a.options);
+            t.failed += a.state.state == AddonState::State::Failed ? 1 : 0;
+            t.nothing += a.state.state == AddonState::State::None ? 1 : 0;
+            t.received += a.received;
+            t.youtube += (size_t) a.counts.skippedYouTube;
+            t.external += (size_t) a.counts.skippedExternal;
+            t.other += (size_t) a.counts.skippedOther;
+            t.headers += (size_t) a.counts.skippedHeaders;
+            t.overAddonBound += a.overBound;
+            const streamchoice::MergeCounts n = streamchoice::merge(u.options, a.options);
+            t.duplicates += n.duplicates;
+            t.shared += n.shared;
+            t.overTotalBound += n.dropped;
         }
+        t.rejected = t.youtube + t.external + t.other + t.headers;
         u.done = shared->pending == 0;
+        if (u.done) {
+            // NEXT4 §8 / NATIVE6: the list the sheet and the automatic choice get, counted once: every stage, with
+            // the reasons a stream or an add-on gave nothing (no address, no add-on name, no configuration)
+            LOG_I("stremio", "sources of the title: %zu shown; asked %zu of %zu add-ons (%zu answer no streams for "
+                             "this title, %zu failed, %zu with nothing playable); received %zu, rejected %zu (YouTube "
+                             "%zu, external %zu, Usenet / archive / other %zu, headers that cannot be sent %zu), %zu over "
+                             "V7's per-add-on bound, %zu duplicates merged (the same add-on), %zu also listed by "
+                             "another add-on (kept), %zu over V7's total bound",
+                  u.options.size(), u.addons.size(), t.members, t.notForTitle, t.failed, t.nothing, t.received,
+                  t.rejected, t.youtube, t.external, t.other, t.headers, t.overAddonBound, t.duplicates,
+                  t.shared, t.overTotalBound);
+        }
         onUpdate(u);
     };
     if (list.empty()) {
@@ -968,11 +1080,8 @@ CancelToken StremioService::streams(const Profile &session, bool episode, const 
     for (size_t k = 0; k < list.size(); k++) {
         Member m = list[k];
         auto mine = std::make_shared<Answer>();   // the job's own answer: handed to the main thread by its callback
-        jobs.submit(JobPriority::High, "stremio stream", [mine, m, known, parent, type, play](const CancelToken &) {
+        jobs.submit(JobPriority::High, "stremio stream", [mine, m, k, known, parent, type, play](const CancelToken &) {
             Answer &a = *mine;
-            if (play.inlineStreams && m.manifestUrl != play.manifestUrl) {
-                return;   // the title's details list its streams: only they are offered (the protocol's rule)
-            }
             a.state.name = m.name;
             std::string err;
             std::shared_ptr<const Addon> addon = manifestOf(*known, m.manifestUrl, parent, &err);
@@ -986,48 +1095,97 @@ CancelToken StremioService::streams(const Profile &session, bool episode, const 
                 return;
             }
             a.state.name = addonName(*addon, m);
-            if (!play.inlineStreams && !stremio::answers(addon->manifest, "stream", type, play.videoId)) {
-                return;   // not an add-on for this title (another id prefix / type)
-            }
-            a.asked = true;
-            http::Response r = fetch(play.inlineStreams ? stremio::metaUrl(addon->base, type, play.metaId)
-                                                        : stremio::streamUrl(addon->base, type, play.videoId),
-                                     parent, 15000);
-            if (parent.canceled()) {
+            a.state.id = addon->manifest.id;
+            // NATIVE6 (stremio-core's meta_details): the streams a title's details list for the video are one more
+            // source, never instead of the add-ons' (V7 asked only the details' add-on then); every add-on whose
+            // manifest answers "stream" for the type and id is asked (AggrRequest::AllOfResource)
+            const bool inlineHere = play.inlineStreams && m.manifestUrl == play.manifestUrl;
+            const bool streamHere = stremio::answers(addon->manifest, "stream", type, play.videoId);
+            if (!inlineHere && !streamHere) {
+                a.notForTitle = true;   // not an add-on for this title (another id prefix / type)
                 return;
             }
+            a.asked = true;
             stremio::Streams s;
-            stremio::MetaPlay fresh;
-            bool readable = r.ok() && (play.inlineStreams ? stremio::parseMetaPlay(r.body, fresh)
-                                                          : stremio::parseStreams(r.body, s));
-            if (readable && play.inlineStreams) {
-                s = fresh.inlineStreams[play.videoId];
+            size_t bytes = 0;
+            bool readable = false;
+            http::Response failure;
+            auto add = [&s](stremio::Streams &&more) {
+                for (auto &st: more.playable) {
+                    s.playable.push_back(std::move(st));
+                }
+                s.skipped += more.skipped;
+                s.skippedYouTube += more.skippedYouTube;
+                s.skippedExternal += more.skippedExternal;
+                s.skippedOther += more.skippedOther;
+                s.skippedHeaders += more.skippedHeaders;
+            };
+            if (inlineHere) {
+                http::Response r = fetch(stremio::metaUrl(addon->base, type, play.metaId), parent, 15000);
+                if (parent.canceled()) {
+                    return;
+                }
+                stremio::MetaPlay fresh;
+                if (r.ok() && stremio::parseMetaPlay(r.body, fresh)) {
+                    readable = true;
+                    bytes += r.body.size();
+                    add(std::move(fresh.inlineStreams[play.videoId]));
+                } else {
+                    failure = r;
+                }
+            }
+            if (streamHere) {
+                http::Response r = fetch(stremio::streamUrl(addon->base, type, play.videoId), parent, 15000);
+                if (parent.canceled()) {
+                    return;
+                }
+                stremio::Streams more;
+                if (r.ok() && stremio::parseStreams(r.body, more)) {
+                    readable = true;
+                    bytes += r.body.size();
+                    add(std::move(more));
+                } else if (!readable) {
+                    failure = r;
+                }
             }
             if (!readable) {
                 a.state.state = AddonState::State::Failed;
-                a.state.message = r.ok() ? i18n::tr("stremio.unreadable") : http::describe(r);
-                if (r.error != http::Error::None) {
+                a.state.message = failure.ok() ? i18n::tr("stremio.unreadable") : http::describe(failure);
+                if (failure.error != http::Error::None) {
                     noteFailure(*known, m.manifestUrl);
                 }
+                // NATIVE6: why, without the address (the http layer names the server's origin itself)
+                LOG_I("stremio", "streams of add-on %zu: failed (%s)", k + 1,
+                      failure.ok() ? "an answer that is not a stream list" : http::describe(failure).c_str());
                 return;
             }
-            readOptions(s, *addon, a.state.name, a.options);
+            a.received = s.playable.size() + (size_t) s.skipped;
+            a.overBound = readOptions(s, *addon, a.state.name, a.options);
+            s.playable.clear();
+            a.counts = std::move(s);
             a.state.streams = (int) a.options.size();
-            a.state.skipped = s.skipped;
+            a.state.skipped = a.counts.skipped;
             a.state.state = a.options.empty() ? AddonState::State::None : AddonState::State::Streams;
             int torrents = 0;
             for (const auto &o: a.options) {
                 torrents += o.isTorrent() ? 1 : 0;
             }
-            LOG_I("stremio", "streams of an add-on: %d playable (%d torrents), %d skipped (YouTube %d, external %d, "
-                             "Usenet / archive / other %d, headers that cannot be sent %d)", a.state.streams, torrents,
-                  a.state.skipped, s.skippedYouTube, s.skippedExternal, s.skippedOther, s.skippedHeaders);
+            // NEXT4 §8: every stage's count (no address, no add-on name: the add-ons' order in the collection is k)
+            LOG_I("stremio", "streams of add-on %zu: %zu in its answer%s (%zu bytes), %zu playable, %d kept (%d torrents)"
+                             "%s, %d skipped (YouTube %d, external %d, Usenet / archive / other %d, headers that cannot be "
+                             "sent %d)", k + 1, a.received, inlineHere ? " and the title's details" : "", bytes,
+                  a.received - (size_t) a.counts.skipped, a.state.streams, torrents,
+                  a.overBound > 0 ? ", over V7's per-add-on bound" : "", a.state.skipped, a.counts.skippedYouTube,
+                  a.counts.skippedExternal, a.counts.skippedOther, a.counts.skippedHeaders);
         }, [=]() {
             if (parent.canceled()) {
                 return;
             }
             shared->answers[k] = std::move(*mine);
             shared->pending--;
+            if (!shared->answers[k].asked && shared->pending > 0) {
+                return;   // NATIVE6: an add-on not for this title changes nothing (no update: with 100 add-ons, one per add-on)
+            }
             bool found = false;
             for (const auto &a: shared->answers) {
                 found |= !a.options.empty();
@@ -1121,7 +1279,8 @@ CancelToken StremioService::resolve(const Profile &profile, bool episode, const 
         out.options = u.options;
         streamchoice::Context context;
         context.audioLanguage = preferredLanguage;
-        std::vector<size_t> order = streamchoice::order(out.options, context);
+        // one link without the viewer (no list shown): the console's ranking's first (streamchoice::rank)
+        std::vector<size_t> order = streamchoice::rank(out.options, context);
         out.chosen = order.empty() ? 0 : order[0];
         const sources::StreamOption &c = out.options[out.chosen];
         out.ok = true;

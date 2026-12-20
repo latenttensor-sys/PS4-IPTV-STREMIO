@@ -1,0 +1,124 @@
+wait 6
+press options 1
+wait 2
+shot cat0
+press right 1
+wait 1
+shot k0a
+press down 8
+wait 1
+shot k0b
+press down 8
+wait 1
+shot k0c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k1a
+press down 8
+wait 1
+shot k1b
+press down 8
+wait 1
+shot k1c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k2a
+press down 8
+wait 1
+shot k2b
+press down 8
+wait 1
+shot k2c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k3a
+press down 8
+wait 1
+shot k3b
+press down 8
+wait 1
+shot k3c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k4a
+press down 8
+wait 1
+shot k4b
+press down 8
+wait 1
+shot k4c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k5a
+press down 8
+wait 1
+shot k5b
+press down 8
+wait 1
+shot k5c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k6a
+press down 8
+wait 1
+shot k6b
+press down 8
+wait 1
+shot k6c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k7a
+press down 8
+wait 1
+shot k7b
+press down 8
+wait 1
+shot k7c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k8a
+press down 8
+wait 1
+shot k8b
+press down 8
+wait 1
+shot k8c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k9a
+press down 8
+wait 1
+shot k9b
+press down 8
+wait 1
+shot k9c
+press o 1
+press down 1
+press right 1
+wait 1
+shot k10a
+press down 8
+wait 1
+shot k10b
+press down 8
+wait 1
+shot k10c
+quit

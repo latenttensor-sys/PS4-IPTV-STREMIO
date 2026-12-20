@@ -9,7 +9,7 @@ ff="${V7_TEST_FFMPEG:-$repo/build/ng3-host/mpv/ffmpeg}"
 [[ -f "$ff/lib/libavutil.a" ]] || { echo "run tests/v7-ng3/check_mpv.sh first"; exit 1; }
 src=(tests/v7-ng11/test_frame_pool_av.cpp src/player/gpu/frame_pool.cpp src/player/gpu/frame_pool_av.cpp
      src/player/enhance/pipeline.cpp src/player/enhance/task_pool.cpp src/platform/{clock,log,redact,fs,thread_tuning,thread_id,termination}.cpp
-     src/i18n/{i18n,strings_en,strings_tr}.cpp src/core/{utf8,format}.cpp)
+     src/i18n/{i18n,strings_en,strings_tr,strings_es,strings_fr,strings_de,strings_pt,strings_ru}.cpp src/core/{utf8,format}.cpp)
 flags=(-std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -D__STDC_CONSTANT_MACROS -I"$ff/include" -Isrc)
 g++ "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all "${src[@]}" "$ff/lib/libavutil.a" -lm -o "$out/test_frame_pool"
 "$out/test_frame_pool"

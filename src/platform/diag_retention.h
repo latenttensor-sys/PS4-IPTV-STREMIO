@@ -12,6 +12,11 @@
 // <data>/logs/previous-build/ (replacing the archive of the build before that), and its report ZIPs move to
 // <data>/reports/. The diagnostics ZIP takes the archive as previous/...
 //
+// NEXT4 §10 ("Do not automatically delete historical reports"): the archive of the build before that one is no
+// longer replaced: it moves whole to <data>/logs/history/<its build>/; journals and results of other builds move to
+// <data>/reports/history/ instead of being deleted. Still bounded (and deleted): this build's lifecycle traces and
+// decoder logs beyond the newest NEWEST_RUNS, other builds' traces and decoder logs (diagnostic logs, not reports).
+//
 // Settings, the library, crash guards (markers, startup.txt) and the console's decoder depth record are not touched.
 
 #ifndef PS4IPTV_PLATFORM_DIAG_RETENTION_H
@@ -24,6 +29,7 @@ namespace diagkeep {
     constexpr int NEWEST_RUNS = 12;   // of this build: decoder logs and lifecycle traces each
     constexpr int PREVIOUS_RUNS = 4;  // the build before's newest lifecycle traces, kept in the archive
     constexpr const char *PREVIOUS_DIR = "previous-build/";   // under <data>/logs/
+    constexpr const char *HISTORY_DIR = "history/";           // under <data>/logs/ (NEXT4: older archives, kept)
 
     struct Result {
         bool buildChanged = false;   // the files before belonged to another build (or to none that was recorded)
@@ -31,6 +37,7 @@ namespace diagkeep {
         long long bytes = 0;
         int failed = 0;
         int archived = 0;            // files of the build before moved to logs/previous-build/ or reports/
+        int retired = 0;             // NEXT4 §10: older archives / other builds' results moved to a history folder
     };
 
     // dataDir with a trailing slash

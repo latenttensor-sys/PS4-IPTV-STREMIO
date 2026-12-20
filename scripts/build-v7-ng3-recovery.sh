@@ -4,7 +4,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tc="$repo/toolchain"
-[[ $# == 2 || $# == 3 ]] || { echo "usage: $0 <new output directory> <isolated FFmpeg prefix> [NG4|NG5|NG6|NG7|NG8|NG9|NG10|NG11|NG12|NG13|NG13FIX1|NG13FIX2|NG13FIX3|NG14FIX3|NG15|NG16|NG16FIX1|NG17|NG17FIX1|NG17FIX2|NG17FIX3|NG17FIX4|NG18|NG18FIX1|NG18FIX2|NG18FIX3|NG18FIX4|NG18FIX5|NG19|NG19FIX1|NG20|NG20FIX1|NG20FIX2|NG21|NG22|NG23|NG24|NG25|NG26|NG26FIX1|NG26FIX2|NG27|NG27FIX1|NG28|NG28FIX1|NG28FIX1A|NG28FIX1B|NG28FIX1S|NG28FIX1R|NG28FIX1K|NG28FIX1K2|NG28FIX1K3]" >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo "usage: $0 <new output directory> <isolated FFmpeg prefix> [NG4|NG5|NG6|NG7|NG8|NG9|NG10|NG11|NG12|NG13|NG13FIX1|NG13FIX2|NG13FIX3|NG14FIX3|NG15|NG16|NG16FIX1|NG17|NG17FIX1|NG17FIX2|NG17FIX3|NG17FIX4|NG18|NG18FIX1|NG18FIX2|NG18FIX3|NG18FIX4|NG18FIX5|NG19|NG19FIX1|NG20|NG20FIX1|NG20FIX2|NG21|NG22|NG23|NG24|NG25|NG26|NG26FIX1|NG26FIX2|NG27|NG27FIX1|NG28|NG28FIX1|NG28FIX1A|NG28FIX1B|NG28FIX1S|NG28FIX1R|NG28FIX1K|NG28FIX1K2|NG28FIX1K3|NEXT1|NEXT1FIX1|NEXT2|NEXT3|NEXT4|NATIVE3|NATIVE4|NATIVE5|NATIVE5FIX1|NATIVE5FIX2|NATIVE5FIX3|NATIVE5FIX4|NATIVE5FIX5|NATIVE5FIX6|NATIVE6]" >&2; exit 2; }
 generation="${3:-NG3F}"
 case "$generation" in
     NG3F) player_version=0.5.3 ;;
@@ -60,13 +60,33 @@ case "$generation" in
     NG26FIX1) player_version=0.9.6 ;;  # the player only: NG26 unchanged + FFmpeg's HTTPS host check for IP-literal hosts (FFmpeg 57a2e704; NG26-FIX1's FFmpeg prefix, NG23's libmpv)
     NG26) player_version=0.9.5 ;;      # the player only: NG25 + the compact playback info, settings and player menus simplified, the clock, the subtitle preview drawn by libass as playback draws it (subtitle_render), consumer builds without engineering screens (NG23's libmpv, NG20-FIX1's FFmpeg prefix)
     NG24) player_version=0.9.3 ;;      # the player only: NG23 + an exact seek after an audio track change while a network film plays (A/V desync and drops on the console), the subtitle drawing and heap probe (link wraps), font choices no longer reported as missing glyphs (NG23's libmpv, NG20-FIX1's FFmpeg prefix)
+    # SYNC1 / SYNC1FIX1 / SYNC1VAL (Smart Subtitle Sync, private): discontinued 2026-12-15, built from the tree archived in
+    # build/checkpoint-v7-sync1val (source/working-tree-2026-12-15.tar.xz), never from this one
+    NATIVE5FIX5) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5-FIX4 + NATIVE5's drawing in its own GPU program (NATIVE4's drawing back to its 48 registers), the capture steps' held Selection reset per step, the GPU's busy share and a loop-filter decoding measurement
+    NATIVE5FIX6) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5-FIX5 + the drawing first on the GPU (search and restoration wait while pictures send their slices), the last of 3's measurement and the restore-60 A/B with NATIVE5-FIX5's order, SIGPIPE ignored (a write to a closed connection killed the app), the user's retry of hardware decoding from the settings
+    NATIVE6) player_version=0.9.9 ;;       # PRIVATE engineering only: NATIVE5-FIX6 without the drawing first + restore-60's room and frame pool, nothing above 1080p processed, hardware decoding's three-strike rule, the graphics processor's automatic check by parts, Settings simplified, the Stremio account's watched episodes and safe sync
+    NATIVE5FIX4) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5-FIX3 + the film gate (NATIVE4's engine in the grace after a start or a seek; Selection only for a source it keeps up with and a queue with room, early back to NATIVE4, no swinging, no probes), 4K Original by default (setting Motion smoothing for 4K), 4K's give-way on mpv's drops and slow playback for the rest of the video, decoder+vo frame dropping on the native path, the NATIVE4-only / FIX3 A/B steps, the real film in software-4k; NATIVE5's libmpv
+    NATIVE5FIX3) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5-FIX2 + the per-pair deadline choice from a tail-aware Selection time budget with timed probes (no lock-in), smoothing that gives way on sources larger than 1080p when even NATIVE4's engine misses, the top navigation's icons and source chip highlighted as its tabs, the web 4K film and Dolby Atmos (JOC) validation steps; NATIVE5's libmpv
+    NATIVE5FIX2) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5-FIX1 + the Selection engine's choice memory in the GPU's own memory (Garlic, as NG10's search) with the half pixel planes built once per picture and a landing-cell index for the candidates (select.cl, bit-exact), the processor's sources shared between pairs, one source of picture keys, pressure and step down without the warm-up, a pair handed to NATIVE4 at its deadline, offline capture steps (each made picture waited for), the console report's Selection share and stages, no 400-character cut; NATIVE5's libmpv
+    NATIVE5FIX1) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE5 + the Selection engine's GPU work cut (pruned gather and shared loads in select.cl, FINE5 painted 4x2 pixels at a time in paint.cl: both bit-exact), the choice in the first slice's submission with each program timed on the GPU's clock, the CPU analysis split over the helpers, the motion engine stepping down to NATIVE4's under load and back when calm, the motion-real Validation steps; NATIVE5's libmpv
+    NATIVE5) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE4 + automatic HDR (no setting) with one colour path (the compositor; the processing gets the decoder's colours reduced to 8 bits only), P3 / DCI primaries, Dolby Vision recognised (demux-native5.patch; nothing decoded), Picture Restoration Off / Auto / Always, the Selection motion engine (GPU choice select.cl), start after the GPU checks, presenter catch-up; libmpv mode NATIVE5
+    NATIVE4) player_version=0.9.9 ;;   # PRIVATE engineering only: NATIVE3 + pictures shown by their own thread, the --hevc-v7 FFmpeg, hue-kept tone mapping, bicubic enlarging, automatic HDR10, source ranking by what this path was measured to play
+    NATIVE3) player_version=0.9.9 ;;   # PRIVATE engineering only: NEXT4 + V7_NATIVE (src/native: V7's own picture on the graphics processor and the video output instead of SDL's window, Piglet and mpv's OpenGL renderer; own title VNPL00001 in the category "gd", own data folder; 4K drawn as decoded, EXPERIMENTAL HDR10 output off by default; libmpv mode NATIVE)
+    NEXT4) player_version=0.9.9 ;;     # PRIVATE engineering only: NEXT3 + NEXT4 (Stremio sources without the 60 cap and account / add-on sync on start, focus, title and by hand; reports never deleted automatically; EXPERIMENTAL true-peak stage at the sound output, off by default)
+    NEXT3) player_version=0.9.9 ;;     # PRIVATE engineering only: NEXT2 + NEXT3 (L1 / R1 reach the saved-source chip, the one-order source sheet with the quality selector, Validation A/B steps for play-restore-60 / film / DCI, export wording); never released
+    NEXT2) player_version=0.9.9 ;;     # PRIVATE engineering only: NEXT1FIX1 + NEXT2 (L1 / R1 navigation everywhere, the source sheet redesign, the 4K start wait, Validation buffering, platform capabilities, Smart Audio test fixes); never released
+    NEXT1FIX1) player_version=0.9.9 ;; # PRIVATE engineering only: NEXT1 + the owner's console findings (navigation, personal source order, episode Download, preloading budget, Smart Audio dub fixes, DCI processor fit); never released
+    NEXT1) player_version=0.9.9 ;;     # PRIVATE engineering only: 1.0.0 (NG28FIX1K3) + EXPERIMENTAL Smart Audio Matching (V7_SMART_AUDIO) and its automated Validation (d-pad left; media folder validation-media-audio), SYNC1-FIX1's Local Media resume; 1.0.0's FFmpeg prefix; never released
     *) echo "unknown checkpoint generation: $generation" >&2; exit 2 ;;
 esac
+# the native path's generations (V7_NATIVE): NATIVE3, NATIVE4, NATIVE5, NATIVE5-FIX1 and NATIVE5-FIX2
+native=0
+[[ "$generation" == NATIVE[345] || "$generation" == NATIVE5FIX1 || "$generation" == NATIVE5FIX2 || "$generation" == NATIVE5FIX3 || "$generation" == NATIVE5FIX4 || "$generation" == NATIVE5FIX5 || "$generation" == NATIVE5FIX6 || "$generation" == NATIVE6 ]] && native=1
 out="$(realpath -m "$1")"
 ff="$(realpath "$2")"
 mkdir "$out"
 mpv_args=()
-if [[ "$generation" == NG19 || "$generation" == NG19FIX1 || "$generation" == NG20 || "$generation" == NG20FIX1 || "$generation" == NG20FIX2 || "$generation" == NG21 || "$generation" == NG22 || "$generation" == NG23 || "$generation" == NG24 || "$generation" == NG25 || "$generation" == NG26 || "$generation" == NG26FIX1 || "$generation" == NG26FIX2 || "$generation" == NG27 || "$generation" == NG27FIX1 || "$generation" == NG28 || "$generation" == NG28FIX1 || "$generation" == NG28FIX1A || "$generation" == NG28FIX1B || "$generation" == NG28FIX1S || "$generation" == NG28FIX1R || "$generation" == NG28FIX1K || "$generation" == NG28FIX1K2 || "$generation" == NG28FIX1K3 ]]; then
+if [[ "$generation" == NG19 || "$generation" == NG19FIX1 || "$generation" == NG20 || "$generation" == NG20FIX1 || "$generation" == NG20FIX2 || "$generation" == NG21 || "$generation" == NG22 || "$generation" == NG23 || "$generation" == NG24 || "$generation" == NG25 || "$generation" == NG26 || "$generation" == NG26FIX1 || "$generation" == NG26FIX2 || "$generation" == NG27 || "$generation" == NG27FIX1 || "$generation" == NG28 || "$generation" == NG28FIX1 || "$generation" == NG28FIX1A || "$generation" == NG28FIX1B || "$generation" == NG28FIX1S || "$generation" == NG28FIX1R || "$generation" == NG28FIX1K || "$generation" == NG28FIX1K2 || "$generation" == NG28FIX1K3 || "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]]; then
     # PacBrew's libmpv with only sub/sd_lavc.c rebuilt (scripts/mpv-ps4/sd_lavc-layers.patch); NG20: and common/msg.c
     # (mpv's own: messages reach the client). Every other member is checked byte for byte against PacBrew's by the script
     mpv_mode=NG19
@@ -77,8 +97,21 @@ if [[ "$generation" == NG19 || "$generation" == NG19FIX1 || "$generation" == NG2
     [[ "$generation" == NG23 ]] && mpv_mode=NG23
     # NG24: NG23's libmpv unchanged
     [[ "$generation" == NG24 || "$generation" == NG25 || "$generation" == NG26 || "$generation" == NG26FIX1 || "$generation" == NG26FIX2 || "$generation" == NG27 || "$generation" == NG27FIX1 || "$generation" == NG28 || "$generation" == NG28FIX1 || "$generation" == NG28FIX1A || "$generation" == NG28FIX1B || "$generation" == NG28FIX1S || "$generation" == NG28FIX1R || "$generation" == NG28FIX1K || "$generation" == NG28FIX1K2 || "$generation" == NG28FIX1K3 ]] && mpv_mode=NG23
+    # NEXT1 (P6 §11.1): NG23's libmpv + Windows-1255 / 1256 / 1257 for embedded text tracks (sd_ass-next1.patch)
+    [[ "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]] && mpv_mode=NEXT1
+    [[ "$native" == 1 ]] && mpv_mode=NATIVE   # NEXT1's + the v7native render API (vo_libmpv-native.patch)
+    [[ "$generation" == NATIVE5 || "$generation" == NATIVE5FIX1 || "$generation" == NATIVE5FIX2 || "$generation" == NATIVE5FIX3 || "$generation" == NATIVE5FIX4 || "$generation" == NATIVE5FIX5 || "$generation" == NATIVE5FIX6 || "$generation" == NATIVE6 ]] && mpv_mode=NATIVE5     # NATIVE's + Dolby Vision recognised in demux.c (demux-native5.patch)
     bash "$repo/scripts/mpv-ps4/build-libmpv-v7.sh" "$out/libmpv" "$mpv_mode" > "$out/libmpv.log" 2>&1 || { tail -20 "$out/libmpv.log"; exit 1; }
     mpv_args=(-DPS4IPTV_MPV_LIBRARY="$out/libmpv/libmpv.a")
+fi
+if [[ "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]]; then
+    # EXPERIMENTAL Smart Audio Matching, private engineering package only (patent review pending: REPORT-R1 section 8)
+    mpv_args+=(-DV7_SMART_AUDIO=ON)
+fi
+pkg_name=IV0001-IPTV00002_00-IPTV000020002000.pkg
+if [[ "$native" == 1 ]]; then
+    mpv_args+=(-DV7_NATIVE=ON)
+    pkg_name=IV0001-VNPL00001_00-VNPL000010002000.pkg
 fi
 export SOURCE_DATE_EPOCH="$(date -u +%s)"
 export OPENORBIS="$tc/pacbrew/opt/pacbrew/ps4/openorbis"
@@ -97,22 +130,22 @@ printf '%s\n' "$id" > "$out/CHECKPOINT-ID.txt"
     -DPS4IPTV_CHECKPOINT="$id" -DPS4IPTV_CHECKPOINT_VERSION="$player_version" -DPS4IPTV_FFMPEG_PREFIX="$ff" "${mpv_args[@]}" > "$out/player.log" 2>&1
 "$tc/cmake/bin/cmake" --build "$out/player" --parallel "${V7_BUILD_JOBS:-4}" >> "$out/player.log" 2>&1
 # 1.0.0 (NG28FIX1R): the security-fixed subtitle libraries are linked, never the sysroot's copies (linker map)
-if [[ "$generation" == NG28FIX1R || "$generation" == NG28FIX1K || "$generation" == NG28FIX1K2 || "$generation" == NG28FIX1K3 ]]; then
+if [[ "$generation" == NG28FIX1R || "$generation" == NG28FIX1K || "$generation" == NG28FIX1K2 || "$generation" == NG28FIX1K3 || "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]]; then
     for lib in libass.a libfreetype.a libfribidi.a; do
         grep -q "toolchain/media-libs-ps4/prefix/lib/$lib(" "$out/player/ps4iptv.map" || { echo "$lib: the patched copy is not linked" >&2; exit 1; }
         ! grep -q "openorbis/usr/lib/$lib(" "$out/player/ps4iptv.map" || { echo "$lib: the sysroot's copy is linked" >&2; exit 1; }
     done
 fi
-[[ "$generation" =~ ^NG([6-9]|1[0-3]|13FIX[1-3]|14FIX3|15|16|16FIX1|17|17FIX[1234]|18|18FIX[1-5]|19|19FIX1|20|20FIX1|20FIX2|21|22|23|24|25|26|26FIX1|26FIX2|27|27FIX1|28|28FIX1|28FIX1A|28FIX1B|28FIX1S|28FIX1R|28FIX1K|28FIX1K2|28FIX1K3)$ ]] || bash "$repo/scripts/build-gpu-lab.sh" "$out/gpu" "$id" > "$out/gpu.log" 2>&1
+[[ "$generation" =~ ^NG([6-9]|1[0-3]|13FIX[1-3]|14FIX3|15|16|16FIX1|17|17FIX[1234]|18|18FIX[1-5]|19|19FIX1|20|20FIX1|20FIX2|21|22|23|24|25|26|26FIX1|26FIX2|27|27FIX1|28|28FIX1|28FIX1A|28FIX1B|28FIX1S|28FIX1R|28FIX1K|28FIX1K2|28FIX1K3)$ || "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]] || bash "$repo/scripts/build-gpu-lab.sh" "$out/gpu" "$id" > "$out/gpu.log" 2>&1
 python3 -I "$audit/build_inputs.py" "$ff" "$generation" > "$out/build-inputs-after.json"
 cmp "$out/build-inputs.json" "$out/build-inputs-after.json"
 
 mkdir "$out/packages"
 player="$out/packages/V7-PLAYER-$id.pkg"
 gpu="$out/packages/V7-GPU-LAB-$id.pkg"
-cp "$out/player/IV0001-IPTV00002_00-IPTV000020002000.pkg" "$player"
+cp "$out/player/$pkg_name" "$player"
 python3 -I "$audit/verify_package.py" player "$id" "$out/player" "$player" "$out/verify-player"
-if ! [[ "$generation" =~ ^NG([6-9]|1[0-3]|13FIX[1-3]|14FIX3|15|16|16FIX1|17|17FIX[1234]|18|18FIX[1-5]|19|19FIX1|20|20FIX1|20FIX2|21|22|23|24|25|26|26FIX1|26FIX2|27|27FIX1|28|28FIX1|28FIX1A|28FIX1B|28FIX1S|28FIX1R|28FIX1K|28FIX1K2|28FIX1K3)$ ]]; then
+if ! [[ "$generation" =~ ^NG([6-9]|1[0-3]|13FIX[1-3]|14FIX3|15|16|16FIX1|17|17FIX[1234]|18|18FIX[1-5]|19|19FIX1|20|20FIX1|20FIX2|21|22|23|24|25|26|26FIX1|26FIX2|27|27FIX1|28|28FIX1|28FIX1A|28FIX1B|28FIX1S|28FIX1R|28FIX1K|28FIX1K2|28FIX1K3)$ || "$generation" == NEXT1 || "$generation" == NEXT1FIX1 || "$generation" == NEXT2 || "$generation" == NEXT3 || "$generation" == NEXT4 || "$native" == 1 ]]; then
     cp "$out/gpu/IV0001-VGPU00001_00-VGPU000010100000.pkg" "$gpu"
     python3 -I "$audit/verify_package.py" gpu "$id" "$out/gpu" "$gpu" "$out/verify-gpu"
 fi

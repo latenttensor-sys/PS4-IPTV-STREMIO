@@ -3,11 +3,15 @@
 // whether it was picked by hand, and when. Never an address (add-on addresses and stream links can carry tokens) and
 // never a title. At most MAX_ENTRIES entries; the oldest go first. A damaged file starts empty (it is only a
 // convenience); older builds do not know the file.
+// NEXT3 §12: the sheet's "Best for this console" order is gone (one automatic order). Its list ("languagesIgnored",
+// profile ids, NEXT1-FIX1 §3) is no longer read: a file that has it is saved again without it at the next save; every
+// remembered stream stays. Older builds read a file without the list as the default order.
 
 #ifndef PS4IPTV_STORAGE_STREAM_PREFS_H
 #define PS4IPTV_STORAGE_STREAM_PREFS_H
 
 #include <map>
+#include <set>
 #include <string>
 
 #include "../app/stream_choice.h"
@@ -35,6 +39,9 @@ public:
     // forgets the hand-picked stream of an item (the details page's "Automatic")
     void forget(const std::string &itemId);
 
+    // NEXT3 §12: the file still had the old "Best for this console" list (dropped at the next save)
+    bool hadLegacyOrder() const { return legacyOrder; }
+
     bool dirty() const { return changed; }
 
     std::string serialize() const;
@@ -49,6 +56,7 @@ private:
 
     std::string dir;
     std::map<std::string, streamchoice::Remembered> entries;   // "i:<item id>" / "s:<series id>"
+    bool legacyOrder = false;                                  // NEXT3 §12
     bool changed = false;
 };
 

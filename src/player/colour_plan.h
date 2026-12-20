@@ -38,6 +38,14 @@
 // conversion by mpv on the processor), and V7's processing (smoothing, restoration: 1920x1088 at most) can work on it.
 // Only where the FFmpeg linked in has the filter's modes and the graphics processor converts (`fit` of plan()); when
 // the converter is too slow or fails for the file, the player plans without it (as before NG28).
+// NEXT1-FIX1 ("cpu fit"): a deep (more than 8 bits) or undrawable 4:2:0 / 4:2:2 / 4:4:4 picture larger than 1920x1088
+// that the graphics processor cannot halve (4096 wide DCI: halved it is 2048 > 1920; or the converter refused the file)
+// is scaled on the processor to the largest size within 1920x1088 that keeps its shape, 8-bit 4:2:0, by FFmpeg's scale
+// in one pass with the filter graph's threads given (o=[threads=3]: the console's own processor count is not something
+// FFmpeg can read there). Before, mpv's own single-threaded conversion made a full-size 8-bit copy and the renderer
+// uploaded 4096x2160 (console: 7 of 24 pictures a second). Measured on the PC with the console's mpv 0.34.1 + FFmpeg 5.0
+// (tests/next1fix1/fitbench.cpp, the 4096x2160 HDR10 step, one core): 4.3 - 4.8 ms of processor time a picture instead
+// of 7.7, and 4.6 times fewer pixels to draw; the colour mapping then runs on the graphics processor at the new size.
 //
 // No mpv and no time source in here: the host tests drive it.
 #ifndef PS4IPTV_PLAYER_COLOUR_PLAN_H
@@ -75,16 +83,20 @@ namespace colourplan {
         bool gpu = false;            // NG20-FIX1: mapped by v7colour (the graphics processor)
         bool mapLate = false;        // NG20-FIX1: v7colour after V7's processing (a deep picture, which it passes)
         bool fit = false;            // NG28: v7colour halves the picture (larger than 1920x1088), ahead of everything
+        bool cpuFit = false;         // NEXT1-FIX1: or FFmpeg's scale makes it fit on the processor (convertFilter)
         int fitWidth = 0, fitHeight = 0;   // NG28: its size then
         bool convert = false;        // the picture format needs converting (ahead of V7's processing)
         std::string convertFilter;   // that conversion (lavfi graph), "" when none
+        std::string convertOptions;  // NEXT1-FIX1: the conversion graph's own options (mpv's lavfi o=), "" when none
         std::string mapFilter;       // the colour conversion (lavfi graph), "" when none
         std::string tagFilter;       // mpv's format filter options (description only), "" when none
+        bool direct = false;         // V7_NATIVE: the decoder's picture goes to V7's own compositor as it is (directPlan)
+        bool reduce = false;         // NATIVE5: brought to 8 bits for V7's processing, its colours untouched (nativePlan)
         std::string summary;         // for the log and the technical information (English, technical)
 
         bool operator==(const Plan &o) const {
-            return kind == o.kind && mapLate == o.mapLate && fit == o.fit && convert == o.convert
-                   && convertFilter == o.convertFilter
+            return kind == o.kind && direct == o.direct && reduce == o.reduce && mapLate == o.mapLate && fit == o.fit && cpuFit == o.cpuFit && convert == o.convert
+                   && convertFilter == o.convertFilter && convertOptions == o.convertOptions
                    && mapFilter == o.mapFilter && tagFilter == o.tagFilter;
         }
         bool operator!=(const Plan &o) const { return !(*this == o); }
@@ -95,6 +107,7 @@ namespace colourplan {
     constexpr const char *PQ_PEAK_TEXT = "49.261086";
     // NG20-FIX1: the pictures v7colour converts (player/colour/colour_gpu.h)
     constexpr int MAP_MAX_WIDTH = 1920, MAP_MAX_HEIGHT = 1088;
+    constexpr int WIDE_FIT_MAX_WIDTH = 2048;   // NEXT2 EXPERIMENTAL wide fit (colourgpu::Converter::WIDE_FIT_WIDTH)
 
     inline bool startsWith(const std::string &s, const char *p) { return s.rfind(p, 0) == 0; }
 
@@ -153,7 +166,7 @@ namespace colourplan {
     }
 
     // the filter options v7colour gets: the description as mpv reads it ("" when v7colour cannot convert it: why)
-    inline std::string gpuMap(const Params &p, std::string &why) {
+    inline std::string gpuMap(const Params &p, std::string &why, int maxWidth = MAP_MAX_WIDTH) {
         colourmap::Source src;
         if (!yuv420(p.pixfmt)) {
             why = "not 4:2:0";
@@ -163,8 +176,8 @@ namespace colourplan {
             why = "width not a multiple of 8";
             return "";
         }
-        if (p.width > MAP_MAX_WIDTH || p.height > MAP_MAX_HEIGHT) {
-            why = "larger than 1920x1088";
+        if (p.width > maxWidth || p.height > MAP_MAX_HEIGHT) {
+            why = maxWidth > MAP_MAX_WIDTH ? "larger than 2048x1088" : "larger than 1920x1088";
             return "";
         }
         if (!colourmap::describe(p.matrix, p.levels, p.primaries, p.gamma, p.peak, depthOf(p.pixfmt), src, why)) {
@@ -180,36 +193,74 @@ namespace colourplan {
 
     // NG28: the size a picture larger than MAP_MAX_WIDTH x MAP_MAX_HEIGHT is halved to (as colourgpu::Converter::
     // fitSize); false: not larger, or too large even halved
-    inline bool fitSize(int w, int h, int &ow, int &oh) {
+    // NEXT2 EXPERIMENTAL wide: the halved picture may be up to WIDE_FIT_MAX_WIDTH wide (4096 wide DCI -> 2048x1080)
+    inline bool fitSize(int w, int h, int &ow, int &oh, bool wide = false) {
         if (w <= MAP_MAX_WIDTH && h <= MAP_MAX_HEIGHT) {
             return false;
         }
         ow = w / 16 * 8;
         oh = h / 4 * 2;
-        return ow >= 8 && oh >= 2 && ow <= MAP_MAX_WIDTH && oh <= MAP_MAX_HEIGHT;
+        return ow >= 8 && oh >= 2 && ow <= (wide ? WIDE_FIT_MAX_WIDTH : MAP_MAX_WIDTH) && oh <= MAP_MAX_HEIGHT;
     }
 
+    // NEXT1-FIX1: the size the processor scales a picture larger than MAP_MAX_WIDTH x MAP_MAX_HEIGHT to: the largest
+    // within it that keeps the shape, width a multiple of 8 (gpuMap's rule), height even; false: not larger
+    inline bool cpuFitSize(int w, int h, int &ow, int &oh) {
+        if (w <= 0 || h <= 0 || (w <= MAP_MAX_WIDTH && h <= MAP_MAX_HEIGHT)) {
+            return false;
+        }
+        const double s = std::min((double) MAP_MAX_WIDTH / w, (double) MAP_MAX_HEIGHT / h);
+        ow = (int) (w * s) / 8 * 8;
+        oh = (int) (h * s) / 2 * 2;
+        return ow >= 8 && oh >= 2;
+    }
+
+    // NEXT2 §3 (the 2160p24 start freeze, NEXT1FIX1 console 409 ms): the renderer's input is the plan's own. A picture
+    // from before the plan is drawable too (mpv's 4K yuv420p): when the plan makes the picture smaller (fit / cpu fit)
+    // only its size ends the wait, or the paused start is released early and the filter's reconfiguration (the second
+    // VO setup, ~0.4 s) happens while the clock runs
+    inline bool composable(const Params &p);
+
+    inline bool planOutput(const Plan &plan, const Params &out) {
+        if (plan.direct) {   // NATIVE5: and of the plan's size and depth when it changes them for the processing
+            return composable(out) && (!plan.reduce || depthOf(out.pixfmt) == 8)
+                   && (!(plan.fit || plan.cpuFit) || (out.width == plan.fitWidth && out.height == plan.fitHeight));
+        }
+        if (!drawable(out)) {
+            return false;
+        }
+        if ((plan.fit || plan.cpuFit) && plan.fitWidth > 0 && plan.fitHeight > 0) {
+            return out.width == plan.fitWidth && out.height == plan.fitHeight;
+        }
+        return true;
+    }
+
+    constexpr int CPU_FIT_THREADS = 3;   // NEXT1-FIX1: beside the decoder's 6 (vd-lavc-threads) on 7 usable cores
+
     // NG28: v7colour's options for a halved picture ("" when it cannot be: why); plain: no colour mapping
-    inline std::string fitMap(const Params &p, bool plain, std::string &why) {
+    inline std::string fitMap(const Params &p, bool plain, std::string &why, bool wide = false) {
         int ow = 0, oh = 0;
         if (!yuv420(p.pixfmt)) {
             why = "not 4:2:0";
             return "";
         }
-        if (!fitSize(p.width, p.height, ow, oh)) {
+        if (!fitSize(p.width, p.height, ow, oh, wide)) {
             why = "too large even halved";
             return "";
         }
         Params q = p;
         q.width = ow;   // gpuMap's own size checks, for the halved picture
         q.height = oh;
-        const std::string map = gpuMap(q, why);
+        const std::string map = gpuMap(q, why, wide ? WIDE_FIT_MAX_WIDTH : MAP_MAX_WIDTH);
         return map.empty() ? "" : map + ":fit=1" + (plain ? ":plain=1" : "");
     }
 
     // gpu: v7colour can convert on this console for this file (NG20-FIX1: colourbridge::usable(), not refused for it);
-    // fit (NG28): and halve a picture larger than 1920x1088 (the filter has the modes)
-    inline Plan plan(const Params &in, bool gpu = false, bool fit = false) {
+    // fit (NG28): and halve a picture larger than 1920x1088 (the filter has the modes); cpuFit (NEXT1-FIX1): a deep or
+    // undrawable picture larger than 1920x1088 that is not halved there is scaled on the processor (see above)
+    // wideFit (NEXT2 EXPERIMENTAL, the Validation's play-4k-dci-gpu only): a 4096 wide picture halved on the graphics
+    // processor to 2048 wide instead of the cpu fit (the renderer scales it; V7's processing does not take it)
+    inline Plan plan(const Params &in, bool gpu = false, bool fit = false, bool cpuFit = false, bool wideFit = false) {
         Plan out;
         if (!in.known()) {
             out.summary = "unknown";
@@ -231,7 +282,31 @@ namespace colourplan {
             out.summary = in.pixfmt + " converted to 8-bit 4:2:0";
         }
         int fitW = 0, fitH = 0;
-        const bool large = gpu && fit && fitSize(p.width, p.height, fitW, fitH);
+        bool large = gpu && fit && fitSize(p.width, p.height, fitW, fitH, wideFit);
+        // NEXT1-FIX1: halved on the graphics processor only when it really can (4:2:0, a description it maps)
+        if (large) {
+            std::string why;
+            large = !fitMap(p, drawable(p), why, wideFit).empty();
+        }
+        int cpuW = 0, cpuH = 0;
+        if (cpuFit && !large && !out.convert && cpuFitSize(p.width, p.height, cpuW, cpuH)
+            && (depthOf(p.pixfmt) > 8 || !drawable(p))) {
+            char f[160];
+            snprintf(f, sizeof(f), "scale=w=%d:h=%d:flags=bilinear,format=yuv420p", cpuW, cpuH);
+            out.convert = true;
+            out.cpuFit = true;
+            out.fitWidth = cpuW;
+            out.fitHeight = cpuH;
+            out.convertFilter = f;
+            out.convertOptions = "threads=" + std::to_string(CPU_FIT_THREADS);
+            out.kind = Kind::Convert;
+            out.summary = std::to_string(p.width) + "x" + std::to_string(p.height) + " " + p.pixfmt + " scaled to "
+                          + std::to_string(cpuW) + "x" + std::to_string(cpuH)
+                          + " 8-bit 4:2:0 on the processor (too large for the graphics processor's halving)";
+            p.pixfmt = "yuv420p";
+            p.width = cpuW;
+            p.height = cpuH;
+        }
         auto halved = [&out, fitW, fitH]() {
             out.fit = true;
             out.fitWidth = fitW;
@@ -239,14 +314,17 @@ namespace colourplan {
             out.gpu = true;
             out.mapLate = false;   // ahead of V7's processing: it gets the halved 8-bit picture
             out.summary += (out.summary.empty() ? "" : "; ") + std::to_string(fitW) + "x" + std::to_string(fitH)
-                           + " (halved on the graphics processor)";
+                           + (fitW > MAP_MAX_WIDTH ? " (halved on the graphics processor, EXPERIMENTAL wide)"
+                                                   : " (halved on the graphics processor)");
         };
         if (drawable(p)) {
             if (!out.convert) {
                 out.summary = p.gamma == "pq" ? "HDR10 (PQ) tone mapped to SDR" : "SDR, as decoded";
+            } else if (out.cpuFit) {
+                out.summary += p.gamma == "pq" ? "; HDR10 (PQ) tone mapped to SDR" : "; SDR";
             }
             std::string fitWhy;
-            const std::string map = large ? fitMap(p, true, fitWhy) : "";
+            const std::string map = large ? fitMap(p, true, fitWhy, wideFit) : "";
             if (!map.empty()) {
                 out.mapFilter = map;   // the description stays: the renderer draws it as before, only smaller
                 halved();
@@ -263,7 +341,7 @@ namespace colourplan {
             return out;
         }
         std::string why = "no graphics processor";
-        std::string map = large ? fitMap(p, false, why) : "";
+        std::string map = large ? fitMap(p, false, why, wideFit) : "";
         const bool fitted = !map.empty();
         if (map.empty()) {
             map = gpu ? gpuMap(p, why) : "";
@@ -333,6 +411,102 @@ namespace colourplan {
         return out;
     }
 
+    // ---- V7_NATIVE (src/native): the compositor on the graphics processor takes the decoder's picture where it is and
+    // does in one step what the renderer, the halving and v7colour did: size, colours (HDR10 and HLG tone mapped with
+    // BT.2390 for their real peak, or sent on as HDR10), interface. No filter touches the picture.
+
+    // the layouts compose.cl reads
+    inline bool composable(const Params &p) {
+        return p.pixfmt == "yuv420p" || p.pixfmt == "yuvj420p" || p.pixfmt == "yuv420p10" || p.pixfmt == "nv12"
+               || p.pixfmt == "p010";
+    }
+
+    // NATIVE5: the native path's one plan, with V7's processing (smoothing, restoration) as without it. The compositor
+    // does every colour step for every picture (HDR10 / HLG tone mapped with BT.2390 on brightness, hue kept, for the
+    // signal's real peak; gamut; HDR10 output when the screen takes it), so a film looks the same with Premium on or
+    // off. NATIVE4 sent a picture the processing needed changed through v7colour's older mpv-like mapping to BT.709
+    // SDR instead (a 4K HDR film with Premium on), and left the processing out for 10-bit pictures (1080p HDR, and
+    // every HDR picture on an HDR screen).
+    // The processing takes 8-bit 4:2:0 pictures of at most 1920x1088. Anything else is only brought there, ahead of
+    // it, its signal and description unchanged (PQ stays PQ, BT.2020 stays BT.2020, the HDR metadata stays):
+    //   larger, 4:2:0      halved on the graphics processor (v7colour fit + plain: 2x2 means, 10 -> 8 bits with an
+    //                      8x8 ordered dither), else scaled to fit on the processor (FFmpeg's scale, as "cpu fit")
+    //   deeper, 4:2:0      10 -> 8 bits on the graphics processor (v7colour plain, the same dither), else FFmpeg
+    //   other layouts      FFmpeg's format=yuv420p
+    // gpuReduce: v7colour works on this console for this file (colourbridge::usable(), not refused, modes there).
+    inline Plan nativePlan(const Params &p, bool processing, bool gpuReduce, bool hdrOutput) {
+        Plan out;
+        out.direct = true;
+        if (!p.known()) {
+            out.summary = "unknown";
+            return out;
+        }
+        const bool deep = planarYuv(p.pixfmt) ? depthOf(p.pixfmt) > 8 : p.pixfmt == "p010";
+        const bool large = p.width > MAP_MAX_WIDTH || p.height > MAP_MAX_HEIGHT;
+        std::string what;
+        auto add = [&what](const std::string &t) { what += (what.empty() ? "" : "; ") + t; };
+        if (rgbLike(p)) {
+            out.convert = true;
+            out.convertFilter = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=colorspace=bt709:range=tv";
+            add(p.pixfmt + " converted to 8-bit 4:2:0");
+        } else if (processing && (deep || large || !yuv420(p.pixfmt))) {
+            std::string why;
+            const std::string fit = large && gpuReduce ? fitMap(p, true, why) : "";
+            const std::string reduced = !large && deep && gpuReduce && yuv420(p.pixfmt) ? gpuMap(p, why) : "";
+            int cw = 0, ch = 0;
+            if (!fit.empty()) {
+                fitSize(p.width, p.height, out.fitWidth, out.fitHeight);
+                out.fit = out.gpu = true;
+                out.mapFilter = fit;
+                add(std::to_string(out.fitWidth) + "x" + std::to_string(out.fitHeight)
+                    + (deep ? " 8-bit" : "") + " for V7's processing (halved on the graphics processor, colours untouched)");
+            } else if (!reduced.empty()) {
+                out.gpu = true;
+                out.mapFilter = reduced + ":plain=1";
+                add("8-bit for V7's processing (graphics processor, colours untouched)");
+            } else if (large && cpuFitSize(p.width, p.height, cw, ch)) {
+                char f[160];
+                snprintf(f, sizeof(f), "scale=w=%d:h=%d:flags=bilinear,format=yuv420p", cw, ch);
+                out.convert = out.cpuFit = true;
+                out.fitWidth = cw;
+                out.fitHeight = ch;
+                out.convertFilter = f;
+                out.convertOptions = "threads=" + std::to_string(CPU_FIT_THREADS);
+                add(std::to_string(cw) + "x" + std::to_string(ch) + " 8-bit for V7's processing (processor, colours untouched)");
+            } else {
+                out.convert = true;
+                out.convertFilter = "format=yuv420p";
+                add(p.pixfmt + " to 8-bit 4:2:0 for V7's processing (processor, colours untouched)");
+            }
+            out.reduce = true;
+        } else if (!composable(p)) {
+            out.convert = true;
+            out.convertFilter = deep ? "format=yuv420p10" : "format=yuv420p";
+            add(p.pixfmt + (deep ? " converted to 10-bit 4:2:0" : " converted to 8-bit 4:2:0"));
+        }
+        out.kind = out.convert ? Kind::Convert : Kind::Native;
+        const bool hdr = p.gamma == "pq" || p.gamma == "hlg";
+        const bool wide = !hdr && !sdrPrimaries(p.primaries);   // NATIVE5: P3, BT.2020, BT.470M, ... by the compositor
+        if (hdr || wide) {
+            out.kind = std::max(out.kind, Kind::Mapped);
+        }
+        char nit[48] = "";
+        if (p.gamma == "pq") {
+            const bool metadata = p.peak > 0 && std::fabs(p.peak - PQ_PEAK) >= 0.001;
+            snprintf(nit, sizeof(nit), metadata ? " for %.0f nit" : " for 1000 nit (no metadata)", p.peak * 203.0);
+        }
+        add(wide ? "SDR " + p.primaries + (hdrOutput ? " in the HDR10 output's BT.2020" : " mapped to BT.709, hue kept")
+                       + " by V7's compositor"
+            : !hdr ? std::string("SDR, drawn by V7's compositor")
+                 : hdrName(p.gamma) + (hdrOutput ? std::string(" to HDR10 output")
+                                                 : std::string(" tone mapped to SDR") + nit + ", hue kept") + " by V7's compositor");
+        out.summary = what;
+        return out;
+    }
+
+    // NATIVE4's (no processing: nativePlan's own result)
+    inline Plan directPlan(const Params &p, bool hdrOutput) { return nativePlan(p, false, false, hdrOutput); }
+
     // what the picture came from, for the technical information: "BT.2020", "HLG", "1000 nit", "" (SDR as decoded)
     inline std::string fromText(const Params &p) {
         if (p.gamma == "pq") {
@@ -364,7 +538,9 @@ namespace colourplan {
     inline std::string chain(const Plan &p, bool convertForRenderer, bool processing, const std::string &deint) {
         std::string c;
         auto add = [&c](const std::string &f) { c += (c.empty() ? "" : ",") + f; };
-        if (p.convert) {
+        if (p.convert && !p.convertOptions.empty()) {
+            add("@v7fmt:lavfi=graph=[" + p.convertFilter + "]:o=[" + p.convertOptions + "]");   // NEXT1-FIX1
+        } else if (p.convert) {
             add("@v7fmt:lavfi=[" + p.convertFilter + "]");
         } else if (convertForRenderer) {
             add("@v7fmt:lavfi=[format=yuv420p]");

@@ -32,7 +32,9 @@
 //   - Stalker / MAG sources: every open asks the portal for a fresh address (create_link) and plays it with the MAG
 //     User-Agent; an episode without its play command waits for the series' episode list
 //   - Local Media (VodItem::localMedia): a file from the console's storage, same player and Options panel, but no
-//     progress, history, favorites or next episode (it belongs to no source)
+//     history, favorites or next episode (it belongs to no source). Its position is kept for the whole console under
+//     the file's resume id (localmedia::resumeId; Resume / Start over in Local Media); typed addresses and .strm links
+//     are never remembered
 //   - external subtitles (player/external_subtitles.h), loaded once the file is: subtitle files next to a local file,
 //     a media server's subtitle files for the item, a Stremio stream's own subtitles. Each is read on a worker,
 //     converted to UTF-8 (this mpv build has no iconv) and added as a track; the automatic choice then runs again
@@ -59,6 +61,7 @@
 #include "../app/edition.h"
 #include "../app/subtitle_fetch.h"
 #include "../player/display.h"
+#include "../player/dovi.h"
 #include "../player/external_subtitles.h"
 #include "../player/subtitle_check.h"
 #include "../player/subtitle_files.h"
@@ -76,6 +79,8 @@
 #include "../torrent/engine.h"
 #include "../core/hash.h"
 #include "../torrent/mpv_bridge.h"
+#include "../app/player_steps.h"
+#include "../app/system_ui_pause.h"
 
 using namespace c2d;
 using namespace iptv;
@@ -92,25 +97,47 @@ namespace {
     const double END_MARGIN = 30;             // an end of file this close to the duration is the real end
 
 
-    // Options > Subtitles > Timing (mpv sub-delay, seconds; positive = shown later)
-    const double DELAY_STEPS[] = {-10, -5, -3, -2, -1.5, -1, -0.75, -0.5, -0.25, -0.1, 0,
-                                  0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10};
-    const int DELAY_COUNT = (int) (sizeof(DELAY_STEPS) / sizeof(DELAY_STEPS[0]));
+    // Options > Subtitles > Timing (mpv sub-delay, seconds; positive = shown later). Next cycle §11.2: 0.25 s steps
+    // from 0.00 with no user-facing limit (1.0.0: 21 uneven steps within 10 s), in the timing adjuster
+    // (screens::makeTimingAdjuster, logic app/player_steps.h)
 
-    // "+0.25 s", "−1 s"; 0: "in sync"
+    // "1.50" -> "1,50" where the menu language writes a decimal comma (§10)
+    std::string localDecimal(std::string number) {
+        const size_t dot = number.find('.');
+        if (dot != std::string::npos) {
+            number.replace(dot, 1, tr("format.decimal_point"));
+        }
+        return number;
+    }
+
+    // "+0.25 s (later)", "−1.50 s (earlier)"; 0: "0.00 s (in sync)"
     std::string delayText(double seconds) {
         if (std::fabs(seconds) < 0.001) {
             return tr("subtitle.timing_none");
         }
-        std::string n = diag::format("%.2f", std::fabs(seconds));
-        while (!n.empty() && n.back() == '0') {
-            n.pop_back();
-        }
-        if (!n.empty() && n.back() == '.') {
-            n.pop_back();
-        }
         return tr(seconds > 0 ? "subtitle.timing_later" : "subtitle.timing_earlier",
-                  {std::string(seconds > 0 ? "+" : "\xE2\x88\x92") + n});
+                  {std::string(seconds > 0 ? "+" : "\xE2\x88\x92") + localDecimal(diag::format("%.2f", std::fabs(seconds)))});
+    }
+
+    // the timing chosen for an item stays with it while V7 runs (stopped and resumed, opened again): §11.2
+    std::map<std::string, double> &itemTimings() {
+        static std::map<std::string, double> m;
+        return m;
+    }
+
+    // Options > Playback speed (§12): mpv keeps the pitch (scaletempo, audio-pitch-correction: on by default)
+    using playersteps::SPEEDS;
+    using playersteps::SPEED_COUNT;
+
+    std::string speedText(double speed) {
+        std::string n = diag::format("%.2f", speed);
+        while (n.back() == '0') {
+            n.pop_back();
+        }
+        if (n.back() == '.') {
+            n.pop_back();
+        }
+        return n + "\xC3\x97";   // "1.25×"
     }
 
     // most subtitle files loaded per kind of source (a sidecar folder: subfiles::MAX_SIDECARS)
@@ -226,6 +253,27 @@ namespace {
             }
         }
 
+        // the system's interface over V7: a close or "Turn off PS4" may follow without notice (app/system_ui_pause.h)
+        void onSystemUi(bool over) override {
+            Playback &pb = app.playback();
+            const PlaybackState s = pb.state();
+            const bool playing = !finished && (s == PlaybackState::Playing || s == PlaybackState::Buffering);
+            switch (systemPause.change(over, playing, s == PlaybackState::Paused)) {
+                case sysui::Action::SaveAndPause:
+                    saveFinal("system interface", false);   // log reason i18n-exempt
+                    pb.setPaused(true);
+                    LOG_I("player", "system interface over V7: position written, film paused until V7 is in front");
+                    break;
+                case sysui::Action::Resume:
+                    LOG_I("player", "V7 in front again: the film V7 paused plays on");
+                    pb.setPaused(false);
+                    break;
+                case sysui::Action::None:
+                    break;
+            }
+            refresh(app.now());
+        }
+
         // ------------------------------------------------------------------ frame
         void tick(double now) override {
             Playback &pb = app.playback();
@@ -299,6 +347,13 @@ namespace {
                 v.transfer = si.transfer;
                 v.audioCodec = si.audioCodec;
                 v.audioChannels = si.channels;
+                for (const auto &t: pb.trackList()) {
+                    if (t.kind == tracks::Kind::Subtitle && !t.external && !t.lang.empty()) {
+                        v.subtitleLanguages.push_back(tracks::normalizeLanguage(t.lang));   // §4: in the stream itself
+                    } else if (t.kind == tracks::Kind::Audio && !t.external && !t.lang.empty()) {
+                        v.audioLanguages.push_back(tracks::normalizeLanguage(t.lang));      // NEXT1-FIX1 §3
+                    }
+                }
                 screens::setMeasuredStream(app, item().id, streamOptions[streamChosen], v);
                 LOG_I("player", "add-on stream %zu measured: %s", streamChosen + 1, quality::summary(v).c_str());
                 // it plays: the title's stream next time (and the series' release for the next episode); saved when
@@ -307,12 +362,17 @@ namespace {
                                            streamchoice::remember(streamOptions[streamChosen], !pickedStream.empty(),
                                                                   clockx::unixNow()));
             }
-            if (pendingStart && firstOptionAt >= 0 && now - firstOptionAt >= streamchoice::START_GRACE) {
-                startAddonStream("grace period");   // log reason i18n-exempt
+            if (pendingStart && firstOptionAt >= 0 && now - firstOptionAt >= WANTED_WAIT) {
+                startAddonStream("its add-on did not answer in time");   // log reason i18n-exempt
             }
             if (pb.subtitlesDisabledByRenderer() && !subtitleWarningShown) {
                 subtitleWarningShown = true;
                 app.toast(tr("player.subtitles_unsupported"), ToastKind::Error);
+            }
+            // NATIVE5: Dolby Vision profile 5 found in the film itself (player/dovi.h): said once a file
+            if (pb.info().dolbyVision == dovi::PROFILE_5 && !dolbyWarningShown) {
+                dolbyWarningShown = true;
+                app.toast(tr("player.dv_profile5"), ToastKind::Error);
             }
             completeQueue();
             retryAwaitingInfo();
@@ -338,8 +398,8 @@ namespace {
             h.seekPending = pendingSeek;
             h.finished = finished;
             h.lastActivity = lastActivity;
-            if (hud::shouldAutoHide(h, now)) {
-                setOverlay(false);
+            if (hud::shouldAutoHide(h, now) || (choosing && overlayVisible)) {
+                setOverlay(false);   // 1.1.0: nothing of the player shows through the start's source sheet
             }
             if (now - lastRefresh >= 0.25) {
                 lastRefresh = now;
@@ -475,6 +535,7 @@ namespace {
                 requestSubtitleCheck();   // NG25: the item before (an automatic next, an episode picked)
             }
             itemOpened = true;
+            systemPause.userChanged();   // another item: V7's own pause belonged to the one before
             itemGen++;        // NG28: answers for the item before are dropped (never by its index: see openAddon)
             closeTorrent();   // NG27: the item before played a torrent
             if (!playSessionId.empty()) {
@@ -496,11 +557,17 @@ namespace {
             endPanel->setVisibility(Visibility::Hidden);
             pendingSeek = false;
             subtitleWarningShown = false;
+            dolbyWarningShown = false;
             faultyNoticeShown = false;
             languagesRecorded = false;
             manualAudio = -1;
             manualSub = -2;
-            subtitleDelay = 0;
+            {
+                const auto kept = itemTimings().find(queue[(size_t) i].id);
+                subtitleDelay = kept != itemTimings().end() ? kept->second : 0;   // §11.2: this item's own timing
+            }
+            playbackSpeed = 1;   // every item starts at 1x (Playback opens with speed=1)
+            enhance::Control::get().setSpeed(1);
             pickedStream = queue[(size_t) i].pickedStream;   // a stream picked on the details page (this item)
             streamOptions.clear();
             streamOrder.clear();
@@ -529,7 +596,12 @@ namespace {
         void open(double start) {
             Playback &pb = app.playback();
             const Settings &s = app.settings().get();
-            pb.applyOptions(stability::vodOptions(preset));
+            const VodItem &cur = item();
+            // §8: buffering by source: the console's storage (Local Media, downloads) or the network (a torrent sets
+            // its own kind when its stream is ready). NEXT1 P8: a Local Media item that plays an address (a network
+            // share's "v7smb://", a .strm file's stream) reads over the network: the network's buffering
+            const bool fromStorage = cur.streamUrl.empty() && (!cur.localPath.empty() || cur.localMedia);
+            pb.setBufferKind(fromStorage ? bufferpolicy::Kind::Local : bufferpolicy::Kind::Vod, preset);
             pb.applyOptions(substyle::mpvOptions(s.subtitleStyle));
             // precise absolute seeks for the resume start (mpv 0.34.1 default, set explicitly against configs)
             pb.applyOptions({{"hr-seek", "default"}});
@@ -650,6 +722,9 @@ namespace {
             if (subtitleDelay != 0) {
                 app.playback().setSubtitleDelay(subtitleDelay);   // a reconnect keeps this item's timing
             }
+            if (playbackSpeed != 1) {
+                applySpeed();   // a reconnect keeps the chosen speed
+            }
             startExternalSubtitles();
             // NG25: the wanted language's track in the file shows nothing and nothing was rescued for it: said once
             if (!hiddenFaultyLang.empty() && !faultyNoticeShown) {
@@ -664,6 +739,13 @@ namespace {
                     app.toast(tr("subcheck.faulty", {tracks::languageName(hiddenFaultyLang)}));
                 }
             }
+        }
+
+        // §9: the settings this item plays with: its source's own over the global ones (a download: the source it came
+        // from; Local Media has no source and plays with the global settings)
+        Settings playSettings() const {
+            const VodItem &it = item();
+            return it.localMedia ? app.settings().get() : app.sourceSettings(it.profileId);
         }
 
         // NG25: what identifies this item's file for the subtitle check (never written as it is: subcheck::key)
@@ -771,7 +853,7 @@ namespace {
 
         // languages worth loading first: a language picked by hand, Settings' subtitle / audio languages, the UI's
         std::vector<std::string> subtitleLanguages() const {
-            const Settings &s = app.settings().get();
+            const Settings s = playSettings();   // §9: the item's source's own preferences
             return extsubs::languageOrder(manualSubLang, s.subtitleLanguage, s.audioLanguage, s.language);
         }
 
@@ -798,9 +880,11 @@ namespace {
                     loadSubtitles(gen, extsubs::Origin::Rescued, [rescued]() { return rescued; }, rescued.size());
                 }
             }
-            if (!it.localPath.empty()) {
-                // subtitle files next to the video (Local Media, a download): the folder is read on the worker
-                const std::string video = it.localPath;
+            if (!it.localPath.empty() || !it.sidecarDir.empty()) {
+                // subtitle files next to the video (Local Media, a download): the folder is read on the worker. A file
+                // on a network share: its subtitle files were copied to sidecarDir before it started (netmedia::Browser)
+                const std::string video = !it.localPath.empty() ? it.localPath
+                                                                : fs::join(it.sidecarDir, it.sidecarVideoName);
                 loadSubtitles(gen, extsubs::Origin::Sidecar, [video]() {
                     std::vector<extsubs::Candidate> list;
                     size_t slash = video.find_last_of('/');
@@ -1115,7 +1199,8 @@ namespace {
         // Stremio add-ons: every add-on's streams for the title, asked for every open (addresses can expire); they
         // arrive one add-on after the other (StremioService::streams). Playback starts once all answered, as soon as
         // the stream wanted is there (the one playing before a reconnect, picked by hand, or remembered for the
-        // title), or START_GRACE seconds after the first playable stream; later answers still reach Options > Source.
+        // title); 1.1.0: when nothing is remembered (or it is gone) the source sheet opens instead of an automatic
+        // choice (WANTED_WAIT when the remembered stream's add-on is slow); later answers still reach the sheet.
         void openAddon(double start, const std::string &container) {
             Playback &pb = app.playback();
             pb.prepare(container);
@@ -1131,6 +1216,7 @@ namespace {
             pendingStart = false;
             firstOptionAt = -1;
             streamsDone = false;
+            sheetFeed = std::make_shared<screens::SourceFeed>();
             linkToken = app.sources().addons().streams(app.session().profile, isEpisode(), id,
                                                        [this, at, id](const StremioService::StreamsUpdate &u) {
                 if (itemGen != at || item().id != id) {
@@ -1155,9 +1241,11 @@ namespace {
             streamOptions = u.options;
             addonStates = u.addons;
             streamsDone = u.done;
+            sheetFeed->publish(u);   // NATIVE6: an open source sheet lists it at once
             streamOrder = streamchoice::order(streamOptions, screens::sourceContext(app, tracker.duration() > 0
                                                                                          ? tracker.duration()
-                                                                                         : item().durationHint));
+                                                                                         : item().durationHint,
+                                                                                    item().id));
             if (addonStarted) {
                 for (size_t i = 0; i < streamOptions.size(); i++) {
                     if (streamOptions[i].url == playing) {
@@ -1187,30 +1275,73 @@ namespace {
             if (firstOptionAt < 0) {
                 firstOptionAt = app.now();
             }
-            bool wanted = optionByKey(currentKey) < streamOptions.size() || optionByKey(pickedStream) < streamOptions.size()
-                          || streamchoice::hasRemembered(streamOptions, app.streamPrefs().item(item().id));
-            if (!streamchoice::readyToStart(u.done, streamOptions.size(), wanted, app.now() - firstOptionAt)) {
-                pendingStart = true;   // the grace period (tick) or the next answer starts it
+            if (choosing) {
+                return;   // the source sheet is open: it lists the new streams itself (sheetFeed)
+            }
+            const bool wanted = wantedStream() < streamOptions.size();
+            if (!wanted && wantedMayCome(u)) {
+                pendingStart = true;   // its add-on has not answered yet: that answer, or WANTED_WAIT (tick), decides
                 return;
             }
-            startAddonStream(u.done ? "all add-ons answered" : wanted ? "the wanted stream arrived" : "update");   // i18n-exempt
+            startAddonStream(wanted ? "the wanted stream arrived" : u.done ? "all add-ons answered" : "update");   // i18n-exempt
         }
 
-        // plays the stream chosen now: the one playing before a reconnect, the one picked by hand, the remembered one,
-        // the series' release, else the automatic order (app/stream_choice.h)
-        void startAddonStream(const char *why) {
-            pendingStart = false;
-            if (streamOptions.empty() || addonStarted) {
-                return;
-            }
+        // 1.1.0 (owner): the stream that starts without asking: the one playing before a reconnect, the one picked on
+        // the details page, else the one this title continues from (the stream that played for it; an episode: the
+        // series' release). streamOptions.size(): none of them is there (the viewer picks in the source sheet)
+        size_t wantedStream() const {
             size_t c = optionByKey(currentKey);
             if (c >= streamOptions.size()) {
                 c = optionByKey(pickedStream);
             }
             if (c >= streamOptions.size()) {
                 const VodItem &it = item();
-                c = streamchoice::choose(streamOptions, streamOrder, app.streamPrefs().item(it.id),
-                                         isEpisode() ? app.streamPrefs().series(it.seriesId) : nullptr);
+                c = streamchoice::continuing(streamOptions, app.streamPrefs().item(it.id),
+                                             isEpisode() ? app.streamPrefs().series(it.seriesId) : nullptr);
+            }
+            return c;
+        }
+
+        // the stream wanted can still arrive: the add-on it came from has not answered yet (a season pack: any add-on)
+        bool wantedMayCome(const StremioService::StreamsUpdate &u) const {
+            if (u.done) {
+                return false;
+            }
+            if (!currentKey.empty() || !pickedStream.empty()) {
+                return true;
+            }
+            const VodItem &it = item();
+            const streamchoice::Remembered *ri = app.streamPrefs().item(it.id);
+            const streamchoice::Remembered *rs = isEpisode() ? app.streamPrefs().series(it.seriesId) : nullptr;
+            if (!streamchoice::remembersAny(ri, rs)) {
+                return false;
+            }
+            if (rs != nullptr && !rs->torrent.empty()) {
+                return true;
+            }
+            auto answered = [&u](const std::string &addon) {
+                for (const auto &a: u.addons) {
+                    if (a.id == addon && a.state != StremioService::AddonState::State::Asking) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            return (ri != nullptr && !answered(ri->addon))
+                   || (rs != nullptr && !rs->bingeGroup.empty() && !answered(rs->addon));
+        }
+
+        // plays the stream chosen now: the one playing before a reconnect, the one picked by hand, the remembered one or
+        // the series' release; else the source sheet opens (1.1.0: no automatic choice)
+        void startAddonStream(const char *why) {
+            pendingStart = false;
+            if (streamOptions.empty() || addonStarted) {
+                return;
+            }
+            const size_t c = wantedStream();
+            if (c >= streamOptions.size()) {
+                chooseSource(why, false);   // 1.1.0: nothing remembered for this title (or it is gone): the viewer picks
+                return;
             }
             streamChosen = c;
             LOG_I("player", "add-on streams: %zu from %zu add-ons (%s), starting stream %zu", streamOptions.size(),
@@ -1218,32 +1349,80 @@ namespace {
             playOption(addonStartPos, addonContainer);
         }
 
-        // a stream that never showed a picture hands over to the next one in the automatic order (at most
-        // MAX_AUTO_FALLBACKS per item; never after a stream was picked by hand: then the retry rules apply)
+        // 1.1.0 (owner): the stream this title continued from never showed a picture: the source sheet opens again
+        // (once per item; never after a stream was picked by hand: then the retry rules apply, Options > Source stays)
         bool tryNextSource(const char *why) {
-            if (!pickedStream.empty() || fallbacks >= streamchoice::MAX_AUTO_FALLBACKS || streamOptions.size() < 2) {
-                return false;
-            }
-            std::set<size_t> tried = streamchoice::triedOptions(streamOptions, triedUrls, triedKeys);
-            size_t next = streamchoice::nextFallback(streamOrder, tried, streamOptions.size());
-            if (next >= streamOptions.size()) {
+            if (!pickedStream.empty() || fallbacks >= 1 || streamOptions.empty() || choosing) {
                 return false;
             }
             fallbacks++;
             if (streamChosen < streamOptions.size()) {
                 app.reliability().failed(streamOptions[streamChosen].addonId);
             }
-            LOG_I("player", "add-on stream %zu could not be opened (%s): stream %zu next (automatic %d/%d)",
-                  streamChosen + 1, why, next + 1, fallbacks, streamchoice::MAX_AUTO_FALLBACKS);
-            app.toast(tr("source.fallback", {std::to_string(streamChosen + 1), std::to_string(next + 1)}));
+            LOG_I("player", "add-on stream %zu could not be opened (%s): the viewer picks another", streamChosen + 1, why);
+            app.toast(tr("source.choose_again"));
             app.playback().stop();
-            streamChosen = next;
+            closeTorrent();
             currentKey.clear();
-            cancelSubtitleLoads();
+            chooseSource(why, true);
+            return true;
+        }
+
+        // 1.1.0 (owner): the source sheet over the player, the title's streams in the account's order as they arrive.
+        // A pick plays (and is remembered once it shows a picture); Back leaves the player
+        void chooseSource(const char *why, bool again) {
+            choosing = true;
+            pendingStart = false;
+            setOverlay(false);
+            refresh(app.now());
+            StremioService::StreamsUpdate u;
+            u.options = streamOptions;
+            u.addons = addonStates;
+            u.done = streamsDone;
+            LOG_I("player", "add-on streams: %zu from %zu add-ons (%s): the source sheet opens%s", streamOptions.size(),
+                  addonStates.size(), why, again ? " again" : "");
+            std::weak_ptr<bool> w = sheetToken;
+            screens::showSourceSheet(app, item().title.empty() ? item().seriesName : item().title, item().id, u,
+                                     item().durationHint, [this, w](const std::string &key, const std::string &url) {
+                if (w.lock()) {
+                    pickedFromSheet(key, url);
+                }
+            }, "", sheetFeed, [this, w]() {
+                if (w.lock()) {
+                    choosing = false;
+                    exit();   // as Back while the player loads
+                }
+            });
+        }
+
+        void pickedFromSheet(const std::string &key, const std::string &url) {
+            choosing = false;
+            size_t c = streamOptions.size();
+            for (size_t i = 0; i < streamOptions.size() && c == streamOptions.size(); i++) {
+                if (optionKey(streamOptions[i]) == key && streamOptions[i].url == url) {
+                    c = i;
+                }
+            }
+            if (c >= streamOptions.size()) {
+                c = optionByKey(key);   // the list changed meanwhile: the same stream by its key
+            }
+            if (c >= streamOptions.size()) {
+                chooseSource("the stream picked is no longer listed", true);   // i18n-exempt: log reason
+                return;
+            }
+            pickedStream = key;
+            streamChosen = c;
+            currentKey.clear();
+            if (!addonStarted) {
+                LOG_I("player", "add-on streams: %zu from %zu add-ons, stream %zu picked", streamOptions.size(),
+                      addonStates.size(), c + 1);
+                playOption(addonStartPos, addonContainer);
+                return;
+            }
+            cancelSubtitleLoads();   // picked again after a stream that could not be opened: from where it stood
             recovery.begin(stability::policy(preset), app.settings().get().retryOnStall, false, app.now());
             playOption(tracker.position(), addonContainer);
             video->resetFrameStats();
-            return true;
         }
 
         // plays streamOptions[streamChosen] from `start`
@@ -1350,8 +1529,7 @@ namespace {
             }));
         }
 
-        // torrents are not allowed: the next source (a torrent there comes back here: at most MAX_AUTO_FALLBACKS
-        // sources are tried), else a message
+        // torrents are not allowed: the source sheet again for a remembered stream (tryNextSource), else a message
         void torrentDeclined() {
             torrentWaiting = false;
             if (!tryNextSource("torrents not allowed")) {   // i18n-exempt: log reason
@@ -1479,6 +1657,7 @@ namespace {
             // seconds later, each restart a burst of dropped frames (27 in one session, all right after resuming):
             // with 8 s in hand there are about a third as many restarts
             options.extraLoadOptions = std::string("cache-pause-wait=") + TORRENT_RESUME_SECONDS;   // i18n-exempt: mpv option
+            pb.setBufferKind(bufferpolicy::Kind::Torrent, preset);   // §8 (the same 8 s at its start)
             pb.open(torrent::bridge::addressOf(torrentStream->id()), torrentContainer, options);
             return false;
         }
@@ -1685,7 +1864,7 @@ namespace {
 
         // automatic choice from Settings; a choice made in the Options panel wins for this playback
         std::pair<int, int> chooseTracks(const std::vector<tracks::Track> &list) {
-            const Settings &s = app.settings().get();
+            const Settings s = playSettings();   // §9: the item's source's own preferences
             int aid = -1;
             if (manualAudio > 0) {
                 aid = manualAudio;
@@ -1738,11 +1917,11 @@ namespace {
         // NG22: with subtitles off, the track the viewer would most likely turn on (Playback::OpenOptions::chooseStandby):
         // the language picked for this playback, else Settings' subtitle (or audio) language, else the UI's
         int chooseStandby(const std::vector<tracks::Track> &list) {
-            const Settings &s = app.settings().get();
+            const Settings s = playSettings();   // §9: the item's source's own preferences
             std::string lang = !manualSubLang.empty() && manualSubLang != "off" ? manualSubLang
                                : !s.subtitleLanguage.empty() ? s.subtitleLanguage : s.audioLanguage;
             if (lang.empty()) {
-                lang = i18n::language() == i18n::Language::Turkish ? "tur" : "eng";   // i18n-exempt: language codes
+                lang = i18n::trackLanguage(i18n::language());   // §10: the menu language's track code
             }
             return tracks::chooseSubtitle(usableTracks(list), tracks::SubtitleMode::Always, lang, "");
         }
@@ -2303,7 +2482,10 @@ namespace {
                 reportStremio(StremioAccount::Moment::Playing, tracker.position());
             }
             if (wrote && toDisk) {
-                app.saveLibraryInBackground();   // every DISK_EVERY s while playing: no fsync on the render thread
+                // every DISK_EVERY s while playing: the small files only, written in the background (no serialization
+                // of history.json, no fsync on the render thread): a Local Media film's local-resume.json, a source's
+                // movie / episode its playing.json (LibraryStore::PLAYING_FILE: a close without notice keeps it)
+                app.saveLibraryInBackground(true);
                 reportServer(mediabrowser::Report::Progress, tracker.position());
             }
         }
@@ -2394,6 +2576,14 @@ namespace {
             const float barW = theme::CONTENT_W;
             barTrack = ui::box(bottom, FloatRect(theme::SAFE_X, P::H_BAR_Y - oy, barW, P::H_BAR_H),
                                theme::progressTrack(), P::H_BAR_H / 2);
+            // §8.3: what mpv holds (demuxer-cache-state seekable ranges), under the played part
+            Color held = theme::textPrimary();
+            held.a = 80;
+            for (int i = 0; i < bufferstate::MAX_BAR_RANGES; i++) {
+                auto *r = ui::box(barTrack, FloatRect(0, 0, P::H_BAR_H, P::H_BAR_H), held, P::H_BAR_H / 2);
+                r->setVisibility(Visibility::Hidden);
+                barBuffered.push_back(r);
+            }
             barFill = ui::box(barTrack, FloatRect(0, 0, P::H_BAR_H, P::H_BAR_H), theme::accent(), P::H_BAR_H / 2);
             barThumb = new CircleShape(P::H_KNOB_R);
             barThumb->setPointCount(20);
@@ -2569,6 +2759,7 @@ namespace {
             Playback &pb = app.playback();
             if (pb.state() == PlaybackState::Playing || pb.state() == PlaybackState::Paused) {
                 bool pause = pb.state() == PlaybackState::Playing;
+                systemPause.userChanged();
                 if (pause) {
                     saveFinal("pause", false);   // the exact paused position (the playback goes on)
                 }
@@ -2634,6 +2825,24 @@ namespace {
             float w = barTrack->getSize().x;
             barFill->setSize(std::max(layout::player::BAR_H, std::round(w * frac)), layout::player::BAR_H);
             barThumb->setPosition(std::round(w * frac), layout::player::BAR_H / 2);
+            // §8.3: buffered ranges (not for the console's own files: all of a local file is there)
+            {
+                std::vector<bufferstate::Range> held;
+                if (pb.buffering().kind() != bufferpolicy::Kind::Local && pb.started()) {
+                    held = bufferstate::barRanges(si.cache, duration, position);
+                }
+                for (size_t i = 0; i < barBuffered.size(); i++) {
+                    if (i >= held.size()) {
+                        barBuffered[i]->setVisibility(Visibility::Hidden);
+                        continue;
+                    }
+                    const float x0 = std::round(w * (float) held[i].start);
+                    const float x1 = std::round(w * (float) held[i].end);
+                    barBuffered[i]->setPosition(x0, 0);
+                    barBuffered[i]->setSize(std::max(layout::player::BAR_H, x1 - x0), layout::player::BAR_H);
+                    barBuffered[i]->setVisibility(Visibility::Visible);
+                }
+            }
             const bool hours = duration >= 3600;
             std::string time = fmt::clock(position, hours && position >= 3600);
             if (pendingSeek) {
@@ -2692,8 +2901,9 @@ namespace {
 
             stability::Status rs = recovery.status();
             pausePill->setVisibility(Visibility::Hidden);   // the state is in the HUD's line ("1080p · Paused")
-            bool centreShown = !finished && (rs == stability::Status::Opening || rs == stability::Status::Reconnecting
-                                             || rs == stability::Status::Refused || rs == stability::Status::Failed);
+            bool centreShown = !finished && !choosing
+                               && (rs == stability::Status::Opening || rs == stability::Status::Reconnecting
+                                   || rs == stability::Status::Refused || rs == stability::Status::Failed);
             centre->setVisibility(centreShown ? Visibility::Visible : Visibility::Hidden);
             // opening: plain text on black; a panel only where there can be a picture behind the message
             centre->setFillColor(rs == stability::Status::Opening ? theme::none() : theme::overlayPanel());
@@ -2733,7 +2943,11 @@ namespace {
             }
 
             if (info->isVisible()) {
-                infoPanel.set(screens::playbackSummary(si, app.playback().audioPlan()));
+                {
+                    auto rows = screens::playbackSummary(si, app.playback().audioPlan());
+                    screens::addBufferingRows(rows, app.playback());   // §8.4
+                    infoPanel.set(rows);
+                }
 #ifdef PS4IPTV_ENGINEERING
                 std::string reason = recovery.reasonText();
                 std::vector<std::pair<const char *, std::string>> lines = {
@@ -2752,7 +2966,7 @@ namespace {
                         {"info.audio", si.sampleRate > 0 ? diag::format("%d Hz, ", si.sampleRate) + tracks::channelsName(si.channels) : "-"},
                         {"info.output", screens::audioOutputInfo(si, app.playback().audioPlan())},
                         {"info.buffer", diag::format("%.1f s", si.cacheSeconds)},
-                        {"info.network", si.cacheSpeed > 0 ? diag::format("%lld KB/s", si.cacheSpeed / 1000) : "-"},
+                        {"info.network", si.cacheSpeed > 0 ? tr("torrent.speed", {std::to_string(si.cacheSpeed / 1000) + " " + tr("format.unit_kb")}) : "-"},
                         {"info.dropped", screens::droppedText(si)},
                         {"info.tracks", tr("info.tracks_value", {std::to_string(countTracks(tracks::Kind::Audio)),
                                                                  std::to_string(countTracks(tracks::Kind::Subtitle))})},
@@ -2814,6 +3028,8 @@ namespace {
             AudioTrack,     // level 1
             SubtitleTrack,  // level 2 (id 0 = off)
             SubtitleDelay,  // level 2: timing of this item's subtitles
+            SubtitleDelayReset, // level 2 (§11.2): back to 0.00 (shown while the timing is moved)
+            PlaybackSpeed,  // level 0 (§12): this item's speed, pitch kept
             SubtitleDrive,  // level 2 (NG25): a subtitle file from a USB drive
             AudioDialogue,  // level 1 (NG21): the Settings values, applied at once and kept
             AudioNight,
@@ -2968,6 +3184,9 @@ namespace {
                 case Row::SubtitleReset:
                     name = tr("subtitle.reset");
                     break;
+                case Row::SubtitleDelayReset:
+                    name = tr("subtitle.timing_reset");
+                    break;
                 case Row::SubtitleNote:
                     name = tr(pi.trackId == 1 ? "subtitle.note.ass" : "subtitle.note.image");
                     break;
@@ -2990,6 +3209,12 @@ namespace {
                 case Row::AudioDelay:
                     name = tr("settings.audio_delay");
                     value = screens::audioDelayText(audiofx::clampDelay(s.audioDelayMs));
+                    break;
+                case Row::PlaybackSpeed:
+                    name = tr("player.speed");
+                    value = speedText(playbackSpeed);
+                    detail = playbackSpeed != 1 && edition::has(edition::Feature::PictureRestoration)
+                             ? tr(speedProcessingKey()) : "";
                     break;
                 case Row::SourceMenu:
                     name = tr("source.stream") + "  " + std::to_string(streamChosen + 1) + " / "
@@ -3152,6 +3377,7 @@ namespace {
             if (streamOptions.size() > 1) {
                 rows.push_back(Row::SourceMenu);
             }
+            rows.push_back(Row::PlaybackSpeed);   // §12: films and episodes (Live TV's player has no speed)
             rows.push_back(Row::TechInfo);
             return rows;
         }
@@ -3208,6 +3434,9 @@ namespace {
                 }
                 if (kind == tracks::Kind::Subtitle && countTracks(tracks::Kind::Subtitle) > 0) {
                     panelItems.push_back({Row::SubtitleDelay, 0});
+                    if (subtitleDelay != 0) {
+                        panelItems.push_back({Row::SubtitleDelayReset, 0});
+                    }
                 }
                 if (kind == tracks::Kind::Audio) {
                     for (Row r: {Row::AudioDialogue, Row::AudioNight, Row::AudioDelay}) {
@@ -3303,6 +3532,7 @@ namespace {
                 case Row::SubtitlePreset:
                 case Row::SubtitleField:
                 case Row::SubtitleDelay:
+                case Row::PlaybackSpeed:
                 case Row::AudioDelay:
                 case Row::EnhancePicture:
                 case Row::EnhanceSmooth:
@@ -3337,7 +3567,9 @@ namespace {
                 case Row::EnhanceSmooth:
                     return enhance::SMOOTHS;
                 case Row::SubtitleDelay:
-                    return DELAY_COUNT;
+                    return 3;   // the timing adjuster (opened like a picker)
+                case Row::PlaybackSpeed:
+                    return SPEED_COUNT;
                 case Row::AudioDelay:
                     return (int) audiofx::delayChoices().size();
                 default:
@@ -3420,6 +3652,7 @@ namespace {
                 case Row::SourceMenu: {
                     StremioService::StreamsUpdate u;
                     u.options = streamOptions;
+                    u.done = streamsDone;   // NATIVE6: "Looking for sources…" only while add-ons still answer
                     std::string playing = streamChosen < streamOptions.size() ? optionKey(streamOptions[streamChosen]) : "-";
                     std::weak_ptr<bool> w = sheetToken;
                     screens::showSourceSheet(app, item().title.empty() ? item().seriesName : item().title, item().id, u,
@@ -3435,18 +3668,27 @@ namespace {
                                 return;
                             }
                         }
-                    }, playing);
+                    }, playing, sheetFeed);
                     return true;
                 }
-                case Row::SubtitleDelay:
-                    title = tr("subtitle.timing");
-                    current = 0;
-                    for (int i = 0; i < DELAY_COUNT; i++) {
-                        names.push_back(delayText(DELAY_STEPS[i]));
-                        if (std::fabs(DELAY_STEPS[i] - subtitleDelay) < std::fabs(DELAY_STEPS[current] - subtitleDelay)) {
-                            current = i;
+                case Row::SubtitleDelay: {
+                    std::weak_ptr<bool> w = sheetToken;
+                    const int row = panelList->selected();
+                    app.push(screens::makeTimingAdjuster(app, tr("subtitle.timing"), subtitleDelay, delayText,
+                                                         [this, w, row](double seconds) {
+                        if (w.lock()) {
+                            setSubtitleTiming(seconds);
+                            showMenu(MENU_SUBTITLES, row);   // the value, and the reset row appears / goes
                         }
+                    }));
+                    return true;
+                }
+                case Row::PlaybackSpeed:
+                    title = tr("player.speed");
+                    for (int i = 0; i < SPEED_COUNT; i++) {
+                        names.push_back(speedText(SPEEDS[i]));
                     }
+                    current = playersteps::speedIndex(playbackSpeed);
                     break;
                 case Row::AudioDelay: {
                     title = tr("settings.audio_delay");
@@ -3509,9 +3751,9 @@ namespace {
                     app.applyEnhancement();
                     break;
                 }
-                case Row::SubtitleDelay:
-                    subtitleDelay = DELAY_STEPS[std::min(std::max(c, 0), DELAY_COUNT - 1)];
-                    app.playback().setSubtitleDelay(subtitleDelay);
+                case Row::PlaybackSpeed:
+                    playbackSpeed = SPEEDS[std::min(std::max(c, 0), SPEED_COUNT - 1)];
+                    applySpeed();
                     break;
                 case Row::AudioDelay: {
                     const std::vector<int> &steps = audiofx::delayChoices();
@@ -3636,6 +3878,13 @@ namespace {
                     appearance = true;
                     break;
                 }
+                case Row::SubtitleDelayReset:
+                    if (delta < 0) {
+                        return;
+                    }
+                    setSubtitleTiming(0);
+                    showMenu(MENU_SUBTITLES, panelList->selected() - 1);   // the row goes: back on Timing
+                    return;
                 case Row::SubtitleReset:
                     if (delta < 0) {
                         return;
@@ -3777,6 +4026,7 @@ namespace {
         std::string stremioItem;   // reportStremio: the item it reported last, and whether its playback ended
         bool stremioEnded = false;
         bool finished = false;
+        sysui::FilmPause systemPause;   // paused by V7 for the system's interface (onSystemUi)
         std::string playSessionId;   // media servers: this playback's id in the progress reports ("" = none open)
         autonext::Countdown countdown;
         double nextShownAt = 0;                 // the card's slide-in start
@@ -3801,6 +4051,7 @@ namespace {
         bool wasPlaying = false;
         double lastRefresh = 0;
         bool subtitleWarningShown = false;
+        bool dolbyWarningShown = false;   // NATIVE5
         bool languagesRecorded = false;
         // track choices made in the Options panel (this playback); languages carry over to the next episode
         int manualAudio = -1;
@@ -3821,6 +4072,8 @@ namespace {
         std::string pickedStream;                              // its key when picked by hand (this item)
         std::string currentKey;                                // the stream this open plays (a reconnect keeps it)
         std::shared_ptr<bool> sheetToken = std::make_shared<bool>(true);   // the source sheet's callback is dropped with it
+        // NATIVE6: the item's streams as add-ons answer, for an open source sheet (a new one for every item's request)
+        std::shared_ptr<screens::SourceFeed> sheetFeed = std::make_shared<screens::SourceFeed>();
         streamchoice::Relinks relinks;                         // fresh links asked for while this item played
         CancelToken checkToken;                                // the HLS playlist read before an open
         double startedAt = -1;                                 // when the stream open now showed its first picture
@@ -3829,7 +4082,11 @@ namespace {
         double lastSeekAt = -100;
         std::set<std::string> triedKeys;                       // the same streams by what they say (links change)
         std::set<std::string> triedUrls;                       // streams opened for this item (automatic fallbacks)
-        int fallbacks = 0;                                     // automatic hand-overs for this item
+        int fallbacks = 0;                                     // 1.1.0: source sheets opened again for this item
+        bool choosing = false;                                 // 1.1.0: the source sheet is open to start the item
+        // 1.1.0: how long the stream remembered for the title is waited for after the first stream arrived, while its
+        // add-on has not answered (then the source sheet opens; the add-ons' own time limit is 15 s)
+        static constexpr double WANTED_WAIT = 6.0;
         bool addonStarted = false;                             // a stream of this open was started
         bool pendingStart = false;                             // waiting for the grace period
         bool streamsDone = false;                              // every add-on answered
@@ -3841,6 +4098,38 @@ namespace {
         double clipCheckSince = -1;
         bool statusClipPlaying = false;                        // NG21: the stream playing is an add-on's status clip
         double subtitleDelay = 0;                             // Options > Subtitles > Timing, this item only
+        double playbackSpeed = 1;                             // Options > Playback speed (§12), this item only
+
+        // §11.2: this item's subtitle timing (mpv sub-delay; + later, - earlier), kept for the item while V7 runs
+        void setSubtitleTiming(double seconds) {
+            subtitleDelay = seconds;
+            app.playback().setSubtitleDelay(subtitleDelay);
+            if (subtitleDelay == 0) {
+                itemTimings().erase(item().id);
+            } else {
+                itemTimings()[item().id] = subtitleDelay;
+            }
+            LOG_I("player", "subtitle timing %+.2f s", subtitleDelay);
+        }
+
+        // §12: mpv's speed (the pitch kept by mpv's scaletempo after V7's chain: build/v7-next-work/evidence/
+        // speed-pitch, 440 Hz at 0.5x to 2x on the console's mpv). The picture processing follows the speed in screen
+        // time and keeps what stays within its 1x load (enhance::restoreAtSpeed / smoothAtSpeed, pipeline.h)
+        void applySpeed() {
+            const int res = app.playback().setSpeed(playbackSpeed);
+            enhance::Control::get().setSpeed(playbackSpeed);
+            LOG_I("player", "playback speed %.2fx: %d; picture processing %s", playbackSpeed, res,
+                  playbackSpeed != 1 ? "follows the speed" : "as set");
+        }
+
+        // the speed row's note (Premium): what the processing keeps at this speed for this video's picture rate
+        const char *speedProcessingKey() const {
+            const double fps = enhance::Control::get().stats().sourceFps;
+            const bool smooth = enhance::smoothAtSpeed(fps, playbackSpeed);
+            const bool restore = enhance::restoreAtSpeed(fps, playbackSpeed);
+            return smooth && restore ? "player.speed_processing_kept"
+                                     : restore ? "player.speed_smoothing_paused" : "player.speed_processing";
+        }
         // NG25 (player/subtitle_check.h): what an earlier check found in this item's file
         subcheck::Record subRecord;
         bool subRecordKnown = false;
@@ -3858,6 +4147,7 @@ namespace {
         RectangleShape *top;
         RectangleShape *bottom;
         RectangleShape *barTrack;
+        std::vector<RectangleShape *> barBuffered;   // §8.3: the buffered ranges (children of barTrack)
         RectangleShape *barFill;
         CircleShape *barThumb;
         RectangleShape *pausePill;

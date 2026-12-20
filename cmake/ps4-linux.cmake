@@ -190,6 +190,14 @@ function(add_pkg project pkgdir title-id title version)
     if(DEFINED PKG_CONTENT_VERSION)
         set(vercont "${PKG_CONTENT_VERSION}")   # fixed by the project (see CMakeLists.txt)
     endif()
+    # NEXT3: title IDs are four capital letters and five digits (CUSA12345). V7LB00001-5 (a digit in the prefix) did
+    # not install on the console while VGPU00001 from the same stick did: the likely cause, so it is refused here
+    if(NOT "${title-id}" MATCHES "^[A-Z][A-Z][A-Z][A-Z][0-9][0-9][0-9][0-9][0-9]$")
+        message(FATAL_ERROR "title ID '${title-id}': must be four capital letters and five digits (like CUSA12345)")
+    endif()
+    if(NOT "${vercont}" MATCHES "^[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]$")
+        message(FATAL_ERROR "content version '${vercont}': must be seven digits or capital letters")
+    endif()
     set(content_id "IV0001-${title-id}_00-${title-id}${vercont}")
     # export pkg name for end user
     set(PKG_OUT_NAME "${content_id}.pkg" CACHE STRING "ps4 pkg name" FORCE)

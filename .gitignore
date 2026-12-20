@@ -113,3 +113,16 @@ diagnostics-input/
 /tests/v7-*/*.md
 !/tests/v7-*/README.md
 /tests/*/evidence/*.png
+# 1.1.0: Smart Audio Matching stays private until its patent review. Release packages never compile it
+# (CMake V7_SMART_AUDIO=OFF; tests/v7-ng25/verify_release.py checks), and its own files are never published:
+/src/sync/
+/src/player/smart_audio.h
+/src/player/smart_audio.cpp
+/src/player/audio_match_job.h
+/src/player/audio_match_job.cpp
+/src/screens/console_audio_validation.h
+/src/screens/console_audio_validation.cpp
+/tests/host/test_sync.cpp
+/tests/host/test_sync_validation.cpp
+/tests/next1fix1/dubswitch.cpp
+/tests/next1fix1/check_dub_switch.sh

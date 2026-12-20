@@ -16,6 +16,8 @@
 #include "../../src/player/enhance/presets.h"
 #include "../../src/player/enhance/refresh.h"
 #include "../../src/player/enhance/restoration.h"
+#include "../../src/player/enhance/select_budget.h"
+#include "../../src/player/enhance/session.h"
 #include "../../src/storage/settings_store.h"
 
 using namespace enhance;
@@ -644,6 +646,9 @@ TEST(enhance_interpolation_takes_the_short_movement_of_a_pattern) {
             const double error = patternError(1280, 720, c.move, c.moveY, scene, q, 0, 100, 60, 1180, 660,
                                                        &repeat);
             CHECK(error < 2.0 && error < repeat);
+            if (!(error < 2.0 && error < repeat))
+                fprintf(stderr, "  pattern %d repeat %.0f move %.0f,%.0f quality %d: error %.2f (repeating %.2f)\n", c.kind,
+                        c.repeat, c.move, c.moveY, (int) q, error, repeat);
         }
     }
 }
@@ -1154,6 +1159,67 @@ TEST(enhance_interpolation_takes_every_allowed_size) {
     }
 }
 
+// NATIVE5 Picture Restoration Auto: not for a source it does not suit, and the first thing to give way when pictures
+// are missed or late; Always (NATIVE4's On, and every Validation step) never gives way
+TEST(enhance_restoration_auto_follows_source_and_capacity) {
+    Control &c = Control::get();
+    bool bypass = false;
+    double hz = 0, t = 100;
+    c.setSettings(make(Picture::Restoration, Smooth::Fixed60));
+    c.setRestorableSource(true);
+    c.newVideo();
+    CHECK(c.active(bypass, hz, t).settings.restore);
+    c.setRestorableSource(false);   // 4K, 10-bit, HDR
+    CHECK(!c.active(bypass, hz, t).settings.restore && c.active(bypass, hz, t).settings.smooth == Smooth::Fixed60);
+    CHECK(!c.stats().restoreSource && !c.stats().restoreYielded);
+    c.setRestorableSource(true);
+    CHECK(c.active(bypass, hz, t).settings.restore);
+    // two misses: still on; the third within the window: it gives way (the smoothing stays)
+    c.update([](Stats &st) { st.liveMisses += 2; });
+    t += 0.5;
+    CHECK(c.active(bypass, hz, t).settings.restore);
+    c.update([](Stats &st) { st.lateReplaced += 1; });
+    const Rung yielded = c.active(bypass, hz, t);
+    CHECK(!yielded.settings.restore && yielded.settings.smooth == Smooth::Fixed60);
+    CHECK(c.stats().restoreYielded && c.stats().restoreYields == 1 && c.stats().restoreSource);
+    t += Control::YIELD_FIRST - 1;
+    CHECK(!c.active(bypass, hz, t).settings.restore);   // for a while (Control::YIELD_FIRST s)
+    t += 2;
+    CHECK(c.active(bypass, hz, t).settings.restore && !c.stats().restoreYielded);   // then tried again
+    // misses spread more thinly than YIELD_MISSES in YIELD_WINDOW s never make it give way
+    for (int k = 0; k < 10; k++) {
+        c.update([](Stats &st) { st.liveMisses += 1; });
+        t += Control::YIELD_WINDOW + 0.1;
+        CHECK(c.active(bypass, hz, t).settings.restore);
+    }
+    // the next time it gives way twice as long
+    c.update([](Stats &st) { st.dropsAfterWait += 3; });
+    t += 0.1;
+    CHECK(!c.active(bypass, hz, t).settings.restore && c.stats().restoreYields == 2);
+    t += Control::YIELD_FIRST * 2 - 1;
+    CHECK(!c.active(bypass, hz, t).settings.restore);
+    t += 1.5;
+    CHECK(c.active(bypass, hz, t).settings.restore);
+    // no time: no capacity rule
+    c.update([](Stats &st) { st.liveMisses += 9; });
+    CHECK(c.active(bypass, hz, -1).settings.restore && !c.stats().restoreYielded);
+    c.update([](Stats &st) { st.liveMisses += 9; });
+    t += 0.1;
+    CHECK(!c.active(bypass, hz, t).settings.restore);
+    // Always: restored all the same
+    c.setSettings(make(Picture::Always, Smooth::Fixed60));
+    CHECK(c.active(bypass, hz, t).settings.restore && !c.stats().restoreYielded);
+    c.setRestorableSource(false);
+    CHECK(c.active(bypass, hz, t).settings.restore);
+    // a new video tries Auto again
+    c.setSettings(make(Picture::Restoration, Smooth::Off));
+    c.setRestorableSource(true);
+    c.newVideo();
+    CHECK(c.active(bypass, hz, t).settings.restore && c.stats().restoreYields == 0);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
 TEST(enhance_presets_and_stored_values) {
     CHECK(!make(Picture::Original, Smooth::Off).any());
     CHECK(make(Picture::Original, Smooth::Fixed60).any() && !make(Picture::Original, Smooth::Fixed60).restore);
@@ -1175,7 +1241,25 @@ TEST(enhance_presets_and_stored_values) {
     CHECK(smoothFromLegacy(2, Smooth::Off) == Smooth::Fixed60);      // Match Screen: the same pictures on the console
     CHECK(smoothFromLegacy(7, Smooth::Fixed50) == Smooth::Fixed50 && smoothFromLegacy(-1, Smooth::Off) == Smooth::Off);
     CHECK(smoothLegacy(Smooth::Off) == 0 && smoothLegacy(Smooth::Fixed60) == 1 && smoothLegacy(Smooth::Fixed50) == 1);
-    CHECK(clampPicture(1) == Picture::Restoration && PICTURES == 2);
+    // NATIVE5: Off, Auto, Always (1 was NATIVE4's On, measured and automatic: Auto)
+    CHECK(clampPicture(1) == Picture::Restoration && clampPicture(2) == Picture::Always && PICTURES == 3);
+    CHECK(!make(Picture::Restoration, Smooth::Off).restoreAlways);
+    CHECK(make(Picture::Always, Smooth::Off).restore && make(Picture::Always, Smooth::Off).restoreAlways);
+    CHECK(std::string(pictureKey(Picture::Restoration)) == "enhance.picture.auto"
+          && std::string(pictureKey(Picture::Always)) == "enhance.picture.always"
+          && std::string(pictureDescKey(Picture::Always)) == "enhance.picture.always_desc");
+    for (Picture p: PICTURE_ORDER) {
+        Picture back = Picture::Original;
+        CHECK(pictureFromId(pictureId(p), back) && back == p);
+    }
+    {
+        Picture untouched = Picture::Always;
+        CHECK(!pictureFromId("on", untouched) && !pictureFromId("", untouched) && untouched == Picture::Always);
+    }
+    // Auto's sources: at most 1920x1088, 8 bits, SDR
+    CHECK(restorable(1920, 1080, 8, false) && restorable(1920, 1088, 8, false) && restorable(720, 576, 8, false));
+    CHECK(!restorable(3840, 2160, 8, false) && !restorable(2048, 858, 8, false) && !restorable(1920, 1080, 10, false));
+    CHECK(!restorable(1920, 1080, 8, true) && !restorable(0, 0, 8, false));
     for (int bad: {-1, 3, 5, 99}) {
         CHECK(clampPicture(bad) == Picture::Original && clampSmooth(bad) == Smooth::Off);
     }
@@ -1196,6 +1280,21 @@ TEST(enhance_presets_and_stored_values) {
         CHECK(back.deserialize(chosen.serialize(), &error) && back.get().pictureRestoration == 1);
         CHECK(back.deserialize("{\"version\": 1, \"pictureRestoration\": false, \"videoPicture\": 2}", &error)
               && back.get().pictureRestoration == 0);   // the new key wins
+        // NATIVE5: "pictureMode" by name, and the true / false older builds read (Always is their On)
+        for (int m = 0; m < PICTURES; m++) {
+            SettingsStore mode(""), again("");
+            mode.get().pictureRestoration = m;
+            const std::string text = mode.serialize();
+            CHECK(text.find(std::string("\"pictureMode\": \"") + pictureId((Picture) m) + "\"") != std::string::npos);
+            CHECK(text.find(m == 0 ? "\"pictureRestoration\": false" : "\"pictureRestoration\": true") != std::string::npos);
+            CHECK(again.deserialize(text, &error) && again.get().pictureRestoration == m);
+        }
+        CHECK(back.deserialize("{\"version\": 2, \"pictureRestoration\": true}", &error)
+              && back.get().pictureRestoration == 1);   // NATIVE4's On -> Auto
+        CHECK(back.deserialize("{\"version\": 2, \"pictureRestoration\": true, \"pictureMode\": \"always\"}", &error)
+              && back.get().pictureRestoration == 2);
+        CHECK(back.deserialize("{\"version\": 2, \"pictureRestoration\": true, \"pictureMode\": \"bright\"}", &error)
+              && back.get().pictureRestoration == 1);   // an unknown name: the true / false
     }
     // NG26-FIX2: the target is stored by name ("motionTarget"); NG15-NG26's number is taken over (Match screen and
     // 60 FPS -> 60 FPS, 0 -> Off) and still written, so an older build reads 60 FPS / Off; everything else stays
@@ -1208,7 +1307,8 @@ TEST(enhance_presets_and_stored_values) {
                                      + ", \"pictureRestoration\": true, \"retryOnStall\": false, \"language\": \"tr\"}";
             CHECK(older.deserialize(file, &error));
             CHECK(clampSmooth(older.get().motionSmoothing) == l.second);
-            CHECK(older.get().pictureRestoration == 1 && !older.get().retryOnStall);   // unrelated settings kept
+            // unrelated settings kept (NATIVE6: retryOnStall is fixed on, an older "false" is not read)
+            CHECK(older.get().pictureRestoration == 1 && older.get().retryOnStall && older.get().language == "tr");
             SettingsStore back("");
             CHECK(back.deserialize(older.serialize(), &error) && back.get().motionSmoothing == older.get().motionSmoothing);
         }
@@ -1413,4 +1513,594 @@ TEST(enhance_targets_maintain_rate_and_distinct_timestamps) {
         const auto frames = instants(timestamp(i), timestamp(i + 1), Smooth::Fixed60, ntsc, grid, 30.02);
         CHECK(frames.size() == 2 && frames[0].phase == 0 && frames[1].phase == 0.5);
     }
+}
+
+// NATIVE5-FIX1: the motion engine steps down to NATIVE4's when pictures are missed or the graphics processor's drawing
+// nears its own guard, and comes back to Selection when the load is normal again (later and later if it keeps
+// stepping down); never with smoothing off, never without the time, and every video starts with Selection
+TEST(enhance_motion_engine_steps_down_and_back) {
+    struct Busy : PictureMaker {
+        double load = 0;
+        Made paint(const PaintJob &, const Stop *, int &) override { return Made::No; }
+        double pressure() const override { return load; }
+    } busy;
+    Control &c = Control::get();
+    const bool selectionWas = selectionEngine();
+    setSelectionEngine(true);
+    setFix3Budget(true);   // NATIVE5-FIX4: Selection on every film pair (as NATIVE5-FIX1 to FIX3): the step-down rule
+    c.setMaker(&busy);
+    bool bypass = false;
+    double hz = 0, t = 500;
+    EngineStep why = EngineStep::None;
+    uint64_t steps = 0;
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    c.newVideo();
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 0);
+    // two misses: Selection; the third within ENGINE_WINDOW s: NATIVE4's engine
+    c.update([](Stats &st) { st.lateReplaced += 2; });
+    t += 0.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    c.update([](Stats &st) { st.liveMisses += 1; });
+    t += 0.5;
+    const Rung r = c.active(bypass, hz, t, selectionEngine());
+    CHECK(r.settings.smooth == Smooth::Fixed60);   // the smoothing itself goes on
+    CHECK(c.lightMotion(why, steps) && why == EngineStep::Missed && steps == 1);
+    CHECK(c.stats().motionLight && c.stats().motionLightLeft > Control::ENGINE_FIRST - 0.01);
+    // for ENGINE_FIRST s, then back when nothing was missed for a window and the drawing is light
+    t += Control::ENGINE_FIRST - 1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));
+    t += 1.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 1);
+    // the drawing nearing its guard (before the guard stops it for the whole video)
+    busy.load = Control::ENGINE_PRESSURE - 0.01;
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    busy.load = Control::ENGINE_PRESSURE;
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps) && why == EngineStep::Drawing && steps == 2);
+    // stepped down soon after coming back: twice as long; still busy then: it looks again every ENGINE_LOOK s
+    t += 2 * Control::ENGINE_FIRST - 0.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));
+    t += 1;
+    busy.load = Control::ENGINE_CALM;   // not below ENGINE_CALM: stays
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));
+    busy.load = Control::ENGINE_CALM - 0.01;
+    t += Control::ENGINE_LOOK / 2;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));   // looks again only after ENGINE_LOOK s
+    t += Control::ENGINE_LOOK;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    // a miss within the last window keeps it down although the drawing is calm
+    busy.load = 0;
+    c.update([](Stats &st) { st.dropsAfterWait += 3; });
+    t += Control::ENGINE_SETTLE + 1;   // long after coming back: the first wait again
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps) && steps == 3 && c.stats().motionLightLeft > Control::ENGINE_FIRST - 0.01
+          && c.stats().motionLightLeft < Control::ENGINE_FIRST + 0.01);
+    t += Control::ENGINE_FIRST - 0.5;
+    c.update([](Stats &st) { st.liveMisses += 1; });
+    c.active(bypass, hz, t, selectionEngine());
+    t += 1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));
+    t += Control::ENGINE_WINDOW + Control::ENGINE_LOOK;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 3);
+    // the longest wait is ENGINE_LONGEST s
+    for (int k = 0; k < 8; k++) {
+        busy.load = 1;
+        t += 0.1;
+        c.active(bypass, hz, t, selectionEngine());
+        CHECK(c.lightMotion(why, steps));
+        CHECK(c.stats().motionLightLeft <= Control::ENGINE_LONGEST + 0.01);
+        busy.load = 0;
+        t += c.stats().motionLightLeft + 0.1;
+        c.active(bypass, hz, t, selectionEngine());
+        CHECK(!c.lightMotion(why, steps));
+    }
+    // no time, smoothing off, the classic engine: never
+    busy.load = 1;
+    c.active(bypass, hz, -1, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    c.setSettings(make(Picture::Restoration, Smooth::Off));
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    setSelectionEngine(false);
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    setSelectionEngine(true);
+    // a capture step holds Selection (its copies slow it): never down while held, as before when let go
+    c.holdSelection(true);
+    c.update([](Stats &st) { st.liveMisses += 5; });
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps));
+    c.holdSelection(false);
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps));   // busy.load is still 1
+    // a new video starts with Selection and counts again
+    c.newVideo();
+    busy.load = 0;
+    t += 0.1;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 0);
+    c.setMaker(nullptr);
+    setFix3Budget(false);
+    setSelectionEngine(selectionWas);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE5-FIX2: while the picture maker still makes its first checks, what is missed starts no step down (it is still
+// counted); after them the rule is NATIVE5-FIX1's. Offline picture quality (capture steps) is a switch of its own.
+TEST(enhance_motion_engine_ignores_the_first_checks) {
+    struct Checking : PictureMaker {
+        bool first = true;
+        double load = 0;
+        Made paint(const PaintJob &, const Stop *, int &) override { return Made::No; }
+        double pressure() const override { return load; }
+        bool checking() const override { return first; }
+    } maker;
+    Control &c = Control::get();
+    const bool selectionWas = selectionEngine();
+    setSelectionEngine(true);
+    setFix3Budget(true);   // NATIVE5-FIX4: Selection on every film pair (as NATIVE5-FIX1 to FIX3): the step-down rule
+    c.setMaker(&maker);
+    bool bypass = false;
+    double hz = 0, t = 900;
+    EngineStep why = EngineStep::None;
+    uint64_t steps = 0;
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    c.newVideo();
+    c.active(bypass, hz, t, selectionEngine());
+    // missed and the drawing loaded during the checks: Selection stays, and the misses stay counted
+    c.update([](Stats &st) { st.lateReplaced += 10; });
+    maker.load = 1;
+    t += 0.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 0 && c.stats().lateReplaced == 10);
+    // the checks end: those earlier misses start no window, new ones do (pressure too)
+    maker.first = false;
+    maker.load = 0;
+    t += 0.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(!c.lightMotion(why, steps) && steps == 0);
+    c.update([](Stats &st) { st.lateReplaced += 3; });
+    t += 0.5;
+    c.active(bypass, hz, t, selectionEngine());
+    CHECK(c.lightMotion(why, steps) && why == EngineStep::Missed && steps == 1);
+    // offline picture quality: off by default, kept until set again
+    CHECK(!c.offline());
+    c.setOfflineQuality(true);
+    CHECK(c.offline());
+    c.newVideo();
+    CHECK(c.offline());
+    c.setOfflineQuality(false);
+    CHECK(!c.offline());
+    c.setMaker(nullptr);
+    setFix3Budget(false);
+    setSelectionEngine(selectionWas);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE5-FIX3: the per-pair engine choice cannot lock Selection out. FIX2's console run: the first pairs ran cold
+// (81 ms), every later pair looked too late and the estimate never came down (play-motion-real 0.5 % Selection).
+TEST(enhance_select_budget_probes_out_of_a_stale_estimate) {
+    using C = SelectBudget::Choice;
+    SelectBudget b;
+    CHECK(b.choose(0.060, 0) == C::Selection);   // nothing known yet
+    for (int i = 0; i < 7; i++) b.done(0.081, 0.100, false, false);   // cold pairs
+    CHECK(b.estimate() > 0.081);
+    // a 60 ms lead: too short for the estimate; one probe, then NATIVE4 until the next probe's time
+    CHECK(b.choose(0.060, 10.0) == C::Probe);
+    CHECK(b.choose(0.060, 10.1) == C::Light);
+    CHECK(b.probeCount() == 1);
+    b.done(0.045, 0.060, true, false);   // the probe was quick: the stale mean is replaced at once
+    CHECK(std::fabs(b.meanSeconds() - 0.045) < 1e-9 && b.failedProbes() == 0);
+    // its deviation is still large, so more probes come (each in time) and the estimate settles below the lead
+    double t = 11.0;
+    int selection = 0;
+    for (int i = 0; i < 200; i++, t += 0.25) {
+        const C c = b.choose(0.060, t);
+        if (c == C::Selection) selection++;
+        if (c != C::Light) b.done(0.045, 0.060, c == C::Probe, false);
+    }
+    CHECK(b.estimate() < 0.060 && selection > 150);
+}
+
+TEST(enhance_select_budget_backs_off_and_ignores_the_warm_up) {
+    using C = SelectBudget::Choice;
+    SelectBudget b;
+    for (int i = 0; i < 8; i++) b.done(0.200, 0.250, false, true);   // the warm-up: not counted
+    CHECK(b.choose(0.050, 0) == C::Selection && b.estimate() == 0);
+    for (int i = 0; i < 8; i++) b.done(0.090, 0.100, false, false);
+    // a real overload: every probe is late, and the wait between probes doubles up to PROBE_LONGEST
+    double t = 100;
+    std::vector<double> at;
+    for (int i = 0; i < 4000 && at.size() < 9; i++, t += 0.05) {
+        const C c = b.choose(0.040, t);
+        CHECK(c != C::Selection);
+        if (c == C::Probe) {
+            at.push_back(t);
+            b.done(0.090, 0.040, true, false);
+        }
+    }
+    CHECK(at.size() == 9 && b.failedProbes() == 9);
+    CHECK(std::fabs(at[1] - at[0] - 1) < 0.06 && std::fabs(at[2] - at[1] - 2) < 0.06 && std::fabs(at[3] - at[2] - 4) < 0.06);
+    CHECK(std::fabs(at[7] - at[6] - 32) < 0.06 && std::fabs(at[8] - at[7] - 32) < 0.06);
+    // a mean that is under the lead but a spread that is not: the pair goes to NATIVE4 (on time first)
+    SelectBudget s;
+    for (int i = 0; i < 40; i++) s.done(i % 2 ? 0.030 : 0.070, 0.1, false, false);
+    CHECK(s.meanSeconds() < 0.060 && s.estimate() > 0.060 && s.choose(0.060, 0) == C::Probe
+          && s.choose(0.060, 0.1) == C::Light);
+    s.probeAbandoned();   // a probe that made nothing frees the next one at its time
+    CHECK(s.choose(0.060, 1.0) == C::Probe);
+}
+
+// NATIVE5-FIX3 / FIX4: a source larger than 1080p whose pictures are still missed with NATIVE4's engine plays at its
+// own rate, since NATIVE5-FIX4 for the rest of the video (FIX3 came back after 20 s and missed again); smaller sources
+// never give way; nothing counts in the grace after the first picture
+TEST(enhance_large_source_smoothing_gives_way) {
+    Control &c = Control::get();
+    const bool selectionWas = selectionEngine();
+    setSelectionEngine(true);
+    bool bypass = false;
+    double hz = 0, t = 500;
+    uint64_t yields = 0;
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    c.setLargeSmoothing(true);
+    c.newVideo();
+    c.setLargeSource(false);
+    c.firstPicture(t, 0, false);
+    t += SelectGate::GRACE + 0.1;
+    c.active(bypass, hz, t, true);
+    for (int i = 0; i < 4; i++) {   // 1080p: steps down, never gives way
+        c.update([](Stats &st) { st.lateReplaced += 3; });
+        t += 0.5;
+        CHECK(c.active(bypass, hz, t, true).settings.smooth == Smooth::Fixed60);
+    }
+    CHECK(!c.motionYielding(yields) && yields == 0);
+    c.newVideo();
+    c.setLargeSource(true);
+    c.firstPicture(t, 0, false);
+    // the grace: what is missed then changes nothing (and is counted apart)
+    c.update([](Stats &st) { st.lateReplaced += 9; st.repeated += 9; });
+    CHECK(c.active(bypass, hz, t += 1, true).settings.smooth == Smooth::Fixed60);
+    EngineStep why = EngineStep::None;
+    uint64_t steps = 0;
+    CHECK(!c.lightMotion(why, steps) && !c.motionYielding(yields) && c.stats().graceMisses == 9);
+    t += SelectGate::GRACE;
+    c.active(bypass, hz, t, true);
+    // NATIVE5-FIX4: the film gate never admits Selection for a source larger than 1080p, so NATIVE4's engine makes
+    // the pairs: missed pictures after the grace make it give way at once
+    CHECK(!c.selectGate().selecting() && c.selectGate().reason() == SelectGate::Why::Large);
+    c.update([](Stats &st) { st.lateReplaced += 3; });
+    CHECK(c.active(bypass, hz, t += 0.5, true).settings.smooth == Smooth::Off);   // missed: gives way
+    CHECK(c.motionYielding(yields) && yields == 1 && c.stats().motionYields == 1 && c.stats().yieldsMissed == 1);
+    CHECK(c.stats().largeFellBack && c.largeOriginalNow());
+    // for the rest of the video: no coming back
+    CHECK(c.active(bypass, hz, t += 500, true).settings.smooth == Smooth::Off && c.stats().motionYields == 1);
+    c.newVideo();   // the next video starts with smoothing again
+    CHECK(!c.stats().largeFellBack && !c.largeOriginalNow());
+    // the classic engine (no Selection) gives way at the first misses after the grace; offline quality never
+    c.firstPicture(t, 0, false);
+    c.active(bypass, hz, t += SelectGate::GRACE + 0.1, false);
+    c.update([](Stats &st) { st.lateReplaced += 3; });
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Off);
+    c.newVideo();
+    c.setOfflineQuality(true);
+    c.firstPicture(t, 0, false);
+    c.active(bypass, hz, t += SelectGate::GRACE + 0.1, false);
+    c.update([](Stats &st) { st.lateReplaced += 3; });
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Fixed60);
+    c.setOfflineQuality(false);
+    c.setLargeSource(false);
+    setSelectionEngine(selectionWas);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE5-FIX4: 4K's smoothing also goes back to Original when mpv keeps dropping pictures (FIX3's console run: 1698
+// drops, 0 missed, the guard never fired) or the film plays slower than real time; not in the grace
+TEST(enhance_large_source_gives_way_on_drops_and_slow_playback) {
+    Control &c = Control::get();
+    bool bypass = false;
+    double hz = 0, t = 900;
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    c.setLargeSmoothing(true);
+    c.newVideo();
+    c.setLargeSource(true);
+    c.firstPicture(t, 0, false);
+    c.update([](Stats &st) { st.drops += 20; });   // the start's drops: in the grace
+    c.noteRealtime(0.5, t + 1);
+    CHECK(c.active(bypass, hz, t += 1, false).settings.smooth == Smooth::Fixed60);
+    t += SelectGate::GRACE;
+    c.active(bypass, hz, t, false);
+    c.update([](Stats &st) { st.drops += 2; });   // two drops in the window: not yet
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Fixed60);
+    c.update([](Stats &st) { st.drops += 1; });
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Off);
+    CHECK(c.stats().yieldsDrops == 1 && c.stats().yieldsMissed == 0 && c.stats().largeFellBack);
+    // slower than real time (a 5 s window under 0.97) after the grace
+    c.newVideo();
+    c.setLargeSource(true);
+    c.firstPicture(t, 0, false);
+    t += SelectGate::GRACE + 0.1;
+    c.active(bypass, hz, t, false);
+    c.noteRealtime(0.99, t);
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Fixed60);
+    c.noteRealtime(0.90, t);
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Off && c.stats().yieldsSlow == 1);
+    // a 1080p source never
+    c.newVideo();
+    c.setLargeSource(false);
+    c.firstPicture(t, 0, false);
+    t += SelectGate::GRACE + 0.1;
+    c.active(bypass, hz, t, false);
+    c.update([](Stats &st) { st.drops += 50; });
+    c.noteRealtime(0.5, t);
+    CHECK(c.active(bypass, hz, t += 0.5, false).settings.smooth == Smooth::Fixed60 && !c.stats().largeFellBack);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE5-FIX4: motion smoothing for 4K is off by default on the native path: a source larger than 1080p plays at its
+// own rate (smoothing asked: Off, counted as largeOriginal); allowed, it smooths; 1080p is never affected
+TEST(enhance_large_source_original_unless_allowed) {
+    Control &c = Control::get();
+    bool bypass = false;
+    double hz = 0, t = 1300;
+    c.setSettings(make(Picture::Original, Smooth::Fixed60));
+    c.setLargeSmoothing(false);
+    c.newVideo();
+    c.setLargeSource(true);
+    CHECK(c.largeOriginalNow() && c.stats().largeOriginal);
+    CHECK(c.active(bypass, hz, t, true).settings.smooth == Smooth::Off && c.stats().largeOriginal);
+    CHECK(c.stats().motionYields == 0);   // not a give-way: the setting
+    c.setLargeSource(false);
+    CHECK(!c.largeOriginalNow() && c.active(bypass, hz, t += 1, true).settings.smooth == Smooth::Fixed60);
+    CHECK(!c.stats().largeOriginal);
+    c.setLargeSource(true);
+    c.setLargeSmoothing(true);
+    CHECK(!c.largeOriginalNow() && c.active(bypass, hz, t += 1, true).settings.smooth == Smooth::Fixed60);
+    // Off asked: nothing to report
+    c.setLargeSmoothing(false);
+    c.setSettings(make(Picture::Original, Smooth::Off));
+    c.active(bypass, hz, t += 1, true);
+    CHECK(!c.stats().largeOriginal);
+    c.setLargeSmoothing(true);
+    c.setLargeSource(false);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE6 (owner's 4K policy of 2026-12-19): a source larger than 1080p is neither smoothed nor restored in the
+// product; Picture Restoration Always included (the player then asks for no filter: Playback::processing). Allowed
+// (Validation's engineering steps only), it is smoothed and restored as before
+TEST(enhance_large_source_never_restored_native6) {
+    Control &c = Control::get();
+    bool bypass = false;
+    double hz = 0, t = 2300;
+    c.setSettings(make(Picture::Always, Smooth::Off));   // restoration alone, Always
+    c.setLargeSmoothing(false);
+    c.newVideo();
+    c.setLargeSource(true);
+    CHECK(c.largeOriginalNow() && c.stats().largeOriginal);
+    const enhance::Settings a = c.active(bypass, hz, t, true).settings;
+    CHECK(!a.restore && a.smooth == Smooth::Off && c.stats().largeOriginal);
+    // everything asked: nothing done
+    c.setSettings(make(Picture::Always, Smooth::Fixed60));
+    const enhance::Settings all = c.active(bypass, hz, t += 1, true).settings;
+    CHECK(!all.restore && all.smooth == Smooth::Off);
+    // a 1080p source keeps both
+    c.setLargeSource(false);
+    const enhance::Settings hd = c.active(bypass, hz, t += 1, true).settings;
+    CHECK(hd.restore && hd.smooth == Smooth::Fixed60 && !c.largeOriginalNow());
+    // engineering (allowed): restored and smoothed
+    c.setLargeSource(true);
+    c.setLargeSmoothing(true);
+    const enhance::Settings eng = c.active(bypass, hz, t += 1, true).settings;
+    CHECK(eng.restore && eng.smooth == Smooth::Fixed60 && !c.largeOriginalNow());
+    // nothing asked: nothing to report
+    c.setLargeSmoothing(false);
+    c.setSettings(make(Picture::Original, Smooth::Off));
+    c.active(bypass, hz, t += 1, true);
+    CHECK(!c.stats().largeOriginal);
+    c.setLargeSmoothing(true);
+    c.setLargeSource(false);
+    c.setSettings(enhance::Settings());
+    c.newVideo();
+}
+
+// NATIVE6: a restored film's lookahead is four groups deeper than the pool's threads (restore-60's misses were inputs
+// held back by the room: NATIVE5-FIX6's console), smoothing alone two; Validation's A/B gives back NATIVE5-FIX5's
+TEST(enhance_film_room_native6) {
+    CHECK(!fix5Lookahead());
+    CHECK(filmRoom(5, true) == 9 && filmRoom(5, false) == 7 && filmRoom(1, true) == 5);
+    setFix5Lookahead(true);
+    CHECK(filmRoom(5, true) == 7 && filmRoom(5, false) == 7);
+    setFix5Lookahead(false);
+    CHECK(filmRoom(5, true) == 9);
+}
+
+namespace {
+    // a film's pairs through the gate: `lead` and `took` in pair periods (one period = 1/24 s), Selection's time when
+    // it makes them; returns how many pairs Selection made
+    int gateRun(SelectGate &g, double &t, int pairs, double leadPeriods, double selectionTook, double native4Took) {
+        const double period = 1.0 / 24;
+        int selection = 0;
+        for (int i = 0; i < pairs; i++, t += period) {
+            const double lead = leadPeriods * period;
+            const bool sel = g.choose(t, lead, period);
+            selection += sel;
+            g.done(t, sel ? selectionTook : native4Took, lead, period, sel, false);
+        }
+        return selection;
+    }
+}
+
+// NATIVE5-FIX4: the film gate. NATIVE4's engine in the grace after the first picture; Selection only for a source it
+// keeps up with (800p25 at most, no restoration, not larger than 1080p) and a queue with room; early back to NATIVE4
+// on too little slack; back to Selection once; a second step back keeps NATIVE4 for the video. No probes.
+TEST(enhance_select_gate_admits_by_prior_and_queue) {
+    using S = SelectGate::State;
+    using W = SelectGate::Why;
+    const double rate800p24 = 1920.0 * 800 * 24, rate1080p30 = 1920.0 * 1080 * 30;
+    double t = 0;
+    {   // 800p24, a deep queue: Selection after the grace
+        SelectGate g;
+        g.restart(t, {rate800p24, false, false});
+        CHECK(gateRun(g, t, 24, 6, 0.030, 0.012) == 0 && g.current() == S::Grace);   // 1 s: all NATIVE4
+        gateRun(g, t, 60, 6, 0.030, 0.012);
+        CHECK(g.current() == S::Selection && g.reason() == W::Admitted && g.admissions() == 1);
+        CHECK(gateRun(g, t, 240, 6, 0.030, 0.012) == 240 && g.demotions() == 0);
+    }
+    {   // 1080p30 (FIX3's play-motion-real): never admitted, whatever the queue
+        SelectGate g;
+        g.restart(t, {rate1080p30, false, false});
+        CHECK(gateRun(g, t, 400, 6, 0.044, 0.012) == 0 && g.current() == S::Native4 && g.reason() == W::PixelRate);
+    }
+    {   // restoration on (play-motion-real-all, play-film-all, play-restore-60), and a 4K source: never
+        SelectGate g;
+        g.restart(t, {rate800p24, true, false});
+        CHECK(gateRun(g, t, 400, 6, 0.030, 0.012) == 0 && g.reason() == W::Restoration);
+        SelectGate k;
+        k.restart(t, {rate800p24, false, true});
+        CHECK(gateRun(k, t, 400, 6, 0.030, 0.012) == 0 && k.reason() == W::Large);
+    }
+    {   // a shallow queue in the grace: not admitted
+        SelectGate g;
+        g.restart(t, {rate800p24, false, false});
+        CHECK(gateRun(g, t, 400, 1.2, 0.030, 0.012) == 0 && g.reason() == W::Queue);
+    }
+    {   // a slow start (fewer than GRACE_PAIRS measured): still NATIVE4, still in its grace
+        SelectGate g;
+        g.restart(t, {rate800p24, false, false});
+        g.choose(t + SelectGate::GRACE + 1, 0.2, 1.0 / 24);
+        CHECK(g.current() == S::Grace && !g.selecting());
+    }
+    {   // the start's first pairs short of room (the pipeline filling), then a deep queue: admitted once the last
+        // GRACE_PAIRS pairs in a row had room
+        SelectGate g;
+        g.restart(t, {rate800p24, false, false});
+        gateRun(g, t, 80, 0.8, 0.030, 0.012);   // 3.3 s with little room
+        CHECK(g.current() == S::Grace);
+        gateRun(g, t, 7, 6, 0.030, 0.012);
+        CHECK(g.current() == S::Grace);
+        gateRun(g, t, 2, 6, 0.030, 0.012);
+        CHECK(g.selecting() && g.reason() == W::Admitted);
+    }
+}
+
+TEST(enhance_select_gate_demotes_early_and_does_not_swing) {
+    using S = SelectGate::State;
+    using W = SelectGate::Why;
+    const double period = 1.0 / 24, rate = 1920.0 * 800 * 24;
+    double t = 0;
+    SelectGate g;
+    g.restart(t, {rate, false, false});
+    gateRun(g, t, 100, 6, 0.030, 0.012);
+    CHECK(g.selecting());
+    // Selection's time grows (a heavy scene) until a pair finishes with less than DEMOTE_SLACK periods to spare:
+    // NATIVE4 at once, before any picture is late
+    g.done(t, 6 * period - 0.2 * period, 6 * period, period, true, false);
+    CHECK(g.current() == S::Held && g.reason() == W::Slack && g.demotions() == 1);
+    // held: NATIVE4's pairs with a deep queue for HOLD s: Selection once more
+    CHECK(gateRun(g, t, (int) (SelectGate::HOLD * 24) - 5, 6, 0.030, 0.012) == 0);
+    gateRun(g, t, 60, 6, 0.030, 0.012);
+    CHECK(g.selecting() && g.reason() == W::Promoted && g.admissions() == 2);
+    // the queue runs short (two pairs in a row with less lead than Selection's time and half a period): NATIVE4 for
+    // the rest of the video
+    g.choose(t, 0.031, period);
+    CHECK(g.selecting());
+    g.choose(t + period, 0.031, period);
+    CHECK(g.current() == S::Native4 && g.reason() == W::Video && g.demotions() == 2);
+    CHECK(gateRun(g, t, 2000, 12, 0.010, 0.010) == 0);
+    // a seek keeps that decision; a new video (reset) does not
+    g.restart(t, {rate, false, false});
+    CHECK(g.current() == S::Native4);
+    g.reset();
+    g.restart(t, {rate, false, false});
+    CHECK(g.current() == S::Grace);
+    // a step down of the engine (Control) or a miss while Selection runs: back to NATIVE4 as well
+    gateRun(g, t, 100, 6, 0.030, 0.012);
+    CHECK(g.selecting());
+    g.missed(t);
+    CHECK(g.current() == S::Held);
+    // while held, a short NATIVE4 queue restarts the wait
+    double u = t;
+    gateRun(g, u, (int) (SelectGate::HOLD * 24) + 24, 1.0, 0.030, 0.012);
+    CHECK(g.current() == S::Held);
+}
+
+// NATIVE5-FIX2: two engines (two workers) analysing neighbouring pairs share the picture between them: the later one
+// finds it built (Selection's source cache), and the results are those of an engine that built everything itself
+TEST(enhance_selection_shares_sources_between_workers) {
+    const int w = 320, h = 184;
+    Buffer pics[3];
+    Pyramid small[3];
+    for (int k = 0; k < 3; k++) {
+        CHECK(pics[k].resize(w, h) && small[k].resize(w, h));
+        const Image &im = pics[k].image();
+        for (int i = 0; i < 3; i++)
+            for (int y = 0; y < im.p[i].height; y++)
+                for (int x = 0; x < im.p[i].width; x++)
+                    im.p[i].row(y)[x] = (uint8_t) (i ? 128 : 16 + ((x + 3 * k) * 7 + y * 3 + ((x / 9 + y / 7) % 3) * 40) % 200);
+        const_cast<Image &>(im).key = newImageKey();   // as a session's keys
+        small[k].build(im.p[0]);
+    }
+    Effort e = effortOf(Quality::High);
+    e.select = true;
+    PairMotion one, two, alone;
+    CHECK(one.resize(w, h) && two.resize(w, h) && alone.resize(w, h));
+    uint64_t built0 = 0, shared0 = 0, built1 = 0, shared1 = 0;
+    Selection::sourceCounts(built0, shared0);
+    CHECK(one.analyse(pics[0].image(), small[0], pics[1].image(), small[1], e));
+    CHECK(one.selected() && one.selector().sharedSources() == 0);
+    CHECK(two.analyse(pics[1].image(), small[1], pics[2].image(), small[2], e));
+    CHECK(two.selected() && two.selector().sharedSources() == 1);   // picture 1: built by `one`
+    Selection::sourceCounts(built1, shared1);
+    CHECK(built1 - built0 == 3 && shared1 - shared0 == 1);
+    // the same pair with pictures that have no key: built for it alone, the same vectors and choice
+    Buffer copies[2];
+    for (int k = 0; k < 2; k++) {
+        CHECK(copies[k].resize(w, h));
+        copies[k].copyFrom(pics[k + 1].image());
+        const_cast<Image &>(copies[k].image()).key = 0;
+    }
+    CHECK(alone.analyse(copies[0].image(), small[1], copies[1].image(), small[2], e));
+    CHECK(alone.selected() && alone.selector().sharedSources() == 0);
+    Buffer o1, o2;
+    CHECK(o1.resize(w, h) && o2.resize(w, h));
+    const bool m1 = two.render(pics[1].image(), pics[2].image(), 0.5, o1.image());
+    const bool m2 = alone.render(copies[0].image(), copies[1].image(), 0.5, o2.image());
+    CHECK(m1 == m2);
+    if (m1 && m2) {
+        bool same = true;
+        for (int i = 0; i < 3; i++)
+            for (int y = 0; y < o1.image().p[i].height; y++)
+                same = same && memcmp(o1.image().p[i].row(y), o2.image().p[i].row(y), (size_t) o1.image().p[i].width) == 0;
+        CHECK(same);
+    }
+    const double *st = two.selector().stageSeconds();
+    double sum = 0;
+    for (int i = 0; i < Selection::STAGES; i++) {
+        CHECK(st[i] >= 0);
+        sum += st[i];
+    }
+    CHECK(sum > 0);
 }

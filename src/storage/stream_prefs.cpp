@@ -14,14 +14,21 @@ namespace {
 
 void StreamPrefs::load() {
     entries.clear();
+    legacyOrder = false;
     changed = false;
     std::string text;
+    if (fs::restoreInterruptedSave(fs::join(dir, FILE_NAME))) {
+        LOG_W("prefs", "stream choices: the save before was interrupted (V7 was closed): the previous one is used");
+    }
     if (!fs::readFile(fs::join(dir, FILE_NAME), text, MAX_FILE)) {
         return;   // none yet
     }
     if (!deserialize(text)) {
         LOG_W("prefs", "stream choices unreadable: starting empty");
         entries.clear();
+    } else if (legacyOrder) {
+        LOG_I("prefs", "stream choices: the old per-source order choice is gone (one automatic order); %zu remembered "
+                       "streams kept", entries.size());
     }
 }
 
@@ -114,6 +121,8 @@ bool StreamPrefs::deserialize(const std::string &text) {
         return false;
     }
     entries.clear();
+    // NEXT3 §12: the old per-source "Best for this console" list is not read; the next save leaves it out (only it)
+    legacyOrder = root.has("languagesIgnored");
     for (const auto &m: root["streams"].members()) {
         const json::Value &v = m.second;
         if ((m.first.compare(0, 2, "i:") != 0 && m.first.compare(0, 2, "s:") != 0) || m.first.size() > MAX_FIELD + 2
@@ -142,6 +151,6 @@ bool StreamPrefs::deserialize(const std::string &text) {
         entries[m.first] = r;
     }
     trim();
-    changed = false;
+    changed = legacyOrder;   // read as written, unless the old list has to go
     return true;
 }

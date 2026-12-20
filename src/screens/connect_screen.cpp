@@ -100,6 +100,7 @@ namespace {
         }
 
         void tick(double now) override {
+            accountTimeout(now);
             bool changed = false;
             for (auto &s: steps) {
                 if (s.state == State::Running) {
@@ -213,43 +214,56 @@ namespace {
             authenticate();
         }
 
-        // NG27-FIX1: the Stremio source: its account first (add-ons, library; app/stremio_account.h), then its add-ons
+        // NG27-FIX1: the Stremio source: its account first (add-ons, library; app/stremio_account.h), then its add-ons.
+        // NEXT4 §9: through the app's one account request (App::syncStremio), and never longer than
+        // stremiosync::START_WAIT: a slow account opens the source with the add-ons saved here (the owner's quick
+        // start), its answer is applied by the app when it comes (the next title asks the new add-ons)
         void startStremio() {
             StremioAccount &acc = app.stremio();
             acc.open(profile.id);
             acc.setSession("");
             syncNote.clear();
             if (!profile.stremioSignedIn()) {
+                app.syncStremio(stremiosync::Reason::Startup);   // only logs, once: not signed in
                 authenticate();
                 return;
             }
             setStep(0, State::Running, tr("stremio.syncing"));
-            token = acc.sync(profile.password, [this](const StremioAccount::SyncOutcome &o) {
-                StremioAccount &acc = app.stremio();
-                int added = 0;
-                int removed = 0;
-                acc.applySync(o, clockx::unixNow(), &added, &removed);
-                if (o.signedOut) {
-                    // signed out elsewhere (or the session ended): the add-ons added here still work
-                    acc.signOut(profile);
-                    app.profiles().upsert(profile, clockx::unixNow());
-                    app.profiles().save();
+            waitingForAccount = true;
+            accountDeadline = app.now() + stremiosync::START_WAIT;
+            std::weak_ptr<bool> life = alive;
+            app.syncStremio(stremiosync::Reason::Startup, [this, life](const App::StremioSyncResult &r) {
+                if (life.expired() || !waitingForAccount) {
+                    return;   // gone, or opened already with the saved add-ons (the app applied the answer)
+                }
+                waitingForAccount = false;
+                if (const Profile *now = app.profiles().find(profile.id)) {
+                    profile = *now;   // the app may have signed it out (session ended) or noted the account's e-mail
+                }
+                if (r.signedOut) {
                     syncNote = tr("stremio.session_ended");
-                } else if (o.ok) {
-                    acc.setSession(profile.password);
-                    if (!o.email.empty() && o.email != profile.username) {
-                        profile.username = o.email;
-                        app.profiles().upsert(profile, clockx::unixNow());
-                        app.profiles().save();
-                    }
-                    LOG_I("connect", "Stremio account synced: %d add-ons added, %d removed", added, removed);
                 } else {
-                    // no answer: the add-ons and library saved here (changes are sent next time)
-                    acc.setSession(profile.password);
-                    syncNote = tr("stremio.sync_failed", {o.message});
+                    app.stremio().setSession(profile.password);
+                    if (r.asked && !r.ok) {
+                        syncNote = tr("stremio.sync_failed", {r.message});   // the saved add-ons and library
+                    } else if (r.asked) {
+                        LOG_I("connect", "Stremio account synced: %d add-ons added, %d removed", r.added, r.removed);
+                    }
                 }
                 authenticate();
             });
+        }
+
+        // NEXT4 §9: the account is slow: the source opens with the saved add-ons (marked by the log)
+        void accountTimeout(double now) {
+            if (!waitingForAccount || now < accountDeadline) {
+                return;
+            }
+            waitingForAccount = false;
+            LOG_W("connect", "Stremio account: no answer in %.0f s: opening with the add-ons saved here; the account's "
+                             "answer is applied when it comes", stremiosync::START_WAIT);
+            app.stremio().setSession(profile.password);
+            authenticate();
         }
 
         void authenticate() {
@@ -460,6 +474,9 @@ namespace {
         CancelToken token;
         bool failed = false;
         std::string syncNote;
+        bool waitingForAccount = false;   // NEXT4 §9: the Stremio account's answer is awaited (START_WAIT at most)
+        double accountDeadline = 0;
+        std::shared_ptr<bool> alive = std::make_shared<bool>(true);
         bool offline = false;
         int focus = 0;
     };

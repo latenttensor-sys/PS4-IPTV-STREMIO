@@ -1,0 +1,65 @@
+# P8 §14: network shares in Local Media (a real Samba server: tests/smb, 127.0.0.1:14450; PREVIEW_SMB_SHARES)
+wait 6
+press r1 5
+wait 3
+shot 01-local-roots
+press down 1
+wait 0.5
+shot 02-nas-focused
+press x 1
+wait 3
+shot 03-share-list
+press down 1
+wait 0.5
+press x 1
+wait 3
+shot 04-share-top
+press x 1
+wait 3
+shot 05-folder
+press down 1
+wait 0.5
+press x 1
+wait 4
+shot 06-playing
+wait 4
+shot 07-playing-later
+press o 1
+wait 2
+shot 08-back
+press o 1
+wait 2
+press o 1
+wait 2
+press o 1
+wait 2
+shot 09-roots-again
+press down 1
+wait 0.5
+press x 1
+wait 3
+shot 10-guest-share
+press o 1
+wait 2
+press down 1
+wait 0.5
+press x 1
+wait 4
+shot 11-wrong-password
+press o 1
+wait 2
+press options 1
+wait 1.5
+shot 11b-server-menu
+press o 1
+wait 1
+press down 1
+wait 0.5
+press x 1
+wait 2
+shot 12-add-form
+press down 1
+wait 0.5
+press x 1
+wait 1.5
+shot 13-keyboard

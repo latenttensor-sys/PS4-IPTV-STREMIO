@@ -1,0 +1,25 @@
+# next cycle §15: L1 / R1 switch the top-level sections (Home -> Live TV -> Movies -> Series -> Local Media), back with L1
+wait 7
+shot home
+press r1 1
+wait 3
+shot r1-1
+press r1 1
+wait 3
+shot r1-2
+press r1 1
+wait 3
+shot r1-3
+press r1 1
+wait 3
+shot r1-4
+press r1 1
+wait 2
+shot r1-5-end
+press l1 1
+wait 3
+shot l1-1
+press o 1
+wait 2
+shot back-to-home
+quit

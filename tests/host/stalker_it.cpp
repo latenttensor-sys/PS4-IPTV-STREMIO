@@ -245,11 +245,16 @@ TEST(stalker_it_live_tv_both_styles) {
     Profile p = portal("ministra", "/stalker_portal/c/", "s1");
     sources::LiveOutcome l = live(p);
     CHECK(l.ok && !l.fromCache);
-    CHECK_EQ(l.categories.size(), (size_t) 2);
-    CHECK_EQ(l.channels.size(), (size_t) 30);
+    CHECK_EQ(l.categories.size(), (size_t) 4);
+    // §7: the 4 censored channels of genre 9 are left out of get_all_channels; their own list brings them in.
+    // Genre 8 has none anywhere: it stays empty (nothing is invented)
+    CHECK_EQ(l.channels.size(), (size_t) 34);
     LiveCatalog cat;
     cat.assign(l.categories, l.channels);
     CHECK_EQ(cat.countInCategory("1"), 15);
+    CHECK_EQ(cat.countInCategory("9"), 4);
+    CHECK_EQ(cat.countInCategory("8"), 0);
+    CHECK(cat.find("201") && cat.find("201")->cmd == "ffmpeg http://localhost/ch/201_");
     const LiveChannel *c3 = cat.find("103");
     CHECK(c3 && c3->icon == base("ministra") + "/stalker_portal/misc/logos/320/3.png" && c3->num == 3);
     CHECK(c3 && c3->cmd == "ffmpeg http://localhost/ch/103_" && !c3->isPlaylist());
@@ -259,7 +264,7 @@ TEST(stalker_it_live_tv_both_styles) {
     CHECK(!cat.search("sampiyon").empty());
     // the saved copy: same identities (favorites keep working offline)
     sources::LiveOutcome saved = live(p, true);
-    CHECK(saved.ok && saved.fromCache && saved.channels.size() == 30);
+    CHECK(saved.ok && saved.fromCache && saved.channels.size() == 34);
     bool same = true;
     for (size_t i = 0; i < saved.channels.size(); i++) {
         same &= saved.channels[i].id == l.channels[i].id && saved.channels[i].cmd == l.channels[i].cmd;
@@ -268,10 +273,10 @@ TEST(stalker_it_live_tv_both_styles) {
     // classic: no get_all_channels -> 3 pages of 14
     control("classic", "reset");
     sources::LiveOutcome c = live(portal("classic", "/c/", "s2"));
-    CHECK(c.ok && c.channels.size() == 30 && c.categories.size() == 2);
+    CHECK(c.ok && c.channels.size() == 34 && c.categories.size() == 3);
     json::Value log = control("classic", "requests");
     CHECK_EQ(count(log, "itv", "get_all_channels"), 1);
-    CHECK_EQ(count(log, "itv", "get_ordered_list"), 3);
+    CHECK_EQ(count(log, "itv", "get_ordered_list"), 4);   // 3 pages of the whole list + genre 9
     CHECK(c.channels[0].id == "101");   // numeric ids become strings
 }
 

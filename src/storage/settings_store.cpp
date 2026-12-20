@@ -23,6 +23,7 @@ int clampNextCardSeconds(int seconds) {
     return best;
 }
 #include "../core/json.h"
+#include "../i18n/i18n.h"
 #include "../platform/fs.h"
 #include "../player/enhance/presets.h"
 #include "../ui/palette.h"
@@ -109,37 +110,19 @@ const char *SettingsStore::stabilityKey(StabilityPreset p) {
     }
 }
 
-const std::vector<int> &torrentUploadChoices() {
-    static const std::vector<int> v = {32, 64, 128, 256, 512, 1024, 0};
-    return v;
-}
-
-const std::vector<int> &torrentCacheChoices() {
-    static const std::vector<int> v = {2, 4, 8, 16, 32};
-    return v;
-}
-
-namespace {
-    int oneOf(const std::vector<int> &choices, int value, int fallback) {
-        for (int c: choices) {
-            if (c == value) {
-                return value;
-            }
-        }
-        return fallback;
-    }
-}
-
 std::string SettingsStore::serialize() const {
     json::Value root = json::Value::makeObject();
     root.set("version", json::Value::makeInt(FORMAT_VERSION));
+    // NATIVE6: the settings without a row any more are not written (Settings::fixed): retryOnStall, motionSmoothing4k,
+    // showTechnicalInfo, truePeakLimiter, smoothScrolling, torrentUploadKiB, torrentCacheGiB, torrentDht,
+    // torrentKeepSharing. An older build reading this file takes its own defaults for them, which are the same values
     root.set("streamFormat", json::Value::makeString(formatName(settings.streamFormat)));
     root.set("playbackStability", json::Value::makeString(stabilityKey(settings.stability)));
     root.set("sourcePreference", json::Value::makeString(sourcePreferenceKey(settings.sourcePreference)));
-    root.set("retryOnStall", json::Value::makeBool(settings.retryOnStall));
     // NG15: crash guards of this build only (guardBuild); written as before, so an older build reads them too
     root.set("hwDecode", json::Value::makeBool(settings.hwDecode));
     root.set("pictureRestoration", json::Value::makeBool(settings.pictureRestoration != 0));
+    root.set("pictureMode", json::Value::makeString(enhance::pictureId(enhance::clampPicture(settings.pictureRestoration))));
     // NG26-FIX2: the target by name; the number of NG15-NG26 for older builds (50 FPS, which they lack, as 60 FPS)
     root.set("motionTarget", json::Value::makeString(enhance::smoothId(enhance::clampSmooth(settings.motionSmoothing))));
     root.set("motionSmoothing", json::Value::makeNumber(enhance::smoothLegacy(enhance::clampSmooth(settings.motionSmoothing))));
@@ -154,7 +137,7 @@ std::string SettingsStore::serialize() const {
             o.set("quiet", json::Value::makeInt(f.quiet));
             o.set("pausedStarts", json::Value::makeInt(f.pausedStarts));
             o.set("pauses", json::Value::makeInt(f.pauses));
-            o.set("off", json::Value::makeBool(f.off));
+            o.set("off", json::Value::makeBool(f.off));   // NATIVE6: no "retry" (NATIVE5-FIX6's setting is gone)
             guards.set(key, std::move(o));
         };
         put("hwDecode", settings.hwGuard);
@@ -179,23 +162,22 @@ std::string SettingsStore::serialize() const {
     root.set("autoPlayNext", json::Value::makeBool(settings.autoPlayNextEpisode));
     root.set("autoPlayNextEpisode", json::Value::makeBool(settings.autoPlayNextEpisode));   // older builds
     root.set("nextEpisodeCardSeconds", json::Value::makeInt(clampNextCardSeconds(settings.nextCardSeconds)));
-    root.set("showTechnicalInfo", json::Value::makeBool(settings.showTechnicalInfo));
     root.set("dialogueEnhancement", json::Value::makeBool(settings.dialogueEnhancement));   // NG21
     root.set("nightMode", json::Value::makeBool(settings.nightMode));
+#if V7_NATIVE
+#endif
     root.set("audioDelayMs", json::Value::makeInt(audiofx::clampDelay(settings.audioDelayMs)));
+#if V7_SMART_AUDIO
+    root.set("smartAudioMatching", json::Value::makeBool(settings.smartAudioMatching));
+#endif
     root.set("loadImages", json::Value::makeBool(settings.loadImages));
-    root.set("smoothScrolling", json::Value::makeBool(settings.smoothScrolling));
     root.set("videoAspect", json::Value::makeString(display::aspectKey(settings.videoAspect)));
     root.set("videoCrop", json::Value::makeString(display::cropKey(settings.videoCrop)));
     root.set("zoom", json::Value::makeInt(display::clampZoom(settings.zoomPercent)));
     root.set("retryDownloads", json::Value::makeBool(settings.retryDownloads));
     root.set("resumeDownloadsOnStart", json::Value::makeBool(settings.resumeDownloadsOnStart));
     root.set("torrentsAllowed", json::Value::makeBool(settings.torrentsAllowed));
-    root.set("torrentUploadKiB", json::Value::makeInt(settings.torrentUploadKiB));
-    root.set("torrentCacheGiB", json::Value::makeInt(settings.torrentCacheGiB));
-    root.set("torrentDht", json::Value::makeBool(settings.torrentDht));
-    root.set("torrentKeepSharing", json::Value::makeBool(settings.torrentKeepSharing));
-    root.set("language", json::Value::makeString(settings.language == "tr" ? "tr" : "en"));
+    root.set("language", json::Value::makeString(i18n::code(i18n::fromCode(settings.language))));   // §10: a known code, else "en"
     root.set("keyboardLayout", json::Value::makeString(settings.keyboardLayout == "us" || settings.keyboardLayout == "tr"
                                                        ? settings.keyboardLayout : "auto"));
     int accent = palette::accentIndex(settings.accentColor.c_str());
@@ -216,6 +198,22 @@ std::string SettingsStore::serialize() const {
         hidden.push(json::Value::makeString(f));
     }
     root.set("hiddenPlaylists", std::move(hidden));
+    // §9: only what a source sets; a source with nothing set is not written
+    json::Value sources = json::Value::makeObject();
+    for (const auto &e: settings.sourceOverrides) {
+        const SourceOverrides &o = e.second;
+        if (o.empty() || e.first.empty()) {
+            continue;
+        }
+        json::Value v = json::Value::makeObject();
+        if (o.audioLanguage) v.set("audioLanguage", json::Value::makeString(cleanCode(*o.audioLanguage)));
+        if (o.subtitleMode) v.set("subtitleMode", json::Value::makeString(SUB_MODES[(int) *o.subtitleMode]));
+        if (o.subtitleLanguage) v.set("subtitleLanguage", json::Value::makeString(cleanCode(*o.subtitleLanguage)));
+        if (o.sourcePreference) v.set("sourcePreference", json::Value::makeString(sourcePreferenceKey(*o.sourcePreference)));
+        if (o.streamFormat) v.set("streamFormat", json::Value::makeString(formatName(*o.streamFormat)));
+        sources.set(e.first, std::move(v));
+    }
+    root.set("sourceSettings", std::move(sources));
     return json::write(root);
 }
 
@@ -235,29 +233,34 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
     s.sourcePreference = pref == "picture" ? quality::Preference::Picture
                          : pref == "light" ? quality::Preference::Light : quality::Preference::Balanced;
     s.stability = StabilityPreset::Balanced;   // NG15: fixed; "playbackStability" of older files is not taken over
-    s.retryOnStall = root["retryOnStall"].asBool(s.retryOnStall);
     // NG15: what a crash guard of THIS build turned off stays off; everything else is on (older builds' user choices
     // of these technical switches are not taken over)
     // NG16-FIX1: the guards' state (app/crash_guard.h) of this build; hwDecode / gpuDrawing / hwDecodeExtended are
     // decided again at every start from it (App), so a value written by an earlier build never holds a feature off
     if (root["guardBuild"].asString("\x01") == build) {
         s.guardBuild = build;
-        auto get = [&](const char *key, crashguard::Feature &f) {
+        // NATIVE6: hardware decoding's own rule (crashguard::judgeHardware): longer holds, never off; an old "retry"
+        // (NATIVE5-FIX6's setting) is not read
+        auto get = [&](const char *key, crashguard::Feature &f, bool hardware) {
             const json::Value &o = root["guards"][key];
             auto clampInt = [](int64_t v, int hi) { return (int) (v < 0 ? 0 : v > hi ? hi : v); };
-            f.points = clampInt(o["points"].asInt(0), 99);
+            f.points = clampInt(o["points"].asInt(0), hardware ? crashguard::HW_STRIKES : 99);
             f.quiet = clampInt(o["quiet"].asInt(0), 99);
-            f.pausedStarts = clampInt(o["pausedStarts"].asInt(0), crashguard::PAUSED_STARTS);
-            f.pauses = clampInt(o["pauses"].asInt(0), crashguard::MAX_PAUSES);
-            f.off = o["off"].asBool(false);
+            f.pausedStarts = clampInt(o["pausedStarts"].asInt(0),
+                                      hardware ? crashguard::HW_HOLD_MAX - 1 : crashguard::PAUSED_STARTS);
+            f.pauses = clampInt(o["pauses"].asInt(0), hardware ? 99 : crashguard::MAX_PAUSES);
+            f.off = !hardware && o["off"].asBool(false);
         };
-        get("hwDecode", s.hwGuard);
-        get("hwDecodeExtended", s.extGuard);
-        get("gpuDrawing", s.gpuGuard);
-        get("videoProcessing", s.fxGuard);
+        get("hwDecode", s.hwGuard, true);
+        get("hwDecodeExtended", s.extGuard, true);
+        get("gpuDrawing", s.gpuGuard, false);
+        get("videoProcessing", s.fxGuard, false);
     }
-    if (root.has("pictureRestoration")) {
-        s.pictureRestoration = root["pictureRestoration"].asBool(false) ? 1 : 0;
+    enhance::Picture mode = enhance::Picture::Original;
+    if (root.has("pictureMode") && enhance::pictureFromId(root["pictureMode"].asString(), mode)) {
+        s.pictureRestoration = (int) mode;   // NATIVE5
+    } else if (root.has("pictureRestoration")) {
+        s.pictureRestoration = root["pictureRestoration"].asBool(false) ? 1 : 0;   // NATIVE4's On is Auto now
     } else {
         // NG18 migration: Cinema, TV clean-up, Crisp and Sports were all a wish for a better picture
         const int64_t old = root["videoPicture"].asInt(0);
@@ -293,12 +296,17 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
     }
     s.autoPlayNextEpisode = root["autoPlayNext"].asBool(true);
     s.nextCardSeconds = clampNextCardSeconds((int) root["nextEpisodeCardSeconds"].asInt(45));
-    s.showTechnicalInfo = root["showTechnicalInfo"].asBool(s.showTechnicalInfo);
     s.dialogueEnhancement = root["dialogueEnhancement"].asBool(false);
     s.nightMode = root["nightMode"].asBool(false);
+#if V7_NATIVE
+    // NATIVE5: HDR is automatic (HDR10 when the screen reports it takes it); NATIVE3/4's "hdrOutput" and "hdrOutputMode"
+    // are no longer read, and no longer written
+#endif
     s.audioDelayMs = audiofx::clampDelay((int) root["audioDelayMs"].asInt(0));
+#if V7_SMART_AUDIO
+    s.smartAudioMatching = root["smartAudioMatching"].asBool(false);
+#endif
     s.loadImages = root["loadImages"].asBool(s.loadImages);
-    s.smoothScrolling = root["smoothScrolling"].asBool(s.smoothScrolling);
     if (root["videoAspect"].isString() || root["videoCrop"].isString()) {
         s.videoAspect = display::aspectFromKey(root["videoAspect"].asString("source"));
         s.videoCrop = display::cropFromKey(root["videoCrop"].asString("none"));
@@ -310,13 +318,12 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
     s.retryDownloads = root["retryDownloads"].asBool(s.retryDownloads);
     s.resumeDownloadsOnStart = root["resumeDownloadsOnStart"].asBool(s.resumeDownloadsOnStart);
     s.torrentsAllowed = root["torrentsAllowed"].asBool(false);
-    s.torrentUploadKiB = oneOf(torrentUploadChoices(), (int) root["torrentUploadKiB"].asInt(128), 128);
-    s.torrentCacheGiB = oneOf(torrentCacheChoices(), (int) root["torrentCacheGiB"].asInt(8), 8);
-    s.torrentDht = root["torrentDht"].asBool(true);
-    s.torrentKeepSharing = root["torrentKeepSharing"].asBool(false);
+    // NATIVE6: an older file's retryOnStall, motionSmoothing4k, showTechnicalInfo, truePeakLimiter, smoothScrolling
+    // and torrent upload / cache / DHT / keep-sharing values are not read: those rows are gone, and a value saved by
+    // an older build must not keep a behaviour the viewer can no longer see or change (Settings: the fixed values)
     // the language is only honoured from files written since the Language setting exists (version 2)
     std::string lang = root["version"].asInt(1) >= 2 ? root["language"].asString("en") : "en";
-    s.language = lang == "tr" ? "tr" : "en";
+    s.language = i18n::code(i18n::fromCode(lang));   // §10: the seven UI languages; anything else is English
     std::string layout = root["keyboardLayout"].asString("auto");
     s.keyboardLayout = layout == "us" || layout == "tr" ? layout : "auto";
     // optional (added with V7 IPTV): missing or unknown -> the default accent
@@ -351,6 +358,32 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
         std::string name = f.asString();
         if (plainName(name) && s.hiddenPlaylists.size() < 500) {
             s.hiddenPlaylists.insert(name);
+        }
+    }
+    // §9: a value that cannot be read is left unset (the source follows the global setting), never guessed
+    for (const auto &e: root["sourceSettings"].members()) {
+        if (e.first.empty() || e.first.size() > 80 || !e.second.isObject() || s.sourceOverrides.size() >= 200) {
+            continue;
+        }
+        const json::Value &v = e.second;
+        SourceOverrides o;
+        if (v["audioLanguage"].isString()) o.audioLanguage = cleanCode(v["audioLanguage"].asString());
+        if (v["subtitleMode"].isString()) {
+            const int m = indexOf(v["subtitleMode"].asString(), SUB_MODES, 3, -1);
+            if (m >= 0) o.subtitleMode = (tracks::SubtitleMode) m;
+        }
+        if (v["subtitleLanguage"].isString()) o.subtitleLanguage = cleanCode(v["subtitleLanguage"].asString());
+        const std::string pref = v["sourcePreference"].asString();
+        if (pref == "picture" || pref == "light" || pref == "balanced") {
+            o.sourcePreference = pref == "picture" ? quality::Preference::Picture
+                                 : pref == "light" ? quality::Preference::Light : quality::Preference::Balanced;
+        }
+        const std::string format = v["streamFormat"].asString();
+        if (format == "auto" || format == "ts" || format == "hls") {
+            o.streamFormat = format == "ts" ? StreamFormat::Ts : format == "hls" ? StreamFormat::Hls : StreamFormat::Auto;
+        }
+        if (!o.empty()) {
+            s.sourceOverrides[e.first] = o;
         }
     }
     settings = s;

@@ -26,8 +26,12 @@
 #include "../platform/log.h"
 #include "../platform/startup_state.h"
 #include "../platform/system_info.h"
+#include "../platform/platform_caps.h"
 #include "../storage/catalog_cache.h"
 #include "../torrent/engine.h"
+#if V7_NATIVE
+#include "../native/screen.h"
+#endif
 
 using namespace c2d;
 using screens::SettingsPage;
@@ -92,6 +96,7 @@ namespace {
                 if (!h.empty()) hosts.push_back(h);
             }
         }
+        for (const std::string &h: app.shares().hosts()) hosts.push_back(h);   // the NAS addresses too
         const Settings &set = app.settings().get();
         std::vector<report::File> files;
         files.push_back({"build.txt", diag::format("V7 Player %s %s, build %s (%s), firmware %s, %s\npicture %d, motion "
@@ -104,7 +109,18 @@ namespace {
                                                    set.motionSmoothing, set.hwDecode ? "on" : "off",
                                                    set.hwDecodeExtended ? "on" : "off", set.gpuDrawing ? "on" : "off",
                                                    set.guardBuild.c_str(), set.language.c_str())
-                                       + guardLines(set)});
+                                       + "capabilities: "   // NEXT2 §10
+                                       + platformcaps::summary({sysinfo::firmwareVersion(), sysinfo::proConsole()}) + "\n"
+                                       + guardLines(set)
+                                       // 1.0.1: the graphics processor's gate and this console's check (no private data)
+                                       + "graphics processor: " + gpugate::describe(app.gpuConsole(), app.gpuGate())
+                                       + (app.gpuCheckRunning() ? " (its check runs now)" : "") + "\n"});
+        {
+            std::string record;
+            if (fs::readFile(fs::join(APP_DATA_DIR, "gpu_check.txt"), record, gpugate::Record::FILE_MAX, nullptr)) {
+                files.push_back({"gpu_check.txt", record});
+            }
+        }
         // i18n-exempt-end
         // NG17-FIX3: the logs are read on a worker; the console keeps the file (<data>/reports/), then the USB copy (app/report_store.h)
         static std::shared_ptr<report::ExportState> running;
@@ -290,6 +306,7 @@ namespace {
 
     class SettingsScreen : public Screen, public ui::ListView::Adapter {
     public:
+        int navSection() const override { return (int) screens::Section::Settings; }   // NEXT1-FIX1
         SettingsScreen(App &a, SettingsPage p) : Screen(a), categoriesAdapter(this) {
             ui::background(this);
             screens::header(this, tr("settings.title"), "", screens::Section::Settings);
@@ -365,6 +382,15 @@ namespace {
                 refreshPanel();
                 redraw();
             }
+            // 1.0.1: the graphics processor's row follows its check
+            if (app.gpuGateGeneration() != gpuGen) {
+                gpuGen = app.gpuGateGeneration();
+                if (catIndex == CAT_ABOUT) {   // NATIVE6: its state row is in About
+                    list->reload();
+                    refreshPanel();
+                    redraw();
+                }
+            }
         }
 
         // ------------------------------------------------------------------ settings list (middle column)
@@ -414,10 +440,10 @@ namespace {
                         setFocus(0);
                     }
                     return;
-                case PadButton::L1:
-                case PadButton::R1:
+                case PadButton::L2:
+                case PadButton::R2:
                     if (!e.repeat) {
-                        stepCategory(e.button == PadButton::L1 ? -1 : 1);
+                        stepCategory(e.button == PadButton::L2 ? -1 : 1);   // NEXT2 §5: L1 / R1 = the navigation
                     }
                     return;
                 case PadButton::Cross:
@@ -505,10 +531,10 @@ namespace {
                         selectCategory(categoryList->selected(), true);
                     }
                     return;
-                case PadButton::L1:
-                case PadButton::R1:
+                case PadButton::L2:
+                case PadButton::R2:
                     if (!e.repeat) {
-                        stepCategory(e.button == PadButton::L1 ? -1 : 1);
+                        stepCategory(e.button == PadButton::L2 ? -1 : 1);   // NEXT2 §5: L1 / R1 = the navigation
                     }
                     return;
                 case PadButton::Right:
@@ -551,8 +577,8 @@ namespace {
             list->setFocused(focus == 1);
             categoryList->reload();   // the other categories step back while the settings have focus
             if (focus == 0) {
-                hints->setHints({{A::Confirm, tr("common.open")},
-                                 {A::Tabs, tr("live.category")}, {A::Back, tr("common.back")}});
+                hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("live.category")},
+                                 {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             } else {
                 bool swatches = catIndex == CAT_APPEARANCE;
                 // the D-pad only navigates: Cross changes a value (Change is shown only for the palette's swatches)
@@ -560,7 +586,8 @@ namespace {
                 if (swatches) {
                     h.push_back({A::Change, tr("settings.hint_change")});
                 }
-                h.push_back({A::Tabs, tr("live.category")});
+                h.push_back({A::Page, tr("live.category")});
+                h.push_back({A::Tabs, tr("nav.sections")});
                 h.push_back({A::Back, tr("settings.hint_categories")});
                 hints->setHints(h);
             }
@@ -722,6 +749,16 @@ namespace {
             return codes;
         }
 
+        // §9: "N sources have their own choice here" under a setting a source can set for itself ("" when none does)
+        template<typename T>
+        std::string ownNote(std::optional<T> SourceOverrides::*field) {
+            long long n = 0;
+            for (const auto &e: app.settings().get().sourceOverrides) {
+                n += (e.second.*field) && app.profiles().find(e.first) != nullptr ? 1 : 0;
+            }
+            return n == 0 ? std::string() : "\n\n" + i18n::count("settings.sources_own", n);
+        }
+
         void confirm(const std::string &title, const std::string &message, const std::string &button,
                      std::function<void()> action) {
             app.push(screens::makeDialog(app, title, message, {tr("common.cancel"), button}, [action](int c) {
@@ -750,119 +787,6 @@ namespace {
             buildLanguage(cats[CAT_LANGUAGE].items);
             buildAdvanced(cats[CAT_ADVANCED].items);
             buildAbout(cats[CAT_ABOUT].items);
-        }
-
-        // ------------------------------------------------------------------ NG27: torrents (Storage)
-        // the peer-to-peer rows: allowed or not (the notice the player shows before the first torrent), what is
-        // uploaded, what is kept on the console
-        void buildTorrents(std::vector<SettingItem> &items, Settings &s) {
-            SettingItem allow;
-            allow.kind = Kind::Toggle;
-            allow.caption = tr("settings.torrents");
-            allow.toggle = [&s] { return s.torrentsAllowed; };
-            allow.setToggle = [this, &s](bool on) {
-                s.torrentsAllowed = on;
-                save();
-            };
-            allow.describe = [] { return tr("settings.torrents.desc") + "\n\n" + tr("torrent.notice.text"); };
-            items.push_back(allow);
-
-            SettingItem upload;
-            upload.kind = Kind::Choice;
-            upload.caption = tr("settings.torrent_upload");
-            for (int v: torrentUploadChoices()) {
-                upload.options.push_back(v == 0 ? tr("settings.torrent_upload.unlimited")
-                                                : tr("torrent.speed", {dl::formatBytes((int64_t) v * 1024)}));
-            }
-            upload.choice = [&s] {
-                const auto &c = torrentUploadChoices();
-                auto it = std::find(c.begin(), c.end(), s.torrentUploadKiB);
-                return it == c.end() ? 2 : (int) (it - c.begin());
-            };
-            upload.setChoice = [this, &s](int i) {
-                const auto &c = torrentUploadChoices();
-                s.torrentUploadKiB = c[(size_t) std::min(std::max(i, 0), (int) c.size() - 1)];
-                app.applyTorrentSettings();
-                save();
-            };
-            upload.describe = [] { return tr("settings.torrent_upload.desc"); };
-            items.push_back(upload);
-
-            SettingItem sharing;
-            sharing.kind = Kind::Toggle;
-            sharing.caption = tr("settings.torrent_keep_sharing");
-            sharing.toggle = [&s] { return s.torrentKeepSharing; };
-            sharing.setToggle = [this, &s](bool on) {
-                s.torrentKeepSharing = on;
-                app.applyTorrentSettings();
-                save();
-            };
-            sharing.describe = [] { return tr("settings.torrent_keep_sharing.desc"); };
-            items.push_back(sharing);
-
-            SettingItem dht;
-            dht.kind = Kind::Toggle;
-            dht.caption = tr("settings.torrent_dht");
-            dht.toggle = [&s] { return s.torrentDht; };
-            dht.setToggle = [this, &s](bool on) {
-                s.torrentDht = on;
-                app.applyTorrentSettings();
-                save();
-            };
-            dht.describe = [] { return tr("settings.torrent_dht.desc"); };
-            items.push_back(dht);
-
-            SettingItem cache;
-            cache.kind = Kind::Choice;
-            cache.caption = tr("settings.torrent_cache");
-            for (int v: torrentCacheChoices()) {
-                cache.options.push_back(dl::formatBytes((int64_t) v << 30));
-            }
-            cache.choice = [&s] {
-                const auto &c = torrentCacheChoices();
-                auto it = std::find(c.begin(), c.end(), s.torrentCacheGiB);
-                return it == c.end() ? 2 : (int) (it - c.begin());
-            };
-            cache.setChoice = [this, &s](int i) {
-                const auto &c = torrentCacheChoices();
-                s.torrentCacheGiB = c[(size_t) std::min(std::max(i, 0), (int) c.size() - 1)];
-                app.applyTorrentSettings();
-                save();
-            };
-            cache.describe = [] { return tr("settings.torrent_cache.desc"); };
-            items.push_back(cache);
-
-            SettingItem clear;
-            clear.caption = tr("settings.torrent_clear");
-            clear.info = [this] { return sizeText(torrentBytes); };
-            clear.run = [this] {
-                confirm(tr("settings.torrent_clear"), tr("settings.torrent_clear.text"), tr("common.clear"), [this] {
-                    torrent::Engine *engine = &app.torrents();
-                    app.jobs().submit(JobPriority::High, "clear-torrents", [engine](const CancelToken &) {   // i18n-exempt: job name
-                        engine->clearCache();   // the torrents that are not playing
-                    }, guarded([this] {
-                        LOG_I("settings", "torrent cache cleared");
-                        app.toast(tr("settings.torrent_cleared"), ToastKind::Success);
-                        refreshTorrentBytes();
-                    }));
-                });
-            };
-            clear.describe = [] { return tr("settings.torrent_clear.desc"); };
-            items.push_back(clear);
-
-            refreshTorrentBytes();
-        }
-
-        // the torrent cache's size, read on the worker (a folder walk)
-        void refreshTorrentBytes() {
-            auto bytes = std::make_shared<int64_t>(-1);
-            torrent::Engine *engine = &app.torrents();
-            app.jobs().submit(JobPriority::Low, "torrent-cache-size", [engine, bytes](const CancelToken &) {   // i18n-exempt: job name
-                *bytes = engine->cacheBytes();
-            }, guarded([this, bytes] {
-                torrentBytes = *bytes;
-                list->reload();
-            }));
         }
 
         // ------------------------------------------------------------------ Appearance
@@ -896,17 +820,7 @@ namespace {
             images.describe = [] { return tr("settings.images.desc"); };
             items.push_back(images);
 
-            SettingItem scrolling;
-            scrolling.kind = Kind::Toggle;
-            scrolling.caption = tr("settings.smooth_scrolling");
-            scrolling.toggle = [&s] { return s.smoothScrolling; };
-            scrolling.setToggle = [this, &s](bool on) {
-                s.smoothScrolling = on;
-                ui::setSmoothScrolling(on);
-                save();
-            };
-            scrolling.describe = [] { return tr("settings.smooth_scrolling.desc"); };
-            items.push_back(scrolling);
+            // NATIVE6: no Smooth scrolling row: lists always glide (the stable default since Checkpoint 3.2; App)
         }
 
         // ------------------------------------------------------------------ Video (NG7: the processing rows, out of
@@ -917,6 +831,7 @@ namespace {
             Settings &s = app.settings().get();
             if (!edition::has(edition::Feature::PictureRestoration)) {
                 buildDisplayDefaults(items);   // NG26: the picture's shape, crop and zoom (were in Playback / Advanced)
+                buildStreamFormat(items);      // NATIVE6: from Advanced
                 // NG25, Lite: what Premium adds, said once here (no controls that do nothing)
                 SettingItem premium;
                 premium.kind = Kind::Action;
@@ -962,7 +877,35 @@ namespace {
                                  : tr("settings.smooth.screen_unknown"));
             };
             items.push_back(smooth);
+            // NATIVE6: no "Motion smoothing for 4K" row: a source larger than 1080p always plays at its own rate,
+            // neither smoothed nor restored (App::applyEnhancement)
+
+            // NATIVE6: no Graphics processor row here: the app checks this console by itself; its state is in About
             buildDisplayDefaults(items);
+            buildStreamFormat(items);   // NATIVE6: from Advanced
+        }
+
+        // NATIVE6: Live TV's stream format (moved from Advanced to Video): what every Live TV source plays unless its own
+        // choice says otherwise
+        void buildStreamFormat(std::vector<SettingItem> &items) {
+            Settings &s = app.settings().get();
+            SettingItem format;
+            format.kind = Kind::Choice;
+            format.caption = tr("settings.stream_format");
+            format.options = {tr("settings.stream_format.auto"), tr("settings.stream_format.ts"),
+                              tr("settings.stream_format.hls")};
+            format.choice = [&s] { return s.streamFormat == StreamFormat::Ts ? 1 : s.streamFormat == StreamFormat::Hls ? 2 : 0; };
+            format.setChoice = [this, &s](int i) {
+                s.streamFormat = i == 1 ? StreamFormat::Ts : i == 2 ? StreamFormat::Hls : StreamFormat::Auto;
+                save();
+            };
+            format.describe = [this, &s] {
+                return tr(s.streamFormat == StreamFormat::Ts ? "settings.stream_format.ts_desc"
+                          : s.streamFormat == StreamFormat::Hls ? "settings.stream_format.hls_desc"
+                                                                : "settings.stream_format.auto_desc")
+                       + ownNote(&SourceOverrides::streamFormat);
+            };
+            items.push_back(format);
         }
 
         // NG26: what every playback starts with (the player's Options change only the current one)
@@ -1033,10 +976,11 @@ namespace {
                 s.sourcePreference = (quality::Preference) std::min(std::max(i, 0), 2);
                 save();
             };
-            src.describe = [&s] {
+            src.describe = [this, &s] {
                 return tr(s.sourcePreference == quality::Preference::Picture ? "settings.sources.picture_desc"
                           : s.sourcePreference == quality::Preference::Light ? "settings.sources.light_desc"
-                                                                             : "settings.sources.balanced_desc");
+                                                                             : "settings.sources.balanced_desc")
+                       + ownNote(&SourceOverrides::sourcePreference);
             };
             items.push_back(src);
 
@@ -1118,7 +1062,7 @@ namespace {
                 s.audioLanguage = codes[(size_t) i];
                 save();
             };
-            audio.describe = [] { return tr("settings.audio_language.desc"); };
+            audio.describe = [this] { return tr("settings.audio_language.desc") + ownNote(&SourceOverrides::audioLanguage); };
             items.push_back(audio);
 
             // NG21: the sound (player/audio_fx.h); applied to a playing video at once. NG25: Premium only
@@ -1150,6 +1094,21 @@ namespace {
             if (edition::has(edition::Feature::NightMode)) {
                 items.push_back(night);
             }
+            // NATIVE6: no True-peak limiter row: the experimental stage stays off (App::applyAudio)
+#if V7_SMART_AUDIO
+            // EXPERIMENTAL Smart Audio Matching (player/smart_audio.h): private engineering builds only, off by default
+            SettingItem smartAudio;
+            smartAudio.kind = Kind::Toggle;
+            smartAudio.caption = tr("settings.smart_audio");
+            smartAudio.toggle = [&s] { return s.smartAudioMatching; };
+            smartAudio.setToggle = [this, &s](bool on) {
+                s.smartAudioMatching = on;
+                save();
+                app.applyAudio();
+            };
+            smartAudio.describe = [] { return tr("settings.smart_audio.desc"); };
+            items.push_back(smartAudio);
+#endif
 
             SettingItem delay;
             delay.kind = Kind::Choice;
@@ -1203,10 +1162,11 @@ namespace {
                 s.subtitleMode = (tracks::SubtitleMode) i;
                 save();
             };
-            subMode.describe = [&s] {
+            subMode.describe = [this, &s] {
                 return tr(s.subtitleMode == tracks::SubtitleMode::Off ? "settings.subtitles.off_desc"
                           : s.subtitleMode == tracks::SubtitleMode::Always ? "settings.subtitles.always_desc"
-                                                                           : "settings.subtitles.auto_desc");
+                                                                           : "settings.subtitles.auto_desc")
+                       + ownNote(&SourceOverrides::subtitleMode);
             };
             items.push_back(subMode);
 
@@ -1220,7 +1180,9 @@ namespace {
                 s.subtitleLanguage = codes[(size_t) i];
                 save();
             };
-            subLang.describe = [] { return tr("settings.subtitle_language.desc"); };
+            subLang.describe = [this] {
+                return tr("settings.subtitle_language.desc") + ownNote(&SourceOverrides::subtitleLanguage);
+            };
             items.push_back(subLang);
 
             // NG16-FIX1: the subtitle style - a preset, its ten attributes, Reset; the panel shows a live preview
@@ -1283,34 +1245,21 @@ namespace {
             items.push_back(reset);
         }
 
+        // 1.1.0: the torrent storage's size, read on the worker (a folder walk)
+        void refreshTorrentBytes() {
+            auto bytes = std::make_shared<int64_t>(-1);
+            torrent::Engine *engine = &app.torrents();
+            app.jobs().submit(JobPriority::Low, "torrent-cache-size", [engine, bytes](const CancelToken &) {   // i18n-exempt: job name
+                *bytes = engine->cacheBytes();
+            }, guarded([this, bytes] {
+                torrentBytes = *bytes;
+                list->reload();
+            }));
+        }
+
         void buildStorage(std::vector<SettingItem> &items) {
-            SettingItem downloaded;
-            downloaded.caption = tr("storage.downloaded");
-            downloaded.info = [this] { return sizeText(totals.completedBytes); };
-            downloaded.run = [this] { app.push(screens::makeDownloads(app)); };
-            downloaded.describe = [this] {
-                return tr("storage.downloaded.desc", {i18n::count("storage.items", totals.completed)});
-            };
-            items.push_back(downloaded);
-
-            SettingItem partial;
-            partial.caption = tr("storage.partial");
-            partial.info = [this] { return sizeText(totals.partialBytes); };
-            partial.run = [this] {
-                if (totals.active == 0) {
-                    app.toast(tr("storage.partial_none"));
-                    return;
-                }
-                confirm(tr("storage.delete_partial_title"), tr("storage.delete_partial_text"), tr("common.delete"), [this] {
-                    int n = app.downloads().removePartials();
-                    app.toast(i18n::count("storage.deleted_count", n), ToastKind::Success);
-                    refreshStorage();
-                    list->reload();
-                });
-            };
-            partial.describe = [] { return tr("storage.partial.desc"); };
-            items.push_back(partial);
-
+            // NATIVE6: no Downloaded content / Partial downloads rows: the Downloads screen lists, resumes and deletes
+            // them (an unfinished download stays resumable; nothing is deleted by itself)
             SettingItem free;
             free.caption = tr("storage.available");
             free.info = [this] { return sizeText(freeBytes); };
@@ -1366,7 +1315,40 @@ namespace {
             resumeDl.describe = [] { return tr("settings.resume_downloads.desc"); };
             items.push_back(resumeDl);
 
-            buildTorrents(items, s);
+            // NATIVE6: no torrent tuning rows: upload, sharing, peer finding and the storage limit are automatic (App's
+            // torrentConfig: limited upload while it plays, none after, played torrents' storage limited and the oldest
+            // removed first, never a completed download). 1.1.0: the consent (the notice before the first torrent
+            // sets it; switched off here, the notice asks again) and clearing the played torrents' storage stay
+            // the viewer's: peer-to-peer sharing can be withdrawn and the space taken back
+            SettingItem allow;
+            allow.kind = Kind::Toggle;
+            allow.caption = tr("settings.torrents");
+            allow.toggle = [&s] { return s.torrentsAllowed; };
+            allow.setToggle = [this, &s](bool on) {
+                s.torrentsAllowed = on;
+                save();
+            };
+            allow.describe = [] { return tr("settings.torrents.desc") + "\n\n" + tr("torrent.notice.text"); };
+            items.push_back(allow);
+
+            SettingItem clearTorrents;
+            clearTorrents.caption = tr("settings.torrent_clear");
+            clearTorrents.info = [this] { return sizeText(torrentBytes); };
+            clearTorrents.run = [this] {
+                confirm(tr("settings.torrent_clear"), tr("settings.torrent_clear.text"), tr("common.clear"), [this] {
+                    torrent::Engine *engine = &app.torrents();
+                    app.jobs().submit(JobPriority::High, "clear-torrents", [engine](const CancelToken &) {   // i18n-exempt: job name
+                        engine->clearCache();   // the torrents that are not playing
+                    }, guarded([this] {
+                        LOG_I("settings", "torrent cache cleared");
+                        app.toast(tr("settings.torrent_cleared"), ToastKind::Success);
+                        refreshTorrentBytes();
+                    }));
+                });
+            };
+            clearTorrents.describe = [] { return tr("settings.torrent_clear.desc"); };
+            items.push_back(clearTorrents);
+            refreshTorrentBytes();
 
             SettingItem clearImages;
             clearImages.caption = tr("storage.clear_images");
@@ -1441,10 +1423,17 @@ namespace {
             language.kind = Kind::Choice;
             language.caption = tr("settings.language");
             // each language in its own name: whoever picked the wrong one can still find theirs
-            language.options = {i18n::nativeName(i18n::Language::English), i18n::nativeName(i18n::Language::Turkish)};
-            language.choice = [&s] { return s.language == "tr" ? 1 : 0; };
+            for (i18n::Language l: i18n::languages()) {
+                language.options.push_back(i18n::nativeName(l));
+            }
+            language.choice = [&s] {
+                const auto &all = i18n::languages();
+                const auto it = std::find(all.begin(), all.end(), i18n::fromCode(s.language));
+                return it == all.end() ? 0 : (int) (it - all.begin());
+            };
             language.setChoice = [this, &s](int i) {
-                std::string code = i == 1 ? "tr" : "en";
+                const auto &all = i18n::languages();
+                std::string code = i18n::code(all[(size_t) std::min(std::max(i, 0), (int) all.size() - 1)]);
                 if (code == s.language) {
                     return;
                 }
@@ -1501,57 +1490,16 @@ namespace {
             items.push_back(build);
 #endif
 
-            Settings &s = app.settings().get();
-            SettingItem format;
-            format.kind = Kind::Choice;
-            format.caption = tr("settings.stream_format");
-            format.options = {tr("settings.stream_format.auto"), tr("settings.stream_format.ts"),
-                              tr("settings.stream_format.hls")};
-            format.choice = [&s] { return s.streamFormat == StreamFormat::Ts ? 1 : s.streamFormat == StreamFormat::Hls ? 2 : 0; };
-            format.setChoice = [this, &s](int i) {
-                s.streamFormat = i == 1 ? StreamFormat::Ts : i == 2 ? StreamFormat::Hls : StreamFormat::Auto;
-                save();
-            };
-            format.describe = [&s] {
-                return tr(s.streamFormat == StreamFormat::Ts ? "settings.stream_format.ts_desc"
-                          : s.streamFormat == StreamFormat::Hls ? "settings.stream_format.hls_desc"
-                                                                : "settings.stream_format.auto_desc");
-            };
-            items.push_back(format);
-
-            SettingItem retry;
-            retry.kind = Kind::Toggle;
-            retry.caption = tr("settings.retry_stall");
-            retry.toggle = [&s] { return s.retryOnStall; };
-            retry.setToggle = [this, &s](bool on) {
-                s.retryOnStall = on;
-                save();
-            };
-            retry.describe = [&s] { return tr(s.retryOnStall ? "settings.retry_stall.on_desc" : "settings.retry_stall.off_desc"); };
-            items.push_back(retry);
-
-            SettingItem tech;
-            tech.kind = Kind::Toggle;
-            tech.caption = tr("settings.tech_info");
-            tech.toggle = [&s] { return s.showTechnicalInfo; };
-            tech.setToggle = [this, &s](bool on) {
-                s.showTechnicalInfo = on;
-                save();
-            };
-            tech.describe = [] { return tr("settings.tech_info.desc"); };
-            items.push_back(tech);
-
+            // NATIVE6: Live stream format is in Video; no Reconnect on stall (always on), Show stream info (Triangle in
+            // the player shows it) or Retry hardware decoding (the crash guard brings it back by itself)
             buildDiagnostics(items);
         }
 
         void buildDiagnostics(std::vector<SettingItem> &items) {
             // the previous start and the crash guard (platform/startup_state.h); selecting it retries skipped parts.
-            // NG26: a consumer release shows it only while the guard holds something back (then it matters)
-#ifndef PS4IPTV_ENGINEERING
-            const bool guardHolds = !startup::tracker().verdict().skip.empty();
-#else
-            const bool guardHolds = true;
-#endif
+            // NATIVE6: engineering builds only (a skipped stage comes back by itself after SKIP_STARTS starts or a
+            // normal exit: nothing for a viewer to do)
+#ifdef PS4IPTV_ENGINEERING
             SettingItem startupCheck;
             startupCheck.caption = tr("diagnostics.startup");
             startupCheck.info = [] {
@@ -1593,9 +1541,8 @@ namespace {
                                                                       : startupParts(v.skip),
                                                        std::to_string(startup::SKIP_STARTS)});
             };
-            if (guardHolds) {
-                items.push_back(startupCheck);
-            }
+            items.push_back(startupCheck);
+#endif
 
 #ifdef PS4IPTV_ENGINEERING   // NG26: the download engine's counters are for engineering builds
             SettingItem downloads;
@@ -1657,6 +1604,15 @@ namespace {
             about.run = [this] { app.push(screens::makeAbout(app)); };
             about.describe = [] { return tr("settings.about.desc"); };
             items.push_back(about);
+
+            // NATIVE6: the graphics processor on this console, as a state (nothing to choose or start): what it does,
+            // whether this console's automatic check passed, and why it is off (player/gpu/gpu_gate.h)
+            SettingItem gpuRow;
+            gpuRow.kind = Kind::Action;
+            gpuRow.caption = tr("settings.gpu");
+            gpuRow.info = [this] { return app.gpuStatusText(); };
+            gpuRow.describe = [this] { return app.gpuStatusDescription(); };
+            items.push_back(gpuRow);
         }
 
         CategoriesAdapter categoriesAdapter;
@@ -1673,8 +1629,9 @@ namespace {
         ui::HintBar *hints = nullptr;
         dl::Totals totals;
         int64_t freeBytes = -1;
-        int64_t torrentBytes = -1;   // NG27: the torrent cache (-1 until read)
+        int64_t torrentBytes = -1;   // 1.1.0: played torrents' storage (-1: not read yet)
         unsigned downloadsGen = 0;
+        unsigned gpuGen = 0;   // 1.0.1: App::gpuGateGeneration at the last look
         double lastStorage = 0;
     };
 
@@ -1777,11 +1734,11 @@ namespace {
         }
 
         static std::string megabytes(double bytes) {
-            return decimal(bytes / 1e6, 1) + " MB";
+            return decimal(bytes / 1e6, 1) + " " + tr("format.unit_mb");
         }
 
         static std::string kilobytes(double bytes) {
-            return bytes < 0 ? tr("common.unknown") : decimal(bytes / 1024, bytes < 10240 ? 1 : 0) + " KB";
+            return bytes < 0 ? tr("common.unknown") : decimal(bytes / 1024, bytes < 10240 ? 1 : 0) + " " + tr("format.unit_kb");
         }
 
         static std::string seconds(double s) {

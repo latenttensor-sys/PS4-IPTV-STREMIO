@@ -1,6 +1,7 @@
 // NG27 app logic around torrents (no engine): how torrents rank next to direct links (stream_choice.h:
 // torrentPenalty), the same torrent from two add-ons (merge joins their trackers), seeders as add-ons state them.
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -66,12 +67,12 @@ TEST(ng27_torrents_rank_below_direct_links) {
             direct("1080p", "https://x.example.com/a.mkv"),
     };
     streamchoice::Context c;
-    std::vector<size_t> order = streamchoice::order(list, c);
+    std::vector<size_t> order = streamchoice::rank(list, c);
     CHECK(order.size() == 3 && order[0] == 2 && order[1] == 1 && order[2] == 0);
     // a much better picture still wins over a direct link (the penalty is modest)
     list.push_back(torrentOption("2160p HDR", "3333333333333333333333333333333333333333", 800));
     list.push_back(direct("480p", "https://x.example.com/low.mp4"));
-    order = streamchoice::order(list, c);
+    order = streamchoice::rank(list, c);
     CHECK(order.size() == 5 && order[0] == 2);
 }
 
@@ -85,18 +86,27 @@ TEST(ng27_same_torrent_from_two_addons) {
     std::vector<sources::StreamOption> all;
     streamchoice::merge(all, {a});
     streamchoice::merge(all, {b});
-    CHECK_EQ(all.size(), (size_t) 1);
-    if (all.size() == 1) {
-        CHECK(all[0].torrent.trackers == std::vector<std::string>({"udp://one.example.org:80", "udp://two.example.org:80"}));
-        CHECK(all[0].torrent.peers == std::vector<std::string>({"192.0.2.1:6881"}));
-        CHECK_EQ(all[0].addonId, std::string("t"));   // the first add-on keeps it
+    // 1.1.0 (owner): each add-on keeps its row, as Stremio lists them; both rows know every tracker and peer
+    CHECK_EQ(all.size(), (size_t) 2);
+    if (all.size() == 2) {
+        CHECK_EQ(all[0].addonId, std::string("t"));
+        CHECK_EQ(all[1].addonId, std::string("other"));
+        for (const auto &row: all) {
+            std::vector<std::string> trackers = row.torrent.trackers;
+            std::sort(trackers.begin(), trackers.end());
+            CHECK(trackers == std::vector<std::string>({"udp://one.example.org:80", "udp://two.example.org:80"}));
+            CHECK(row.torrent.peers == std::vector<std::string>({"192.0.2.1:6881"}));
+        }
     }
+    // the same add-on listing it again: one row
+    streamchoice::merge(all, {b});
+    CHECK_EQ(all.size(), (size_t) 2);
     // another file of the same torrent is another source
     sources::StreamOption c = a;
     c.torrent.fileIdx = 3;
     c.url = torrent::canonicalMagnet(c.torrent);
     streamchoice::merge(all, {c});
-    CHECK_EQ(all.size(), (size_t) 2);
+    CHECK_EQ(all.size(), (size_t) 3);
 }
 
 TEST(ng27_source_list_says_torrent) {
@@ -129,15 +139,15 @@ TEST(ng27_season_pack_next_episode) {
     next[1].torrent.fileIdx = 4;
     next[1].addonId = "other";   // the same pack from another add-on still counts
     streamchoice::Context c;
-    std::vector<size_t> order = streamchoice::order(next, c);
+    std::vector<size_t> order = streamchoice::rank(next, c);
     CHECK(!order.empty() && order[0] == 0);
-    CHECK_EQ(streamchoice::choose(next, order, nullptr, &series), (size_t) 1);
-    CHECK_EQ(streamchoice::choose(next, order, nullptr, nullptr), (size_t) 0);
+    CHECK_EQ(streamchoice::continuing(next, nullptr, &series), (size_t) 1);   // the same pack, not the better one
+    CHECK_EQ(streamchoice::continuing(next, nullptr, nullptr), next.size());   // 1.1.0: nothing remembered: the viewer picks
     // a bingeGroup of the same add-on still comes first
     series.bingeGroup = "t|1080p";
     series.addon = "t";
     next[0].bingeGroup = "t|1080p";
-    CHECK_EQ(streamchoice::choose(next, order, nullptr, &series), (size_t) 0);
+    CHECK_EQ(streamchoice::continuing(next, nullptr, &series), (size_t) 0);
 }
 
 // the OpenSubtitles hash subtitle add-ons match files by (the published reference: a 64 KiB zero head and tail sum
@@ -166,6 +176,6 @@ TEST(ng27_country_limited_ranks_lower) {
                                                direct("1080p", "https://x.example.com/b.mkv")};
     list[0].countryLimited = true;
     streamchoice::Context c;
-    std::vector<size_t> order = streamchoice::order(list, c);
+    std::vector<size_t> order = streamchoice::rank(list, c);
     CHECK(order.size() == 2 && order[0] == 1 && order[1] == 0);
 }

@@ -1,10 +1,11 @@
 # NG28-FIX1: Home's source selector (session.sh sources): the source chip in the navigation, the selector sheet (the
+# NEXT1-FIX1: the navigation is walked with Right to the source chip (L1 / R1 open the destinations now)
 # Stremio account is one source, its helper add-on is not listed), a switch to Stremio and back, and a source that
 # cannot be opened offering to go back to the previous one
 wait 8
 shot 01-home-source-chip
 press up 2
-press r1 14
+press right 14
 wait 0.5
 shot 02-chip-focused
 press x
@@ -18,7 +19,7 @@ press x
 wait 8
 shot 05-home-on-stremio
 press up 2
-press r1 14
+press right 14
 press x
 wait 1
 shot 06-selector-from-stremio
@@ -27,7 +28,7 @@ press x
 wait 8
 shot 07-back-on-ev
 press up 2
-press r1 14
+press right 14
 press x
 wait 1
 press down 2
@@ -38,7 +39,7 @@ press o
 wait 8
 shot 09-back-after-failure
 press up 2
-press r1 14
+press right 14
 press x
 wait 1
 press down 5

@@ -149,6 +149,7 @@ namespace stremio {
     // skipped)
     bool parseSeriesMeta(const std::string &body, iptv::SeriesInfo &out);
 
+
     // a subtitle file listed with a stream (stream.subtitles[]: {id, url, lang, label?}); http(s) only
     struct SubtitleRef {
         std::string url;     // never logged
@@ -192,7 +193,8 @@ namespace stremio {
     // what a meta answer says about playing its videos
     struct MetaPlay {
         std::string defaultVideoId;                    // a movie: the video to ask streams for ("" = the movie's id)
-        std::map<std::string, Streams> inlineStreams;  // video id -> the streams it lists itself (exclusive)
+        std::map<std::string, Streams> inlineStreams;  // video id -> the streams it lists itself (NATIVE6: one more
+                                                       // source beside the add-ons' streams, as in stremio-core)
     };
 
     constexpr size_t MAX_INLINE_VIDEOS = 500;

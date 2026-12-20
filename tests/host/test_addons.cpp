@@ -3,6 +3,7 @@
 // (iptv/stream_quality), the stream choice with remembered streams and fallbacks (app/stream_choice), the remembered
 // streams file (storage/stream_prefs) and the protocol's search catalogs and binge groups (iptv/stremio).
 
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "../../src/app/source_info.h"
 #include "../../src/app/stream_choice.h"
 #include "../../src/core/json.h"
+#include "../../src/i18n/i18n.h"
 #include "../../src/iptv/archive_org.h"
 #include "../../src/iptv/episode_query.h"
 #include "../../src/iptv/stream_quality.h"
@@ -232,54 +234,60 @@ namespace {
     }
 }
 
-TEST(stream_choice_merges_remembers_and_falls_back) {
+// 1.1.0 (owner): the account's layout (each add-on's rows, in the add-ons' order and its own), the viewer's
+// languages never move a row, a title continues from the stream that played for it, else nothing is chosen for the
+// viewer (the player opens the source sheet)
+TEST(stream_choice_keeps_the_account_layout_and_continues) {
     std::vector<sources::StreamOption> all;
     streamchoice::merge(all, {option("http://a/1", "a", "720p"), option("http://a/2", "a", "1080p")});
-    streamchoice::merge(all, {option("http://a/2", "b", "dup"), option("http://b/1", "b", "1080p TR Dublaj", "b-dub")});
-    CHECK_EQ(all.size(), (size_t) 3);   // the same address once
-    CHECK(all[2].addon == "b");
+    const streamchoice::MergeCounts n = streamchoice::merge(
+            all, {option("http://a/2", "b", "same address as add-on a"), option("http://b/1", "b", "1080p TR Dublaj", "b-dub"),
+                  option("http://b/1", "b", "listed twice by the same add-on")});
+    CHECK_EQ(all.size(), (size_t) 4);   // add-on b keeps its own row for a's address; only b's own repeat is merged
+    CHECK(n.added == 2 && n.shared == 1 && n.duplicates == 1 && n.dropped == 0);
+    CHECK(all[0].addon == "a" && all[1].addon == "a" && all[2].addon == "b" && all[3].addon == "b");
+    CHECK(all[2].url == "http://a/2" && all[2].name == "same address as add-on a");
 
-    std::vector<size_t> order = streamchoice::order(all, contextFor("tur"));
-    CHECK(order.size() == 3 && order[0] == 2 && order[1] == 1 && order[2] == 0);
-    CHECK_EQ(streamchoice::choose(all, order, nullptr, nullptr), (size_t) 2);
+    // the order is the list's: no language, fit or resolution moves a row
+    for (const char *audio: {"tur", "eng", ""}) {
+        std::vector<size_t> order = streamchoice::order(all, contextFor(audio));
+        CHECK(order.size() == 4 && order[0] == 0 && order[1] == 1 && order[2] == 2 && order[3] == 3);
+    }
+    // the console's ranking (the marks only) still knows the dub
+    CHECK_EQ(streamchoice::rank(all, contextFor("tur"))[0], (size_t) 3);
 
-    // the stream that played last for this title wins (same add-on and texts; its address may have changed)
+    // nothing remembered: nothing chosen for the viewer
+    CHECK_EQ(streamchoice::continuing(all, nullptr, nullptr), all.size());
+    CHECK(!streamchoice::remembersAny(nullptr, nullptr));
+
+    // the stream that played last for this title (same add-on and texts; its address may have changed)
     streamchoice::Remembered last = streamchoice::remember(all[0], true, 100);
     std::vector<sources::StreamOption> again = all;
     again[0].url = "http://a/1?token=new";
-    CHECK_EQ(streamchoice::choose(again, order, &last, nullptr), (size_t) 0);
-    CHECK(streamchoice::hasRemembered(again, &last));
+    CHECK_EQ(streamchoice::continuing(again, &last, nullptr), (size_t) 0);
+    CHECK(streamchoice::remembersAny(&last, nullptr));
     streamchoice::Remembered otherAddon = last;
     otherAddon.addon = "org.c";
-    CHECK(!streamchoice::hasRemembered(again, &otherAddon));
-    CHECK_EQ(streamchoice::choose(again, order, &otherAddon, nullptr), (size_t) 2);
+    CHECK_EQ(streamchoice::continuing(again, &otherAddon, nullptr), again.size());   // gone: the sheet opens
 
-    // the next episode: the series' add-on and binge group
+    // the next episode: the series' add-on and binge group (its first stream in the add-on's order)
     std::vector<sources::StreamOption> ep = {option("http://a/9", "a", "1080p", "a-1080"),
                                              option("http://b/9", "b", "1080p TR Dublaj", "b-dub"),
-                                             option("http://a/8", "a", "720p", "a-720")};
-    std::vector<size_t> epOrder = streamchoice::order(ep, contextFor(""));
+                                             option("http://a/8", "a", "720p", "a-720"),
+                                             option("http://a/7", "a", "720p HEVC", "a-720")};
     streamchoice::Remembered series;
     series.addon = "org.a";
     series.bingeGroup = "a-720";
     series.key = "x";
-    CHECK_EQ(streamchoice::choose(ep, epOrder, nullptr, &series), (size_t) 2);
+    CHECK(streamchoice::remembersAny(nullptr, &series));
+    CHECK_EQ(streamchoice::continuing(ep, nullptr, &series), (size_t) 2);
+    // the episode's own stream comes before the series' release
+    streamchoice::Remembered own = streamchoice::remember(ep[1], true, 5);
+    CHECK_EQ(streamchoice::continuing(ep, &own, &series), (size_t) 1);
     series.bingeGroup = "gone";
-    CHECK_EQ(streamchoice::choose(ep, epOrder, nullptr, &series), epOrder[0]);
-
-    // fallbacks: the automatic order without the streams tried
-    std::set<size_t> tried = {order[0]};
-    CHECK_EQ(streamchoice::nextFallback(order, tried, all.size()), order[1]);
-    tried.insert(order[1]);
-    tried.insert(order[2]);
-    CHECK_EQ(streamchoice::nextFallback(order, tried, all.size()), all.size());
-
-    // starting: everything answered, the remembered stream arrived, or the grace period after the first stream
-    CHECK(streamchoice::readyToStart(true, 0, false, 0));
-    CHECK(streamchoice::readyToStart(false, 1, true, 0));
-    CHECK(!streamchoice::readyToStart(false, 2, false, 1.0));
-    CHECK(streamchoice::readyToStart(false, 2, false, streamchoice::START_GRACE));
-    CHECK(!streamchoice::readyToStart(false, 0, false, 30));
+    CHECK_EQ(streamchoice::continuing(ep, nullptr, &series), ep.size());
+    series.bingeGroup.clear();
+    CHECK(!streamchoice::remembersAny(nullptr, &series));   // nothing a series entry could find
 }
 
 // 1.0.0: an add-on that lists its 4K streams first (Torrentio's answer for John Wick 3 on 2026-12-12: 482 streams,
@@ -321,19 +329,22 @@ TEST(stream_choice_keeps_every_resolution_and_marks_the_recommended) {
     const std::vector<size_t> onlyKept = streamchoice::keepBalanced(only, 60);
     CHECK(onlyKept.size() == 60 && onlyKept.back() == 59);
 
-    // merge: two add-ons together stay at MAX_OPTIONS, with 1080p among them
+    // NEXT4 §8: merge keeps every stream of real answers (the 60 cap is gone): two add-ons, 120 streams
     std::vector<sources::StreamOption> all;
     streamchoice::merge(all, std::vector<sources::StreamOption>(answer.begin(), answer.begin() + 60));
-    streamchoice::merge(all, std::vector<sources::StreamOption>(answer.begin() + 83, answer.begin() + 143));
-    CHECK_EQ(all.size(), streamchoice::MAX_OPTIONS);
+    const streamchoice::MergeCounts two = streamchoice::merge(
+            all, std::vector<sources::StreamOption>(answer.begin() + 83, answer.begin() + 143));
+    CHECK_EQ(all.size(), (size_t) 120);
+    CHECK(two.added == 60 && two.duplicates == 0 && two.dropped == 0);
     bool has1080 = false;
     for (const auto &o: all) has1080 |= o.name.find("1080p") == 0;
     CHECK(has1080);
 
-    // the marks: the console's choice (1080p H.264) recommended, the first 4K of the order as the best 4K option
+    // the marks: the console's choice (1080p H.264) recommended, the first 4K of its ranking as the best 4K option
+    // (marks per position of the order given: here the ranking itself, so the recommended one is first)
     std::vector<sources::StreamOption> list;
     for (size_t i: kept) list.push_back(answer[i]);
-    const std::vector<size_t> order = streamchoice::order(list, contextFor(""));
+    const std::vector<size_t> order = streamchoice::rank(list, contextFor(""));
     const std::vector<sourceinfo::Badge> marks = sourceinfo::badges(list, order);
     CHECK(marks.size() == order.size() && marks[0] == sourceinfo::Badge::Recommended);
     CHECK(list[order[0]].name.find("1080p") == 0);
@@ -348,15 +359,48 @@ TEST(stream_choice_keeps_every_resolution_and_marks_the_recommended) {
     CHECK(recommended == 1 && best4k == 1);
     // only 4K: nothing recommended (none is expected to play well here), the best 4K still marked; one stream: no mark
     std::vector<sources::StreamOption> fourK(answer.begin(), answer.begin() + 5);
-    const std::vector<size_t> o4 = streamchoice::order(fourK, contextFor(""));
+    const std::vector<size_t> o4 = streamchoice::rank(fourK, contextFor(""));
     const std::vector<sourceinfo::Badge> m4 = sourceinfo::badges(fourK, o4);
     CHECK(m4[0] == sourceinfo::Badge::Best4K && m4[1] == sourceinfo::Badge::None);
     std::vector<sources::StreamOption> one(answer.begin() + 83, answer.begin() + 84);
-    CHECK(sourceinfo::badges(one, streamchoice::order(one, contextFor("")))[0] == sourceinfo::Badge::None);
+    CHECK(sourceinfo::badges(one, streamchoice::rank(one, contextFor("")))[0] == sourceinfo::Badge::None);
     // nothing said about the picture: no recommendation
     std::vector<sources::StreamOption> plain(answer.end() - 3, answer.end());
-    const std::vector<sourceinfo::Badge> mp = sourceinfo::badges(plain, streamchoice::order(plain, contextFor("")));
+    const std::vector<sourceinfo::Badge> mp = sourceinfo::badges(plain, streamchoice::rank(plain, contextFor("")));
     CHECK(mp[0] == sourceinfo::Badge::None);
+
+    // 1.1.0: in the account's order (the lists) the same streams carry the same marks, where they stand; the viewer's
+    // languages change no mark (a Turkish dub is no reason to recommend a stream for this console)
+    {
+        const std::vector<size_t> shownOrder = streamchoice::order(list, contextFor(""));
+        const std::vector<sourceinfo::Badge> asListed = sourceinfo::badges(list, shownOrder);
+        CHECK(asListed[order[0]] == sourceinfo::Badge::Recommended);
+        for (size_t r = 0; r < order.size(); r++) {
+            CHECK(asListed[order[r]] == marks[r]);
+        }
+        std::vector<sources::StreamOption> dubbed = list;
+        dubbed.back().name = "720p x264 TR Dublaj";
+        const streamchoice::Context tur = contextFor("tur");
+        const std::vector<sourceinfo::Badge> withTur = sourceinfo::badges(dubbed, streamchoice::order(dubbed, tur), &tur);
+        const streamchoice::Context none = contextFor("");
+        CHECK(withTur == sourceinfo::badges(dubbed, streamchoice::order(dubbed, none), &none));
+        CHECK(withTur.back() == sourceinfo::Badge::None);
+    }
+
+    // the native path's player plays 4K films: the same answer, a 4K stream recommended and no second mark for 4K
+    quality::setEngine(quality::Engine::Native);
+    const std::vector<size_t> on = streamchoice::rank(list, contextFor(""));
+    const std::vector<sourceinfo::Badge> mn = sourceinfo::badges(list, on);
+    CHECK(list[on[0]].name.find("2160p") == 0 && mn[0] == sourceinfo::Badge::Recommended);
+    CHECK(std::count(mn.begin(), mn.end(), sourceinfo::Badge::Best4K) == 0);
+    const streamchoice::Context c = contextFor("");
+    const sourceinfo::Info info = sourceinfo::describe(list[on[0]], c, nullptr, false);
+    CHECK(info.status.find(i18n::tr("quality.unlikely")) == std::string::npos && !info.problem);
+    const sources::StreamOption fast = option("http://t/f", "torrentio", "2160p HEVC 60fps");
+    CHECK(sourceinfo::describe(fast, c, nullptr, false).status.find(i18n::tr("quality.near_limit")) != std::string::npos);
+    const sources::StreamOption dv = option("http://t/d", "torrentio", "2160p DV HEVC");
+    CHECK(sourceinfo::describe(dv, c, nullptr, false).status.find(i18n::tr("quality.dv_only")) != std::string::npos);
+    quality::setEngine(quality::Engine::Classic);
 }
 
 TEST(stream_prefs_store) {
@@ -403,6 +447,24 @@ TEST(stream_prefs_store) {
     CHECK(prefs.size() == StreamPrefs::MAX_ENTRIES && prefs.item("m0") == nullptr && prefs.item("tt1") == nullptr);
     prefs.forget("m449");
     CHECK(prefs.item("m449") == nullptr);
+}
+
+// NEXT3 §12: the sheet's old per-source "Best for this console" list is not read any more; a file that has it keeps
+// every remembered stream and loses only that list at the next save
+TEST(stream_prefs_drop_the_old_order_choice_only) {
+    const std::string legacy = R"({"version":1,"streams":{"i:tt1":{"addon":"org.a","key":"k1","manual":true,"at":10},)"
+                               R"("s:tt2":{"addon":"org.b","key":"k2","bingeGroup":"g","at":20}},)"
+                               R"("languagesIgnored":["p1","p2"]})";
+    StreamPrefs prefs("/nonexistent-dir-for-tests");
+    CHECK(prefs.deserialize(legacy));
+    CHECK(prefs.hadLegacyOrder() && prefs.dirty());   // saved again at the next save
+    CHECK(prefs.size() == 2 && prefs.item("tt1") && prefs.item("tt1")->manual && prefs.series("tt2")
+          && prefs.series("tt2")->bingeGroup == "g");
+    const std::string text = prefs.serialize();
+    CHECK(text.find("languagesIgnored") == std::string::npos && text.find("\"k1\"") != std::string::npos
+          && text.find("\"k2\"") != std::string::npos);
+    StreamPrefs again("/nonexistent-dir-for-tests");
+    CHECK(again.deserialize(text) && !again.hadLegacyOrder() && !again.dirty() && again.size() == 2);
 }
 
 TEST(stremio_search_catalogs_and_binge_groups) {

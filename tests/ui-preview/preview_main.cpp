@@ -1,5 +1,5 @@
 // Runs the real App on the PC, offscreen, with a scripted virtual controller, and writes the frames it draws.
-// Script (one command per line):  wait <s> | press <button> [times] | shot <name> | quit
+// Script (one command per line):  wait <s> | press <button> [times] | down <button> | up <button> | shot <name> | quit
 #include <SDL2/SDL.h>
 #include "../../src/player/enhance/pipeline.h"
 #include "../../src/app/screens.h"
@@ -64,6 +64,9 @@ namespace {
             if (pressPhase == 0) { SDL_JoystickSetVirtualButton(pad, button(s.arg), 1); pressPhase = 1; started = clockNow(); }
             else if (pressPhase == 1 && t > 0.06) { SDL_JoystickSetVirtualButton(pad, button(s.arg), 0); pressPhase = 2; started = clockNow(); }
             else if (pressPhase == 2 && t > 0.25) { pressPhase = 0; started = clockNow(); done = --pressesLeft == 0; }
+        } else if (s.cmd == "down" || s.cmd == "up") {   // NEXT1-FIX1: a button held (down) and let go (up)
+            SDL_JoystickSetVirtualButton(pad, button(s.arg), s.cmd == "down" ? 1 : 0);
+            done = true;
         } else if (s.cmd == "open") {   // pages that only some builds have in their menus
 #ifdef PS4IPTV_CONSOLE_TEST
             if (s.arg == "console-test") app->push(screens::makeConsoleTest(*app));
@@ -71,6 +74,11 @@ namespace {
             if (s.arg == "settings") app->push(screens::makeSettings(*app));
             if (s.arg == "downloads") app->push(screens::makeDownloads(*app));
             if (s.arg == "stremio") screens::openStremio(*app);   // NG27-FIX1: the source chooser's Stremio card
+            done = true;
+        } else if (s.cmd == "where") {   // NEXT1-FIX1: the top screen, printed (never fails)
+            const auto *screen = app->top();
+            printf("where %s: %s\n", s.arg.c_str(), screen ? screen->name() : "(none)");
+            fflush(stdout);
             done = true;
         } else if (s.cmd == "expect") {
             const auto *screen = app->top();
@@ -93,8 +101,13 @@ namespace {
     }
 }
 
+// native_host.cpp (v7_ui_preview_native only): the console's native drawing in place of OpenGL
+void v7_preview_native_start() __attribute__((weak));
+void v7_preview_next() __attribute__((weak));
+
 extern "C" void v7_preview_swap(SDL_Window *w) {
     if (app != nullptr) step();
+    if (v7_preview_next) v7_preview_next();
     SDL_GL_SwapWindow(w);
     SDL_Delay(8);
 }
@@ -122,6 +135,7 @@ int main(int argc, char **argv) {
     int dev = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 20, 0);
     if (dev < 0) { fprintf(stderr, "virtual pad: %s\n", SDL_GetError()); return 1; }
     pad = SDL_JoystickOpen(dev);
+    if (v7_preview_native_start) v7_preview_native_start();
     App *a = new App();
     if (const char *hz = getenv("PREVIEW_HZ")) {   // the preview has no screen whose refresh rate could be measured
         enhance::Control::get().setScreenHz(atof(hz));

@@ -324,6 +324,14 @@ namespace fs {
         }
     }
 
+    bool restoreInterruptedSave(const std::string &path) {
+        const std::string bak = path + ".bak";
+        if (exists(path) || !exists(bak) || isDir(bak)) {
+            return false;
+        }
+        return replaceFile(bak, path);
+    }
+
     std::string keepDamagedCopy(const std::string &path) {
         if (!exists(path) || isDir(path) || fileSize(path) <= 0) {
             return "";   // nothing there, or nothing in it to keep

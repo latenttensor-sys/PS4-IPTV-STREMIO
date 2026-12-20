@@ -10,7 +10,7 @@ program's source, the changes it makes to mpv, FFmpeg, libtorrent, libass, FreeT
 scripts and the exact third-party source archives it was built from - is published with each release, next to the
 packages:
 
-    https://github.com/realityofai32-stack/PS4-IPTV/releases
+    https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/releases
 
     V7-Player-<version>-source.tar.xz   (made by scripts/make-source-bundle.sh; SHA256SUMS.txt lists its checksum)
 

@@ -307,6 +307,16 @@ namespace tracks {
         if (l == "ell") {
             return 1253;
         }
+        // P6 §11.1: the libmpv of NEXT1 (sd_ass-next1.patch) reads these; an older one reads them as 1252
+        if (l == "heb" || l == "yid") {
+            return 1255;
+        }
+        if (l == "ara" || l == "fas" || l == "urd") {
+            return 1256;
+        }
+        if (l == "lit" || l == "lav" || l == "est") {
+            return 1257;
+        }
         if (l.empty() || !isKnownLanguage(l)) {
             return turkishUi ? 1254 : 1252;
         }

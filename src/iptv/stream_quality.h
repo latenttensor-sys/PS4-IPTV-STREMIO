@@ -61,11 +61,27 @@ namespace quality {
         Unsupported    // AV1 (no decoder in this build)
     };
 
+    // What plays it: Classic is the player above (mpv drawing through Piglet, 4K halved first). Native is the NATIVE
+    // path (category gd: the compositor takes 4K as decoded), by NATIVE3's console Validation of 2026-12-17: HEVC 10-bit
+    // 3840x1600 decoded at 56.8 pictures/s, 3840x2160 24 fps at 44.4 (played without a drop, as was 4096x2160 at 34.8),
+    // 3840x2160 50 fps at 50.3 (no more than real time), 4K H.264 of 40 Mbit/s at 114.7. Its Fit:
+    //   Good / Demanding   at least 1.4 times real time (the DCI film's 1.45 played), HDR10 and HLG included
+    //   Uncertain          0.85 - 1.4: 4K at 50 / 60 fps, 4K above about 50 Mbit/s, 4K VP9 (never measured)
+    enum class Engine { Classic, Native };
+
+    Engine engine();   // the build's (V7_NATIVE)
+
+    void setEngine(Engine engine);   // the tests
+
     // pictures a second software decoding can be expected to deliver against those the file needs (2 = twice as many;
     // 0 = not a software case: hardware H.264, or nothing said)
-    double softwareHeadroom(const Advertised &a);
+    // mbps: the average bitrate when the caller knows it (0: the advertised one; nothing: a usual one)
+    double softwareHeadroom(const Advertised &a, double mbps = 0);
 
-    Fit ps4Fit(const Advertised &a);
+    Fit ps4Fit(const Advertised &a, double mbps = 0);
+
+    // Dolby Vision without an HDR10 / HLG base (profile 5), as stated: its colours cannot be shown
+    bool dolbyVisionOnly(const Advertised &a);
 
     // "1080p · HEVC · HDR10 · DD+ 5.1 Atmos · 2.1 GB · WEB-DL" (what is known, in this order; "" when nothing)
     std::string summary(const Advertised &a);
@@ -101,6 +117,11 @@ namespace quality {
         std::vector<double> penalties;                    // an unreliable source, a stream the server said is gone ...
         double limitMbps = 0;                             // what the network could not sustain lately (0 = unknown)
         Preference preference = Preference::Balanced;
+        // NEXT1-FIX1 §3: the language points worked out by the caller (app/language_evidence.h: what is confirmed,
+        // advertised or inferred); when given they replace the advertised-only reading below (all 0: the languages
+        // are not counted)
+        bool languagePointsGiven = false;
+        std::vector<double> languagePoints;
     };
 
     std::vector<size_t> rank(const std::vector<Advertised> &list, const RankOptions &options);
@@ -124,6 +145,10 @@ namespace quality {
         std::string transfer;      // mpv gamma: "pq" (HDR10 / DV), "hlg", "bt.1886" ...
         std::string audioCodec;
         int audioChannels = 0;
+        // §4: the languages of the subtitle tracks inside the stream (the file's own, not loaded from outside)
+        std::vector<std::string> subtitleLanguages;
+        // NEXT1-FIX1 §3: the languages of its audio tracks (the file's own; normalized ISO 639-2/T)
+        std::vector<std::string> audioLanguages;
     };
 
     // bit depth of an mpv / FFmpeg pixel format name ("yuv420p" 8, "yuv420p10" / "p010" 10, "yuv420p12" 12)

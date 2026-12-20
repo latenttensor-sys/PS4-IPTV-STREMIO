@@ -12,7 +12,11 @@
 #include "../../platform/log.h"
 #include "../../platform/termination.h"
 #include "../../torrent/mpv_bridge.h"
+#include "../../smb/mpv_bridge.h"
 #include "../stability.h"
+#if V7_NATIVE
+#include "../../native/screen.h"
+#endif
 #ifdef PS4IPTV_HWDEC_VALIDATED
 #include "../hwdec/validated/client.h"
 #include "../hwdec/validated/runtime.h"
@@ -23,9 +27,13 @@ extern "C" int ps4_mpv_use_precompiled_shaders;
 extern "C" int ps4_mpv_dump_shaders;
 #endif
 
+#if V7_NATIVE
+#include "../../../scripts/mpv-ps4/v7_native_picture.h"
+#else
 static void *get_proc_address_mpv(void *unused, const char *name) {
     return SDL_GL_GetProcAddress(name);
 }
+#endif
 
 // mpv_set_option_string + log the result
 static int set_option(mpv_handle *handle, const char *name, const char *value) {
@@ -80,6 +88,11 @@ Mpv::Mpv(const std::string &configPath, bool initRender) {
     }
 #endif
     set_option(handle, "audio-channels", "stereo");
+#if V7_NATIVE
+    if (initRender) {   // as late as the pictures (Playback::mpvDelay adds it to the user's delay)
+        set_option(handle, "audio-delay", std::to_string(native::PICTURES_LATER).c_str());
+    }
+#endif
 #ifdef __PS4__
     set_option(handle, "ignore-path-in-watch-later-config", "yes");
 #endif
@@ -116,8 +129,19 @@ Mpv::Mpv(const std::string &configPath, bool initRender) {
     if (initRender && !torrent::bridge::install(handle)) {
         LOG_W("mpv", "the torrent protocol could not be registered: torrents cannot play");
     }
+    // NEXT1 P8: files of a network share play as "v7smb://<id>" (smb/mpv_bridge.h): read through libsmb2, no address
+    // or password in what mpv sees
+    if (initRender && !smb::bridge::install(handle)) {
+        LOG_W("mpv", "the network share protocol could not be registered: network shares cannot play");
+    }
 
     if (initRender) {
+#if V7_NATIVE   // mpv hands the decoded picture over (scripts/mpv-ps4/vo_v7native.c), V7's compositor draws it
+        mpv_render_param params[]{
+                {MPV_RENDER_PARAM_API_TYPE, (void *) V7_NATIVE_API_TYPE},
+                {MPV_RENDER_PARAM_INVALID,  nullptr}
+        };
+#else
         mpv_opengl_init_params gl_init_params{get_proc_address_mpv,
                                               nullptr,
                                               nullptr};
@@ -126,6 +150,7 @@ Mpv::Mpv(const std::string &configPath, bool initRender) {
                 {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init_params},
                 {MPV_RENDER_PARAM_INVALID,            nullptr}
         };
+#endif
 
         exitflow::step(exitflow::Step::RenderCreate);
         res = mpv_render_context_create(&context, handle, params);
@@ -149,6 +174,9 @@ Mpv::~Mpv() {
 #endif
     if (context) {
         exitflow::boundary(exitflow::Stage::FreeRender,true);
+#if V7_NATIVE
+        native::screen::clearVideo();   // its picture's memory is mpv's
+#endif
         mpv_render_context_free(context);
         exitflow::boundary(exitflow::Stage::FreeRender,false);
     }

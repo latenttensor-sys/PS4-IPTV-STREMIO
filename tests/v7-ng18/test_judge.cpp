@@ -180,6 +180,123 @@ int main() {
     CHECK(judge(paced).state == consoletest::State::Passed);
     CHECK(judge(good).text.find("of real time") == std::string::npos);
 
+    // NATIVE5-FIX1: a smoothing step whose motion engine stepped down to NATIVE4's fails (Selection did not keep up),
+    // as NATIVE5's guard turning the smoothing off failed it; a step without smoothing is not judged on it
+    Played smooth = good;
+    smooth.askedRestore = false;
+    smooth.restored = 0;
+    smooth.askedSmooth = true;
+    smooth.smooth = (int) enhance::Smooth::Fixed60;
+    smooth.sustainedSwaps = 900;
+    smooth.sustainedGaps[0] = 900;
+    smooth.sustainedGaps[1] = smooth.sustainedGaps[2] = 0;
+    smooth.created = 720;
+    const Outcome smoothOutcome = judge(smooth);
+    CHECK(smoothOutcome.state == consoletest::State::Passed && smoothOutcome.text.find("motion engine") == std::string::npos);
+    smooth.engineStepDowns = 2;
+    CHECK(fails(smooth, "the motion engine stepped down 2 times"));
+    // NATIVE5-FIX2: each pair's engine in the line; more than 5 % of the pairs made by NATIVE4 at their deadline fail
+    smooth.engineStepDowns = 0;
+    smooth.selectionPairs = 290;
+    smooth.deadlinePairs = 10;
+    const Outcome shared = judge(smooth);
+    CHECK(shared.state == consoletest::State::Passed
+          && shared.text.find("Selection made 290 of 300 pairs (96.7 %; NATIVE4 0 stepped down, 10 at their deadline, "
+                              "0 by the film gate)") != std::string::npos);
+    smooth.selectionPairs = 280;
+    smooth.deadlinePairs = 20;
+    CHECK(fails(smooth, "Selection was too late for 20 of 300 pairs"));
+    // NATIVE5-FIX4: pairs NATIVE4 made by the film gate are planned, not late: they pass, and are in the line with the
+    // gate's decisions, the grace's misses (judged with all the missed), the workers' load and the GPU search's times
+    Played gated = smooth;
+    gated.selectionPairs = 0;
+    gated.deadlinePairs = 0;
+    gated.gatePairs = 300;
+    gated.gateWhy = "not admitted: restoration works on this source (Selection would slow it)";
+    gated.graceMisses = 2;
+    gated.missed = 2;
+    gated.workerLoad = 0.51;
+    gated.gpuSearchP50 = 9.5;
+    gated.gpuSearchP95 = 14.0;
+    gated.gpuQueueP50 = 7.4;
+    gated.gpuQueueP95 = 11.0;
+    const Outcome gatedOutcome = judge(gated);
+    CHECK(gatedOutcome.state == consoletest::State::Passed
+          && gatedOutcome.text.find("Selection made 0 of 300 pairs (0.0 %; NATIVE4 0 stepped down, 0 at their deadline, "
+                                    "300 by the film gate)") != std::string::npos
+          && gatedOutcome.text.find("film gate: admitted 0, gave way 0 (not admitted: restoration") != std::string::npos
+          && gatedOutcome.text.find("2 of the missed in the start/seek grace") != std::string::npos
+          && gatedOutcome.text.find("motion workers 51 %") != std::string::npos
+          && gatedOutcome.text.find("GPU search ms p50 9.5 p95 14.0 (queue p50 7.4 p95 11.0)") != std::string::npos);
+    gated.graceMisses = gated.missed = 5;   // 5 of 720 made: over 0.5 %, grace or not
+    CHECK(fails(gated, "the smoothing missed pictures"));
+    // NATIVE5-FIX4: 4K smoothing back to Original fails a step that asked for it, with why
+    Played large = smooth;
+    large.selectionPairs = large.deadlinePairs = 0;
+    large.motionYields = 1;
+    large.largeFellBack = true;
+    large.yieldsDrops = 1;
+    CHECK(fails(large, "motion smoothing gave way 1 times"));
+    CHECK(judge(large).text.find("back to Original for the rest of the video (missed 0, mpv drops 1, slower than real "
+                                 "time 0)") != std::string::npos);
+    // NATIVE5-FIX5: the GPU's busy share by its own clock: only where measured, the sum of its three kinds of work; a
+    // measurement in the line, never a verdict
+    CHECK(judge(gated).text.find("GPU busy") == std::string::npos);
+    Played busy = gated;
+    busy.graceMisses = busy.missed = 2;
+    busy.gpuDrawMsPerS = 480;
+    busy.gpuSearchMsPerS = 345;
+    busy.gpuRestoreMsPerS = 177;
+    const Outcome busyOutcome = judge(busy);
+    CHECK(busyOutcome.state == consoletest::State::Passed
+          && busyOutcome.text.find("GPU busy 100 % by its own clock (drawing 480, search 345, restoration 177 ms a "
+                                   "second)") != std::string::npos);
+    busy.gpuSearchMsPerS = busy.gpuRestoreMsPerS = -1;   // drawing only: the others count 0
+    CHECK(judge(busy).text.find("GPU busy 48 % by its own clock (drawing 480, search 0, restoration 0 ms a second)")
+          != std::string::npos);
+    // NATIVE5-FIX6: the last picture of pairs with three, the misses' first picture, the ready pairs and the GPU order:
+    // measurements in the line, never a verdict (missed still decides alone)
+    CHECK(judge(gated).text.find("last of 3") == std::string::npos
+          && judge(gated).text.find("ready pairs") == std::string::npos
+          && judge(gated).text.find("drawing first") == std::string::npos
+          && judge(gated).text.find("room and frame pool") == std::string::npos);
+    Played last3 = busy;
+    last3.lastOf3 = 141;
+    last3.lastOf3Late = 2;
+    last3.lastOf3InputsLate = 0;
+    last3.lastOf3Waited = 2;
+    last3.lastOf3MarginP5 = 3.25;
+    last3.lastOf3MarginP50 = 11.5;
+    last3.missedLastOf3 = 2;
+    last3.missedOther = 0;
+    last3.readyPairs = 1.4;
+    last3.searchGaveWay = 300;
+    last3.restoreGaveWay = 120;
+    last3.drawFirst = true;   // NATIVE5-FIX6's candidate (an engineering step since NATIVE6)
+    const Outcome last3Outcome = judge(last3);
+    CHECK(last3Outcome.state == busyOutcome.state
+          && last3Outcome.text.find("last of 3: 141 drawn, 2 late (inputs late 0, waited 2), margin ms p5 3.2 p50 11.5")
+                     != std::string::npos
+          && last3Outcome.text.find("first missed at the last of 3 2, elsewhere 0") != std::string::npos
+          && last3Outcome.text.find("ready pairs 1.4") != std::string::npos
+          && last3Outcome.text.find("drawing first (search waited 300, restoration 120 times)") != std::string::npos);
+    last3.drawFirst = false;   // NATIVE6: the product's order (NATIVE5-FIX5's)
+    last3.searchGaveWay = last3.restoreGaveWay = 0;
+    CHECK(judge(last3).text.find("drawing first") == std::string::npos
+          && judge(last3).text.find("room and frame pool") == std::string::npos);
+    last3.fix5Lookahead = true;   // NATIVE6 A/B: NATIVE5-FIX5's room and pool
+    CHECK(judge(last3).text.find("NATIVE5-FIX5's room and frame pool") != std::string::npos
+          && judge(last3).state == last3Outcome.state);
+    // the detail is never cut (NATIVE5-FIX1's 400 characters)
+    Played longText = smooth;
+    longText.gpuProblem = std::string(700, 'x');
+    longText.askedGpu = true;
+    CHECK(judge(longText).text.find(std::string(700, 'x')) != std::string::npos);
+    Played plain = good;
+    plain.engineStepDowns = 1;   // not asked: only in the line
+    CHECK(judge(plain).state == consoletest::State::Passed
+          && judge(plain).text.find("motion engine stepped down 1 times") != std::string::npos);
+
     printf("%s judge: %d checks, %d failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

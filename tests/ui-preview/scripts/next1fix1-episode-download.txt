@@ -1,0 +1,31 @@
+# NEXT1-FIX1 §4: in a Stremio series' details the focused episode's Options is Download: it opens the download source
+# sheet of exactly that episode (S01E02 here); Triangle keeps the episode's other actions; Circle closes both
+wait 7
+press up 1
+press right 3
+wait 0.5
+press x 1
+wait 5
+press right 1
+wait 0.5
+press x 1
+wait 5
+expect series-detail
+press down 2
+press down 1
+wait 1
+shot 01-episode-2-focused
+press options 1
+wait 5
+shot 02-options-download-sheet
+press o 1
+wait 1
+expect series-detail
+press triangle 1
+wait 1
+expect menu
+shot 03-triangle-more
+press o 1
+wait 1
+expect series-detail
+quit

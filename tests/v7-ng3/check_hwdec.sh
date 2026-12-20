@@ -12,7 +12,7 @@ ff="$repo/build/hwdec-integration-1-host/ffmpeg-5.0"
 export ASAN_OPTIONS=detect_leaks=0
 g++ -std=c++17 "${flags[@]}" -no-pie "$repo/tests/v7-hwdec-player-3/test_lifecycle.cpp" "$repo/src/platform/termination.cpp" "$repo/src/platform/thread_id.cpp" -o "$out/lifecycle-test"
 "$out/lifecycle-test"
-g++ -std=c++17 "${flags[@]}" -no-pie "$repo/tests/v7-ng3/test_client.cpp" "$v/client.cpp" "$repo/src/platform/clock.cpp" "$repo"/src/i18n/{i18n,strings_en,strings_tr}.cpp "$repo"/src/core/{utf8,format}.cpp "$repo/src/platform/termination.cpp" "$repo/src/platform/thread_id.cpp" -o "$out/client-test"
+g++ -std=c++17 "${flags[@]}" -no-pie "$repo/tests/v7-ng3/test_client.cpp" "$v/client.cpp" "$repo/src/platform/clock.cpp" "$repo"/src/i18n/{i18n,strings_en,strings_tr,strings_es,strings_fr,strings_de,strings_pt,strings_ru}.cpp "$repo"/src/core/{utf8,format}.cpp "$repo/src/platform/termination.cpp" "$repo/src/platform/thread_id.cpp" -o "$out/client-test"
 "$out/client-test"
 g++ -std=c++17 "${flags[@]}" -no-pie "$repo/tests/v7-ng3/test_hwsession.cpp" "$v/session.cpp" "$repo/src/player/hwdec/hwdec_core.cpp" -o "$out/session-test"
 "$out/session-test"

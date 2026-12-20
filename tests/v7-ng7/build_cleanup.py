@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""NG7 cleanup of regenerable V7 build intermediates in build/ (authorized in the NG7 brief). Dry run unless --apply.
+"""NG7 cleanup of regenerable V7 build intermediates in build/ (authorized in the NG7 brief). Dry run only:
+--apply is disabled since 2026-12-13 (use scripts/storage/v7_storage.py).
 
-    build_cleanup.py <repo> [--apply]
+    build_cleanup.py <repo>
 
 Removes only, outside every sealed checkpoint (build/checkpoint-*), without following symlinks:
   1. pkg_romfs/ staging folders in a folder that holds the .pkg built from them (the files are inside that package);
@@ -26,7 +27,11 @@ def size_of(d):
     return t
 
 def main():
-    repo = os.path.realpath(sys.argv[1]); build = os.path.join(repo, "build"); apply = "--apply" in sys.argv
+    if '--apply' in sys.argv:   # disabled 2026-12-13: this phase script predates the storage protection rules
+        sys.exit('--apply is disabled: this is a historical NG7 script and does not know the current protected '
+                 'places. The dry run still works. Clean build/ only with scripts/storage/v7_storage.py '
+                 '(docs/STORAGE-POLICY.md).')
+    repo = os.path.realpath(sys.argv[1]); build = os.path.join(repo, "build"); apply = False   # dry run only
     assert os.path.isdir(os.path.join(repo, ".git")) and os.path.isdir(build) and not os.path.islink(build)
     out = {"applied": apply, "removed": [], "kept_pkgs": 0}
     pkgs_by_release = {}

@@ -164,11 +164,17 @@ namespace stremio_api {
     }
 
     bool parseUser(const json::Value &result, std::string &email) {
+        std::string id;
+        return parseUser(result, email, id);
+    }
+
+    bool parseUser(const json::Value &result, std::string &email, std::string &accountId) {
         if (!result.isObject() || !result.has("_id")) {
             return false;
         }
         email = result["email"].asString();
-        return true;
+        accountId = result["_id"].isString() ? result["_id"].asString() : json::write(result["_id"], false);
+        return !accountId.empty();
     }
 
     bool parseCollection(const json::Value &result, std::vector<Descriptor> &out) {
@@ -250,6 +256,7 @@ namespace stremio_api {
             it.state.flaggedWatched = number(s["flaggedWatched"]);
             it.state.duration = number(s["duration"]);
             it.state.videoId = s["video_id"].isString() ? s["video_id"].asString() : "";
+            it.state.watched = s["watched"].isString() ? s["watched"].asString() : "";   // NATIVE6
             out.push_back(std::move(it));
         }
         return true;
@@ -277,6 +284,9 @@ namespace stremio_api {
         s.set("flaggedWatched", json::Value::makeInt(item.state.flaggedWatched));
         s.set("duration", json::Value::makeInt(item.state.duration));
         s.set("video_id", item.state.videoId.empty() ? json::Value() : str(item.state.videoId));
+        if (!item.state.watched.empty()) {
+            s.set("watched", str(item.state.watched));   // NATIVE6 (an empty one: the account's own value stays)
+        }
         if (!s["noNotif"].isBool()) {
             s.set("noNotif", json::Value::makeBool(false));
         }
@@ -462,7 +472,8 @@ namespace stremio_api {
                && a.temp == b.temp && a.ctimeMs == b.ctimeMs && x.lastWatchedMs == y.lastWatchedMs
                && x.timeWatched == y.timeWatched && x.timeOffset == y.timeOffset
                && x.overallTimeWatched == y.overallTimeWatched && x.timesWatched == y.timesWatched
-               && x.flaggedWatched == y.flaggedWatched && x.duration == y.duration && x.videoId == y.videoId;
+               && x.flaggedWatched == y.flaggedWatched && x.duration == y.duration && x.videoId == y.videoId
+               && x.watched == y.watched;   // NATIVE6
     }
 
     bool episodeOf(const std::string &videoId, std::string &seriesId, int &season, int &episode) {

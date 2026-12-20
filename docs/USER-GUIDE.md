@@ -1,12 +1,12 @@
-# V7 Player 1.0.0 user guide
+# V7 Player 1.1.0 user guide
 
 The details behind the [README](../README.md). For what changed in this release and how it was tested, see the
-[1.0.0 release notes](releases/v1.0.0.md).
+[1.1.0 release notes](releases/v1.1.0.md).
 
 - [Lite and Premium](#lite-and-premium)
 - [Installing and updating](#installing-and-updating)
 - [Sources](#sources), [Live TV](#live-tv-in-the-player), [Jellyfin / Emby and Stremio](#jellyfin--emby-and-stremio),
-  [Playback](#playback), [Stalker / MAG](#stalker--mag-portals-experimental), [Local Media](#local-media)
+  [Playback](#playback), [Stalker / MAG](#stalker--mag-portals-experimental), [Local Media and network shares](#local-media-and-network-shares)
 - [Controls](#controls)
 - [Compatibility](#compatibility) and [known limitations](#known-limitations)
 - [Support](#support), [building from source](#building-from-source), [license](#license)
@@ -16,8 +16,8 @@ The details behind the [README](../README.md). For what changed in this release 
 | | **V7 Player Lite** | **V7 Player Premium** |
 |---|---|---|
 | Where | [GitHub Releases](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/releases/latest) | [Patreon](https://www.patreon.com/V7Player/posts/v7-player-178023646), one-time purchase |
-| Every source, Live TV, movies, series, Stremio, torrents, downloads, Local Media | ✓ | ✓ |
-| Hardware decoding, HDR tone mapping, subtitles, surround down-mix | ✓ | ✓ |
+| Every source, Live TV, movies, series, Stremio, torrents, downloads, Local Media, network shares | ✓ | ✓ |
+| Hardware decoding, HDR10 output and tone mapping, subtitles, surround down-mix | ✓ | ✓ |
 | **Motion Smoothing** (50 / 60 FPS motion interpolation on the graphics processor) | – | ✓ |
 | **Picture Restoration** (smooths banding and blocky compression artefacts in flat areas, on the graphics processor) | – | ✓ |
 | **Dialogue Enhancement** | – | ✓ |
@@ -34,17 +34,19 @@ every Premium 1.x update. More on how the editions are built: [EDITIONS.md](ng25
 
 You need a PS4 that can install homebrew packages (for example with GoldHEN) and a USB drive formatted exFAT or FAT32.
 
-1. Download `V7-Player-Lite-1.0.0.pkg` from
+1. Download `V7-Player-Lite-1.1.0.pkg` from
    [Releases](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/releases/latest). Check it against
    `SHA256SUMS` if you like.
 2. Copy it to the USB drive and install it with your homebrew package installer.
 3. Start **V7 Player Lite** and choose **Add Source**, or **Local Media** to play files on the console.
 
-**Updating** from V7 IPTV / V7 Player v0.4.0 or v0.5.0: install the new package over the old one. Your sources,
-settings, favorites, history, Continue Watching, playlists and downloads are kept.
+**Updating** from V7 Player 1.0.0, v0.5.0 or V7 IPTV v0.4.0: install the new package over the old one. Your sources,
+accounts, settings, favorites, history, Continue Watching, playlists and downloads are kept. A few settings that
+1.1.0 no longer shows (see the release notes) take their fixed values.
 
-**Premium:** install `V7-Player-Premium-1.0.0.pkg` from Patreon the same way. It appears as a second application,
-**V7 Player Premium**, and finds the sources and settings you already have. You can keep or delete Lite.
+**Premium:** install `V7-Player-Premium-1.1.0.pkg` from Patreon the same way. It appears as a second application,
+**V7 Player Premium**, and finds the sources and settings you already have. It installs over Premium 1.0.0. You can
+keep or delete Lite.
 
 The application stores its data in `/data/PS4IPTV/`. Source details stay on the console.
 
@@ -73,34 +75,50 @@ are (direct play, no server transcoding); resume positions and progress are shar
 
 *Add Source › Stremio* signs in to your Stremio account: scan the code on the screen with your phone and sign in
 there, with nothing to type on the console (e-mail and password work too). Your account's add-ons, library and
-Continue Watching come with you, and what you watch on the console is saved to your account. Without an account, V7
+Continue Watching come with you, and what you watch on the console is saved to your account; you stay signed in until
+you sign out. With Stremio Premium, the catalog order, hidden catalogs and catalog names you set in Stremio are used
+for Movies and Series (V7 Player only reads them). The account is synced at every start and at sign-in (add-ons and
+their settings, catalog order, library, watched items and progress); without internet the data saved on the console
+is used, and the next start syncs again. Without an account, V7
 Player starts with Cinemeta and OpenSubtitles, and you can add add-ons by the address of their `manifest.json`. All
 add-ons work together as one source: catalogs, details, seasons and episodes, streams, search and subtitles. HTTP(S)
 streams and **torrents** play; YouTube, external-link, Usenet and archive streams do not. V7 Player does not include
 or recommend any add-on ([what is supported](ng27/STREMIO-AUDIT.md), [the account](ng27fix1/STREMIO.md)).
 
-**Choosing a stream.** Add-ons often answer with hundreds of streams, best picture first. V7 Player keeps a balanced
-list of up to 60 (1080p, 4K, 720p, lower and unlabelled ones all keep a share) and orders it for this console: what it
-can decode well, your audio and subtitle languages, resolution, bitrate and what played or failed before. The first
-one is marked *Recommended for PS4* when the console can be expected to play it well; the best 4K stream is marked
-*Best 4K option*. Notes such as *likely too heavy
+**Choosing a stream.** Every add-on that offers streams for the title is asked, and the list fills in as they answer.
+The list keeps your Stremio account's order: the add-ons in your order, each add-on's streams as it sends them, every
+add-on's row kept. Your audio and subtitle languages do not move or hide streams; they choose the audio track and
+subtitles when the film plays. A title you have not played before opens this list when you press Play; the stream you
+pick is remembered once it plays, and Play continues from it next time (an episode: the same release as the last
+one). If that stream is gone or cannot be opened, the list opens again; *Options › Source* changes it while playing.
+One stream is marked *Recommended for PS4* when the console can be expected to play it well (*Settings › Stream
+choice* says which kind is marked); the best 4K stream is marked *Best 4K option*. The marks never move a row.
+Notes such as *likely too heavy
 for PS4*, *Dolby Vision only* or *very high bitrate* are warnings only: every stream can still be chosen, and none of
 them is a promise that a stream plays. The marks come from what the add-on says about a stream, which can be wrong.
+L2 / R2 show only 4K, 1080p or 720p-and-lower streams (All by default), and a download lets you pick its exact stream.
+Very large answers are kept up to 1000 streams per add-on and 3000 in all, a share of every resolution.
 
 Torrents use V7 Player's own BitTorrent engine (libtorrent), so no paid service is needed; debrid add-ons work as
 well. A torrent starts playing long before it is complete, can be downloaded for offline viewing, and season packs
 play the right episode. Before anything is shared, V7 Player explains peer-to-peer sharing (peers see the console's IP
-address) and asks for your consent. Uploading is limited and stops with playback unless you choose *Keep sharing*
-(*Settings › Storage*). Only play, download and share what you have the right to.
+address) and asks for your consent. Uploading is limited and stops with playback or the download. *Settings › Storage*
+has *Torrents* (turn it off to withdraw your consent) and *Clear torrent storage* (torrent parts are kept on the
+console, up to 8 GB). Only play, download and share what you have the right to.
 
 ## Playback
 
 - HTTP and HTTPS streams (MPEG-TS, HLS and other formats FFmpeg opens); HTTPS certificates are always verified
 - Exact resume positions, Continue Watching and Recently Watched
 - Next Episode card with automatic season-to-season playback (*Settings › Playback*)
-- Hardware H.264 decoding; HEVC, VP9, MPEG-2 and interlaced video in software; HDR10 / HLG tone-mapped to SDR;
-  Display-P3 colours converted
-- Multiple embedded audio and subtitle tracks; subtitle files from a USB drive; audio and subtitle delay
+- Hardware H.264 decoding; HEVC, VP9, MPEG-2 and interlaced video in software
+- HDR10 / HLG: shown in HDR10 when the TV reports HDR10, otherwise tone-mapped to SDR (automatic, no setting);
+  Display-P3 colours converted. Dolby Vision is not decoded
+- Multiple embedded audio and subtitle tracks; subtitle files from a USB drive; audio delay; subtitle timing in
+  0.25 s steps
+- Playback speed with the normal pitch
+- Each source can keep its own audio and subtitle languages, subtitle mode and stream choice (*Settings › Sources ›
+  Manage*, OPTIONS on a source)
 - Aspect Ratio, Crop / Fill, Zoom and video position
 - Technical info during playback (△)
 
@@ -111,11 +129,16 @@ provider. Portal implementations differ between providers, so compatibility is n
 a login and password for the box and catch-up are not supported, and portal sources cannot be downloaded. The MAC
 address, tokens and device identifiers are never written to the log.
 
-## Local Media
+## Local Media and network shares
 
 *Local Media* lists internal storage (`/data`) and USB drives formatted exFAT or FAT32 (the app sees them as `/usb0`
 … `/usb7`). Folders come first, then the video and audio files the player can open (MKV, MP4, TS / M2TS, AVI, MOV,
 WebM, MP3, FLAC…).
+
+*Local Media › Add network share* plays files from a shared folder on a PC or NAS in your home network (SMB 2 / 3;
+SMB 1 is not supported). Type the server's name or IP address (for example `nas.local` or `192.168.1.20/Movies`),
+and a user name and password if the share needs them. Files resume where you stopped, and subtitle files next to a
+film are found. The password stays on the console.
 
 ## Controls
 
@@ -126,38 +149,44 @@ WebM, MP3, FLAC…).
 | □ | Favorite; download an episode; remove a Continue Watching or Recently Watched item |
 | △ | Search; technical info during playback |
 | OPTIONS | Context menu / settings / playback options |
-| L1 / R1 | Previous / next category, season or tab; on Home: previous / next navigation item |
-| L2 / R2 | Page up / down; seek 1 minute during playback |
+| L1 / R1 | On every main page (Home ... Local Media, Search, Favorites, Downloads, Settings): the previous / next page of the top navigation; hold to move along it and let go to open. On a series page: previous / next season; in the player: previous / next episode or channel |
+| L2 / R2 | On a main page: its own tabs, filters or categories (Search filters, Favorites types, Downloads tabs, Settings categories, Live TV / Movies / Series categories); elsewhere page up / down; seek 1 minute during playback |
 | D-pad ← → | Seek 10 seconds during playback; in the Live TV player: ← channel list (again: groups), → programme guide |
 | D-pad ↑ ↓ | In the Live TV player: previous / next channel |
 
 Hold a direction to move quickly through long lists. **Keyboard** (USB or Bluetooth, US or Turkish Q layout): type
-into search and every text field; arrows = D-pad, Enter = ✕, Esc / Backspace = ○.
+into search and every text field; arrows = D-pad, Enter = ✕, Esc / Backspace = ○, Tab / Shift+Tab = R1 / L1, Page Up /
+Page Down = L2 / R2.
 
 ## Compatibility
 
 | Console / system software | Status |
 |---|---|
 | Base PS4, system software **13.02** with GoldHEN | **Tested on a console** (the developer's), with the full validation run and everyday use |
-| Base PS4, other system software | Not tested; expected to work. Hardware decoding starts at its most conservative setting and the graphics-processor colour path stays off |
-| PS4 Pro | Not tested. The graphics-processor paths stay off |
-| System software **13.52** | **Known issue** from v0.4.0: a close before the first screen was reported; its cause is unknown. Logs help (see Support) |
+| Base PS4 / Slim, system software 9.00 – 12.x | Not tested; expected to work. The graphics processor is checked automatically; a part that does not pass stays off |
+| System software 5.05 – 8.xx | Not tested |
+| PS4 Pro | Not tested; runs as a base PS4 |
 
-Jellyfin / Emby, Stremio add-ons and torrents were tested against local test servers and on a PC; Stremio sign-in,
-account add-ons, library and progress were confirmed on the developer's console. Full details:
-[release notes](releases/v1.0.0.md#supported-configurations).
+If V7 Player closes before its first screen, start it once more: it then writes a startup report to
+`/data/PS4IPTV/reports/` and to a plugged-in USB drive. Attach it to a bug report (see Support).
+
+Jellyfin / Emby, Stremio add-ons, network shares and torrents were tested against local test servers and on a PC.
+Full details: [release notes](releases/v1.1.0.md#supported-configurations).
 
 ## Known limitations
 
-- **Audio is stereo PCM**: no AC-3 / DTS passthrough. **HDR is shown as SDR** (tone-mapped).
+- **Audio is stereo PCM**: no AC-3 / DTS passthrough.
 - Only progressive H.264 up to 1080p uses the hardware decoder; everything else is decoded by the processor. AV1
-  cannot be played.
-- **4K on a base PS4:** 4K video plays scaled to 1080p.
-  - 4K HEVC films are decoded by the processor and may drop pictures, especially with Premium's video enhancements
-    on: at 4K the console has little headroom left for them.
-  - 4K at 50 / 60 frames a second and cinema 4K (4096 pixels wide) are beyond a base PS4.
+  cannot be played. If hardware decoding fails three times in a row, the player uses the processor for a few starts
+  and then tries hardware again by itself.
+- **4K on a base PS4:** the console's output is at most 1080p, so 4K is shown at 1080p.
+  - 4K HEVC is decoded by the processor. Lighter 4K streams play in real time; a demanding one (for example HEVC
+    10-bit at 3840 × 1600) can play at about 15 of its 24 frames a second, with the sound in time.
+  - Premium's Motion Smoothing and Picture Restoration work up to 1080p; 4K always plays as it is.
   - For the smoothest playback, choose a 1080p version: the source list marks one as *Recommended for PS4*.
-  - 4K and HDR output are not supported.
+- **HDR10 output** has not yet been confirmed on an HDR TV.
+- **Motion Smoothing** shows the original picture for a moment at some very fast changes (muzzle flashes, strobes)
+  and in the first seconds after playback starts.
 - **Stremio**: YouTube, external-link, Usenet, archive and DRM-protected streams are not supported, nor Stremio's
   "Local Files" add-on. Private torrents cannot start from a magnet link, and there is no UPnP / NAT-PMP port
   opening.
@@ -181,7 +210,7 @@ account add-ons, library and progress were confirmed on the developer's console.
 ## Building from source
 
 Build and verification scripts are in `scripts/`, with PS4 toolchain files in `cmake/`. Each release publishes its
-complete corresponding source next to the package (`V7-Player-1.0.0-source.tar.xz`): this repository, pPlay, the
+complete corresponding source next to the package (`V7-Player-1.1.0-source.tar.xz`): this repository, pPlay, the
 source archive of every linked library and the build recipes. Library versions, the security fixes applied to them
 and what remains open: [docs/release-1.0.0/DEPENDENCY-SECURITY.md](release-1.0.0/DEPENDENCY-SECURITY.md).
 Step-by-step build instructions for both editions: [BUILDING.md](ng25/BUILDING.md).

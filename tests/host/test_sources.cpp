@@ -2,7 +2,9 @@
 // app/source_info), the add-on protocol's headers / default video / inline streams, the faint light behind posters,
 // untagged track languages, and the Downloads selection.
 
+#include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -246,9 +248,9 @@ TEST(choice_order_uses_checks) {
     std::map<std::string, F::Check> checks;
     checks["gone"].state = F::Check::State::Gone;
     streamchoice::Context c;
-    CHECK_EQ(streamchoice::order(o, c)[0], (size_t) 0);
+    CHECK_EQ(streamchoice::rank(o, c)[0], (size_t) 0);
     c.checks = &checks;
-    CHECK_EQ(streamchoice::order(o, c)[0], (size_t) 1);
+    CHECK_EQ(streamchoice::rank(o, c)[0], (size_t) 1);
     // a size the server confirmed replaces the claimed one
     c.runtimeSeconds = 7200;
     checks["ok"].state = F::Check::State::Available;
@@ -295,6 +297,125 @@ TEST(source_info_never_mixes_or_invents) {
     CHECK(i.problem && i.status.find(i18n::tr("source.gone")) == 0 && i.trust == F::Trust::Claimed);
     i = sourceinfo::describe(option("x", "A", "1080p AV1"), c, nullptr, false);
     CHECK(i.problem && i.status == i18n::tr("quality.unsupported"));
+}
+
+// NEXT2 §6: the redesigned sheet's rows (short parts, each whole) and details panel (every field, where it comes from;
+// "Not stated" when nothing says it: never filled in)
+TEST(source_rows_and_details_never_invent) {
+    i18n::setLanguage(i18n::Language::English);
+    streamchoice::Context c;
+    c.runtimeSeconds = 7140;
+    using sourceinfo::Level;
+    auto fieldOf = [](const sourceinfo::Details &d, const char *labelKey) -> const sourceinfo::Field * {
+        for (const auto &f: d.fields) {
+            if (f.label == i18n::tr(labelKey)) return &f;
+        }
+        return nullptr;
+    };
+    // a stream that says nothing
+    sources::StreamOption bare = option("u0", "Addon", "");
+    sourceinfo::Row r = sourceinfo::rowOf(bare, c, nullptr, false, sourceinfo::Badge::None);
+    CHECK(r.picture == i18n::tr("source.quality_unknown") && r.parts.empty() && r.mark.empty() && !r.problem);
+    sourceinfo::Details d = sourceinfo::detailsOf(bare, c, nullptr, sourceinfo::Evidence());
+    CHECK(d.fields.size() >= 10);
+    for (const auto &f: d.fields) {
+        CHECK(!f.label.empty() && !f.unknown.empty());
+        if (f.value.empty()) CHECK(f.level == Level::Unknown && !f.warning);   // an unknown value has no source
+    }
+    CHECK(fieldOf(d, "source.f.picture")->value.empty() && fieldOf(d, "source.f.size")->value.empty());
+    CHECK(fieldOf(d, "source.f.bitrate")->value.empty() && fieldOf(d, "source.f.audio")->value.empty());
+    CHECK(fieldOf(d, "source.f.server")->value.empty() && fieldOf(d, "source.f.server")->unknown == i18n::tr("source.not_checked"));
+    CHECK(fieldOf(d, "source.f.console")->value.empty());                     // no format stated: no guess
+    CHECK(fieldOf(d, "source.f.delivery")->value == i18n::tr("source.delivery_direct"));
+    CHECK(fieldOf(d, "source.f.my_audio") == nullptr && fieldOf(d, "source.f.my_subtitles") == nullptr);   // no preference
+
+    // a release that states a lot; the bitrate is worked out (Estimated), the size Stated
+    sources::StreamOption film = option("u1", "Addon", "Film.2022.1080p.BluRay.H264.DTS.5.1 Dublaj \xF0\x9F\x92\xBE 11.4 GB");
+    film.filename = "Film.2022.1080p.BluRay.x264.DTS-GROUP.mkv";
+    r = sourceinfo::rowOf(film, c, nullptr, true, sourceinfo::Badge::Recommended);
+    CHECK(r.picture == "1080p \xC2\xB7 H.264" && r.recommended && r.mark == i18n::tr("source.recommended"));
+    CHECK(r.parts.size() == 3 && r.parts[0] == "11 GB" && r.parts[2] == "Addon");
+    for (const auto &p: r.parts) CHECK(p.size() < 40);                         // short parts, never sentences
+    sourceinfo::Evidence ev;
+    ev.audioLanguage = "tur";
+    ev.subtitleLanguage = "tur";
+    ev.audio = langevidence::Audio::Inferred;
+    d = sourceinfo::detailsOf(film, c, nullptr, ev);
+    CHECK(fieldOf(d, "source.f.picture")->level == Level::Stated);
+    const sourceinfo::Field *bitrate = fieldOf(d, "source.f.bitrate");
+    CHECK(bitrate->level == Level::Estimated && bitrate->value.find("\xE2\x89\x88 ") == 0);
+    CHECK(fieldOf(d, "source.f.size")->level == Level::Stated && fieldOf(d, "source.f.audio")->value.find("DTS") == 0);
+    CHECK(fieldOf(d, "source.f.release_type")->value == "BluRay");
+    CHECK(d.release == film.filename);
+    bool myAudio = false, mySubs = false;
+    for (const auto &f: d.fields) {
+        if (f.label == i18n::tr("source.f.my_audio", {"TR"})) {
+            myAudio = true;
+            CHECK(f.value == i18n::tr("source.ev.audio_inferred") && f.level == Level::Estimated);   // possible, not stated
+        }
+        if (f.label == i18n::tr("source.f.my_subtitles", {"TR"})) {
+            mySubs = true;
+            CHECK(f.value.empty() && f.level == Level::Unknown);
+        }
+    }
+    CHECK(myAudio && mySubs);
+    CHECK(fieldOf(d, "source.f.console")->value == i18n::tr("quality.hardware")
+          && fieldOf(d, "source.f.console")->level == Level::Estimated);
+
+    // the server's answers: a problem wins over the badge, and its field says so
+    std::map<std::string, F::Check> checks;
+    checks["u1"] = F::checkOf(404, "", 0, "");
+    c.checks = &checks;
+    r = sourceinfo::rowOf(film, c, nullptr, false, sourceinfo::Badge::Recommended);
+    CHECK(r.problem && !r.recommended && r.mark == i18n::tr("source.mark_gone"));
+    d = sourceinfo::detailsOf(film, c, nullptr, sourceinfo::Evidence());
+    CHECK(fieldOf(d, "source.f.server")->value == i18n::tr("source.gone") && fieldOf(d, "source.f.server")->warning);
+    CHECK(fieldOf(d, "source.f.server")->level == Level::Checked);
+    checks["u1"] = F::checkOf(206, "video/x-matroska", 12000000000LL, "");
+    d = sourceinfo::detailsOf(film, c, nullptr, sourceinfo::Evidence());
+    CHECK(fieldOf(d, "source.f.size")->level == Level::Checked);               // the server's size first
+
+    // measured here: the picture comes from the player only (a "4K" that is really 1080p)
+    Q::Verified v;
+    v.width = 1920;
+    v.height = 800;
+    v.videoCodec = "h264";
+    v.bitDepth = 8;
+    v.audioCodec = "eac3";
+    v.audioChannels = 6;
+    sources::StreamOption claim = option("u2", "A", "4K 2160p HEVC HDR");
+    r = sourceinfo::rowOf(claim, c, &v, false, sourceinfo::Badge::None);
+    CHECK(r.picture.find("4K") == std::string::npos && r.picture.find("1080p") == 0);
+    d = sourceinfo::detailsOf(claim, c, &v, sourceinfo::Evidence());
+    CHECK(fieldOf(d, "source.f.picture")->level == Level::Measured && fieldOf(d, "source.f.picture")->value.find("1920") == 0);
+    CHECK(fieldOf(d, "source.f.audio")->level == Level::Measured);
+    CHECK(fieldOf(d, "source.f.console")->value == i18n::tr("source.console_played"));
+
+    // a torrent: its seeders as stated; none is a problem; a long release name keeps its words, without controls
+    sources::StreamOption t = option("magnet:?xt=urn:btih:ff", "Torrentio", "Film 720p WEB \xF0\x9F\x91\xA4 0");
+    t.torrent.infoHash = std::string(40, 'f');
+    t.filename = std::string(300, 'a') + "\tb";
+    r = sourceinfo::rowOf(t, c, nullptr, false, sourceinfo::Badge::None);
+    CHECK(r.problem && r.mark == i18n::tr("source.mark_no_seeders"));
+    CHECK(std::find(r.parts.begin(), r.parts.end(), i18n::count("source.row_seeders", 0)) != r.parts.end());
+    d = sourceinfo::detailsOf(t, c, nullptr, sourceinfo::Evidence());
+    CHECK(fieldOf(d, "source.f.delivery")->warning && fieldOf(d, "source.f.delivery")->level == Level::Stated);
+    CHECK(d.release.size() == 240 && d.release.find('\t') == std::string::npos);
+    // AV1: not playable here (no decoder in this build)
+    r = sourceinfo::rowOf(option("u3", "A", "1080p AV1"), c, nullptr, false, sourceinfo::Badge::Best4K);
+    CHECK(r.problem && r.mark == i18n::tr("source.mark_unsupported"));
+    CHECK(sourceinfo::languageCode("mul") == "MULTI" && sourceinfo::languageCode("tur") == "TR");
+    // every new text exists in every language
+    for (auto lang: {i18n::Language::English, i18n::Language::Turkish, i18n::Language::Spanish, i18n::Language::French,
+                     i18n::Language::German, i18n::Language::Portuguese, i18n::Language::Russian}) {
+        i18n::setLanguage(lang);
+        for (const char *k: {"source.lv.estimated", "source.f.console", "source.quality", "source.quality.hd",
+                             "source.ev.subs_title", "source.console_unknown", "source.quality_empty",
+                             "source.hint_details", "source.hint_list", "source.none"}) {
+            CHECK(i18n::tr(k) != k);
+        }
+    }
+    i18n::setLanguage(i18n::Language::English);
 }
 
 TEST(tracks_untagged_turkish_titles) {

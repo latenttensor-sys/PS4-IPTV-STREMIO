@@ -66,7 +66,7 @@ namespace {
             spinner = new ui::Spinner(40);
             spinner->setPosition(theme::SAFE_X, 330);
             add(spinner);
-            screens::hintBar(this, {{A::Confirm, tr("browse.details")}, {A::Back, tr("common.back")}});
+            screens::hintBar(this, {{A::Confirm, tr("browse.details")}, {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             if (app.session().profile.hasVod()) {
                 app.vod().openMovies(app.session().profile);
                 app.vod().openSeries(app.session().profile);
@@ -75,6 +75,8 @@ namespace {
         }
 
         const char *name() const override { return "discover"; }
+
+        int topSection() const override { return (int) screens::Section::Discover; }   // §15: L1 / R1 switch sections here
 
         void onEnter() override { requestImages(); }
 

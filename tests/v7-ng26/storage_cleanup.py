@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""NG26 storage cleanup of build/ (authorized in the NG26 brief, section 6). Dry run unless --apply.
+"""NG26 storage cleanup of build/ (authorized in the NG26 brief, section 6). Dry run only:
+--apply is disabled since 2026-12-13 (use scripts/storage/v7_storage.py).
 
-    storage_cleanup.py <repo> <sha256 list of build/ and validation-input/ files> <report.json> [--apply]
+    storage_cleanup.py <repo> <sha256 list of build/ and validation-input/ files> <report.json>
 
 The list is `sha256sum` output for every file over 1 MB (find build validation-input -size +1M). Removes single
 files only (os.unlink: no folder is removed recursively, no symlink is followed), outside every kept place:
@@ -50,9 +51,13 @@ def sha(p):
 
 
 def main():
+    if '--apply' in sys.argv:   # disabled 2026-12-13: this phase script predates the storage protection rules
+        sys.exit('--apply is disabled: this is a historical NG26 script and does not know the current protected '
+                 'places. The dry run still works. Clean build/ only with scripts/storage/v7_storage.py '
+                 '(docs/STORAGE-POLICY.md).')
     repo = os.path.realpath(sys.argv[1])
     listing, report = sys.argv[2], sys.argv[3]
-    apply = '--apply' in sys.argv[4:]
+    apply = False   # dry run only
     os.chdir(repo)
     assert os.path.isdir('.git') and os.path.isdir('build') and not os.path.islink('build')
     groups = collections.defaultdict(list)

@@ -1,0 +1,75 @@
+# NEXT3 §12 (PREVIEW_MANY_STREAMS=1, session.sh stremio): no sort, no filters: the one automatic order and the one
+# quality selector on L2 / R2 (All by default; a stream that states no resolution stays in All), clean rows, the details
+# panel reached with Right and scrolled with Up / Down (every field, long release names wrapped), Left / Circle back to
+# the list, the selector's ends, and the download sheet (torrents only) with the same selector
+wait 7
+press up 1
+press right 2
+press x 1
+wait 6
+press right 1
+wait 1
+press x 1
+wait 5
+expect movie-detail
+press right 1
+wait 0.5
+press x 1
+wait 7
+expect source-sheet
+shot 01-sheet-all-automatic
+press down 2
+wait 0.5
+shot 02-a-torrent-row
+press down 6
+wait 0.5
+shot 03-stream-that-states-nothing
+press r2 1
+wait 0.5
+shot 04-quality-4k
+press right 1
+wait 0.5
+shot 05-details-focused
+press down 2
+wait 0.5
+shot 06-details-scrolled
+press down 9
+wait 0.5
+shot 07-details-end-long-release-name
+press left 1
+wait 0.5
+shot 08-back-to-the-list
+press r2 1
+wait 0.5
+shot 09-quality-1080p
+press r2 1
+wait 0.5
+shot 10-quality-720p-and-lower
+press r2 1
+wait 0.5
+shot 11-r2-at-the-end-stays
+press right 1
+press o 1
+wait 0.5
+expect source-sheet
+shot 12-circle-left-the-details-only
+press l2 3
+wait 0.5
+shot 13-back-to-all
+press o 1
+wait 1
+expect movie-detail
+press right 1
+wait 0.5
+press x 1
+wait 3
+expect source-sheet
+shot 14-download-sheet
+press r2 2
+wait 0.5
+shot 15-download-1080p
+press down 1
+press right 1
+wait 0.5
+shot 16-download-details
+quit

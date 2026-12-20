@@ -154,7 +154,32 @@ namespace ui {
         refresh();
     }
 
+    void IconButton::setNavLook(float underlineY) {
+        const float s = getSize().x;
+        setCornersRadius(std::round(s / 2));   // round, as the tabs' pill
+        setCornerPointCount(12);
+        if (!underline) {
+            const float inset = std::round(s * 0.2f);
+            underline = new RectangleShape(FloatRect(inset, underlineY, s - 2 * inset, 2.5f));
+            underline->setCornersRadius(1.25f);
+            underline->setCornerPointCount(4);
+            add(underline);
+        }
+        refresh();
+    }
+
     void IconButton::refresh() {
+        if (underline) {
+            // NATIVE5-FIX3: the navigation's look, the same rules as NavTab::setState (focus::Role::NavTab)
+            const focus::Look l = focus::look(focus::Role::NavTab, focused, current);
+            setFillColor(focus::color(l.fill));
+            setOutlineThickness(0);
+            glyph->setColor(current ? theme::accent() : focus::color(l.text));
+            underline->setFillColor(theme::accent());
+            underline->setVisibility(l.edge == focus::Edge::Underline ? Visibility::Visible : Visibility::Hidden);
+            badge->setFillColor(theme::accent());
+            return;
+        }
         // at rest only the icon; the page it opens is shown: an accent icon; focused: a tinted box and the ring
         focus::Look l = focus::look(focus::Role::Icon, focused);
         setFillColor(focus::color(l.fill));
@@ -176,12 +201,16 @@ namespace ui {
     class NavTab : public RectangleShape {
     public:
         // padX: the side padding (< 0: the layout's; TopNav narrows it when long section names would not fit)
-        NavTab(const std::string &text, Pict pict, float h, bool boxed, float padX = -1)
+        // maxCaption: the caption's widest (> 0: longer names end in "…"; TopNav's last resort for long languages)
+        NavTab(const std::string &text, Pict pict, float h, bool boxed, float padX = -1, float maxCaption = -1)
                 : RectangleShape(FloatRect(0, 0, 1, h)) {
             using namespace layout::home;
             setCornersRadius(std::round(h / 2));   // a pill when focused
             setCornerPointCount(12);
             caption = new Label(text, theme::NAV_TEXT, Weight::SemiBold, theme::textSecondary());
+            if (maxCaption > 0) {
+                caption->setMaxWidth(maxCaption);
+            }
             const float capW = caption->width();   // measured at the widest weight: no width jump on focus
             const float pad = padX >= 0 ? padX : boxed ? TAB_PAD : TAB_PAD - 4;
             const float iconW = pict == Pict::None ? 0 : NAV_ICON + NAV_ICON_GAP;
@@ -308,9 +337,29 @@ namespace ui {
         navSource() = {name, initials};
     }
 
+    bool TopNav::sourceShown() { return !navSource().initials.empty(); }
+
     void TopNav::setClocks(const std::string &text) {
         for (TopNav *n: allNavs()) {
             n->setClock(text);
+        }
+    }
+
+    void TopNav::setWalkFocus(int item, const std::string &caption) {
+        for (TopNav *n: allNavs()) {
+            if (item >= 0) {
+                if (n->walkSaved == -2) {
+                    n->walkSaved = n->focus;
+                }
+                n->setFocus(item);
+                if (!caption.empty()) {
+                    n->setIconCaption(caption);
+                }
+            } else if (n->walkSaved != -2) {
+                const int back = n->walkSaved;
+                n->walkSaved = -2;
+                n->setFocus(back);
+            }
         }
     }
 
@@ -337,6 +386,7 @@ namespace ui {
         const Icon icons[] = {Icon::Favorites, Icon::Downloads, Icon::Settings};
         for (Icon i: icons) {
             auto *b = new IconButton(i, ICON);
+            b->setNavLook(std::round((ICON + TAB_H) / 2) - 6);   // NATIVE5-FIX3: the tabs' underline height
             add(b);
             buttons.push_back(b);
         }
@@ -378,19 +428,23 @@ namespace ui {
                 room = placeActions();
             }
         }
-        // the sections between the rule and Search; longer names (Turkish) narrow the tabs' padding and gaps so
-        // they never reach Search
+        // the sections between the rule and Search; longer names (Turkish, German, Russian...) first narrow the tabs'
+        // padding and gaps, then drop the sections' pictograms, and as a last resort end the longest names in "…",
+        // so they never reach Search
         float pad = -1;
         float gap = TAB_GAP;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        bool withPictograms = true;
+        float maxCaption = -1;
+        const int ATTEMPTS = 4;
+        for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
             std::vector<NavTab *> tabs;
             float total = 0;
             for (const NavSection &sct: sections) {
-                tabs.push_back(new NavTab(sct.text, sct.icon, TAB_H, true, pad));
+                tabs.push_back(new NavTab(sct.text, withPictograms ? sct.icon : Pict::None, TAB_H, true, pad, maxCaption));
                 total += tabs.back()->width();
             }
             total += gap * (float) std::max(0, (int) sections.size() - 1);
-            if (total <= room || attempt == 1 || sections.empty()) {
+            if (total <= room || attempt == ATTEMPTS - 1 || sections.empty()) {
                 float tx = x;
                 for (NavTab *tab: tabs) {
                     tab->setPosition(tx, std::round((h - TAB_H) / 2));
@@ -400,14 +454,35 @@ namespace ui {
                 }
                 break;
             }
+            const float n = (float) sections.size();
+            if (attempt == 0) {
+                // shrink the padding by what does not fit (never under 10 px a side), the gaps to 6 px
+                gap = 6;
+                const float over = total - room - (TAB_GAP - gap) * (n - 1) + n * TAB_PAD_EXTRA;
+                pad = std::max(10.0f, std::floor(TAB_PAD - over / (2 * n)));
+            } else if (attempt == 1) {
+                withPictograms = false;   // the names alone
+            } else {
+                // every name gets an equal share of what is left; a shorter name keeps its own width
+                const float share = std::floor((room - gap * (n - 1)) / n - 2 * pad);
+                maxCaption = std::max(40.0f, share);
+                float spare = 0;
+                int longer = 0;
+                for (NavTab *t: tabs) {
+                    const float cap = t->width() - 2 * pad;
+                    if (cap <= share) {
+                        spare += share - cap;
+                    } else {
+                        longer++;
+                    }
+                }
+                if (longer > 0) {
+                    maxCaption = std::max(40.0f, std::floor(share + spare / (float) longer));
+                }
+            }
             for (NavTab *tab: tabs) {
                 delete tab;
             }
-            // shrink the padding by what does not fit (never under 10 px a side), the gaps to 6 px
-            const float n = (float) sections.size();
-            gap = 6;
-            const float over = total - room - (TAB_GAP - gap) * (n - 1) + n * TAB_PAD_EXTRA;
-            pad = std::max(10.0f, std::floor(TAB_PAD - over / (2 * n)));
         }
         // the hairline under the navigation
         auto *hair = new RectangleShape(FloatRect(0, HAIRLINE_Y - NAV_Y, getSize().x, 1));

@@ -20,6 +20,7 @@
 #define PS4IPTV_APP_STREMIO_HUB_H
 
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "../iptv/models.h"
 #include "../iptv/stremio.h"
 #include "../iptv/stremio_api.h"
+#include "../iptv/stremio_catalog_order.h"
 
 class LibraryStore;
 
@@ -63,17 +65,35 @@ namespace hub {
     // usable and switched on: asked by the source
     bool active(const Addon &a);
 
+    // NATIVE6: a note for an add-on added on the console by its address whose manifest asks for configuration (it is
+    // asked all the same: it may already carry its configuration); "" otherwise (the account's add-ons: installed and
+    // configured in Stremio)
+    std::string configurationNote(const Addon &a);
+
     class HubData {
 
     public:
 
-        static constexpr size_t MAX_ADDONS = 40;           // kept (the source asks at most StremioService::MAX_ADDONS)
+        // NATIVE6: 100 (was 40: an account's 41st add-on was dropped at the sync, before anything looked at what it
+        // offers; stremio-core keeps every one). A bound for the saved file only (each add-on keeps its manifest)
+        static constexpr size_t MAX_ADDONS = 100;
         static constexpr size_t MAX_LIBRARY = 5000;
 
         std::vector<Addon> addons;
         std::vector<stremio_api::LibraryItem> library;
         std::set<std::string> pending;   // library item ids changed here, not yet in the account
         int64_t syncedAt = 0;            // unix seconds of the last complete sync (0 = never)
+        // NATIVE6: the account the library and the pending changes belong to (its "_id"; "" = saved before NATIVE6
+        // or never synced). Never logged, never exported (the Stremio folder is outside every diagnostic export)
+        std::string accountId;
+        // 1.1.0: the account's catalog order, hidden catalogs and catalog names for the board (Stremio's
+        // premiumPrefs.catalogWeights, read at each sync when the account may use them; never sent back). Empty: the
+        // account's add-on and catalog order. Never logged, never exported (titles are the viewer's own words)
+        stremio_order::Weights boardWeights;
+
+        // the account's board catalogs ("<add-on address>|<type>|<catalog id>") with their order, hidden state and
+        // name, as Stremio's apps show them (iptv/stremio_catalog_order.h)
+        std::map<std::string, stremio_order::Look> boardLooks() const;
 
         // the account's add-ons replace the Account ones (in the account's order, before the Console ones); the
         // on/off choice of an address that stays is kept; a Console add-on with the same address becomes an Account
@@ -136,6 +156,22 @@ namespace hub {
     // item whose last watch is newer than the console's own record of that movie / episode replaces it (oldest first,
     // so the newest stays the most recent activity). Returns how many were taken over.
     int importProgress(const std::vector<stremio_api::LibraryItem> &library, LibraryStore &store);
+
+    // NATIVE6: what another device ended. stremio-core takes a title out of Continue Watching by setting its
+    // time_offset to 0 (LibraryItemMarkAsWatched true: times_watched + 1, last_watched now; RewindLibraryItem) or by
+    // RemoveFromLibrary (removed, not temp); importProgress only reads titles still in it, so the console kept showing
+    // its own older position. A movie or series whose account copy changed after the console's last playback of it
+    // and is no longer in the account's Continue Watching: a movie marked watched there (times_watched > 0, watched
+    // after the console's playback) is recorded watched here; otherwise its console entry is removed from Continue
+    // Watching (dismissFromContinueWatching: the position stays for Resume, as Stremio keeps the item). Never a title the
+    // console played after the account's change. Returns how many entries changed.
+    int importEnded(const std::vector<stremio_api::LibraryItem> &library, LibraryStore &store);
+
+    // NATIVE6: of the changes made here, those still worth sending: an item the account holds a newer copy of (changed
+    // on another device after this console's change, by whole seconds as mergeLibrary compares) is not sent over it;
+    // the pull that follows takes the account's copy. `account` = the account's copies of those ids (datastoreGet)
+    std::vector<stremio_api::LibraryItem> stillNewer(const std::vector<stremio_api::LibraryItem> &pending,
+                                                     const std::vector<stremio_api::LibraryItem> &account);
 
     // the movie / episode a library item resumes ("" when none): movie -> its video id or its id; series -> the
     // episode id (video_id)

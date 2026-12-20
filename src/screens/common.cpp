@@ -1,4 +1,6 @@
 #include "common.h"
+#include "../app/stremio_account.h"
+#include "../iptv/stremio_watched.h"
 #include "../app/edition.h"
 #include "../app/source_info.h"
 #include "../app/auto_next.h"
@@ -13,6 +15,8 @@
 #include "../iptv/m3u.h"
 #include "../platform/clock.h"
 #include "../platform/log.h"
+
+#include <cmath>
 
 using namespace c2d;
 
@@ -61,6 +65,64 @@ namespace screens {
                 return {tr("home.local_media"), ui::Pict::Folder};
             default:
                 return {"", ui::Pict::None};
+        }
+    }
+
+    std::vector<Section> tabSections() {
+        std::vector<Section> out;
+        for (Section s: sectionsNow()) {
+            if (isTab(s)) {
+                out.push_back(s);
+            }
+        }
+        return out;
+    }
+
+    Screen *sectionPage(App &app, Section section) {
+        switch (section) {
+            case Section::Discover:
+                return makeDiscover(app);
+            case Section::Live:
+                return makeLive(app);
+            case Section::Movies:
+                return makeMovies(app);
+            case Section::Series:
+                return makeSeries(app);
+            case Section::Local:
+                return makeLocalMedia(app);
+            default:
+                return nullptr;
+        }
+    }
+
+    std::vector<Section> destinations() {
+        std::vector<Section> out = tabSections();
+        if (out.empty()) {
+            return out;   // outside a source: no navigation
+        }
+        for (Section s: {Section::Search, Section::Favorites, Section::Downloads, Section::Settings}) {
+            out.push_back(s);
+        }
+        // NEXT3 §11 (owner): the source chip right of the icons is reachable with L1 / R1 too (only focused: the
+        // active source changes when a source is chosen in the selector Cross opens)
+        if (ui::TopNav::sourceShown()) {
+            out.push_back(Section::Source);
+        }
+        return out;
+    }
+
+    Screen *destinationPage(App &app, Section section) {
+        switch (section) {
+            case Section::Search:
+                return makeSearch(app);
+            case Section::Favorites:
+                return makeFavorites(app);
+            case Section::Downloads:
+                return makeDownloads(app);
+            case Section::Settings:
+                return makeSettings(app);
+            default:
+                return sectionPage(app, section);
         }
     }
 
@@ -163,7 +225,17 @@ namespace screens {
         if (!episode.profileId.empty() && episode.profileId != app.session().profile.id) {
             return nullptr;   // another profile's download: the signed-in provider's ids mean something else
         }
-        return app.vod().seriesInfo(episode.seriesId);
+        std::shared_ptr<const iptv::SeriesInfo> info = app.vod().seriesInfo(episode.seriesId);
+        if (info) {
+            noteStremioSeries(app, *info);   // NATIVE6: the episode reaching its end is marked in the account
+        }
+        return info;
+    }
+
+    void noteStremioSeries(App &app, const iptv::SeriesInfo &info) {
+        if (app.session().profile.isStremioSource() && !info.seriesId.empty()) {
+            app.stremio().setSeriesVideos(info.seriesId, stremiowatched::watchedOrder(info));
+        }
     }
 
     std::vector<VodItem> seriesEpisodeQueue(App &app, const VodItem &episode, int &position) {
@@ -375,17 +447,22 @@ namespace screens {
         return sourceinfo::languageCode(iso);
     }
 
-    streamchoice::Context sourceContext(App &app, double runtimeSeconds) {
-        const Settings &st = app.settings().get();
+    streamchoice::Context sourceContext(App &app, double runtimeSeconds, const std::string &itemId) {
+        const Settings st = app.sourceSettings();   // §9: the signed-in source's own preferences
         streamchoice::Context c;
         c.audioLanguage = st.audioLanguage;
         if (st.subtitleMode != tracks::SubtitleMode::Off) {
             c.subtitleLanguage = st.subtitleLanguage.empty() ? st.audioLanguage : st.subtitleLanguage;
         }
+        c.subtitlesAlways = st.subtitleMode == tracks::SubtitleMode::Always;
         c.runtimeSeconds = runtimeSeconds;
         c.preference = st.sourcePreference;
         c.reliability = &app.reliability();
         c.now = app.now();
+        if (!itemId.empty()) {
+            App *a = &app;
+            c.measured = [a, itemId](const sources::StreamOption &o) { return measuredStream(*a, itemId, o); };
+        }
         return c;
     }
 
@@ -398,7 +475,10 @@ namespace screens {
         return -1;
     }
 
-    dl::Item torrentDownload(App &app, dl::Item base, const sources::StreamOption &o) {
+    dl::Item torrentDownload(App &app, dl::Item base, const sources::StreamOption &o, double runtimeSeconds) {
+        const sourceinfo::Info info = sourceinfo::describe(o, sourceContext(app, runtimeSeconds), nullptr, true);
+        base.sourceLabel = info.title.substr(0, 300);
+        base.sourceDetail = info.detail.substr(0, 300);
         base.profileId = iptv::ADDON_LIBRARY_ID;
         base.profileName = app.session().profile.name;
         base.torrent = torrent::canonicalMagnet(o.torrent, true);
@@ -470,10 +550,14 @@ namespace screens {
             return u.addons.empty() ? tr("detail.sources_no_addon")
                                     : tr("detail.sources_none", {std::to_string(u.addons.size())});
         }
-        const Settings &s = app.settings().get();
+        const Settings s = app.sourceSettings();
         std::string subPref = s.subtitleLanguage.empty() ? s.audioLanguage : s.subtitleLanguage;
         streamchoice::Context context = sourceContext(app, runtimeSeconds);
-        std::vector<size_t> order = streamchoice::order(u.options, context);
+        // 1.1.0: "best" = the console's suggestion (the Recommended mark), never moved by the viewer's languages
+        streamchoice::Context console = context;
+        console.audioLanguage.clear();
+        console.subtitleLanguage.clear();
+        std::vector<size_t> order = streamchoice::rank(u.options, console);
         int withStreams = 0;
         for (const auto &a: u.addons) {
             withStreams += a.state == StremioService::AddonState::State::Streams ? 1 : 0;
@@ -530,6 +614,18 @@ namespace screens {
 
     void setHardwareGuardNote(const char *key) {
         hardwareGuardNote = key;
+    }
+
+    static std::function<std::string()> gpuNote;
+
+    void setGpuNote(std::function<std::string()> note) {
+        gpuNote = std::move(note);
+    }
+
+    // 1.0.1: "  ·  graphics processor off: not tested on system software 12.50 (Settings > Video > ...)"
+    static std::string gpuWhy() {
+        const std::string why = gpuNote ? gpuNote() : std::string();
+        return why.empty() ? why : "  \xC2\xB7  " + why;
     }
 
     std::string colourInfo(const StreamInfo &si) {
@@ -592,7 +688,7 @@ namespace screens {
             case enhance::Idle::Format: return tr("enhance.idle.format");
             case enhance::Idle::Interlaced: return tr("enhance.idle.interlaced");
             case enhance::Idle::AlreadySmooth: return tr("enhance.idle.smooth");
-            case enhance::Idle::NeedsGpu: return tr("enhance.idle.needs_gpu");
+            case enhance::Idle::NeedsGpu: return tr("enhance.idle.needs_gpu") + gpuWhy();
             case enhance::Idle::Memory: return tr("enhance.idle.memory");
             case enhance::Idle::Unavailable: return tr("enhance.idle.unavailable");
             case enhance::Idle::Large: return tr("enhance.idle.large");
@@ -624,6 +720,10 @@ namespace screens {
         if (e.wanted.any() && e.idle == enhance::Idle::Unavailable) {
             return tr("enhance.picture.original") + "  \xC2\xB7  " + idleText(e.idle);
         }
+        // NATIVE5 Auto: a source it leaves as it is (4K, 10-bit, HDR), whether or not the filter runs for smoothing
+        if (e.wanted.restore && !e.wanted.restoreAlways && !e.restoreSource) {
+            return tr("enhance.restore.source");
+        }
         if (!e.wanted.any() || !e.running) {
             return tr("enhance.picture.original");
         }
@@ -634,8 +734,11 @@ namespace screens {
         if (!e.wanted.restore) {
             return tr("enhance.picture.original");
         }
+        if (e.restoreYielded) {   // NATIVE5 Auto gave way to keep the pictures on time
+            return tr("enhance.restore.yielded");
+        }
         if (e.restored == 0 && e.clean == 0 && e.unrestored > 0) {
-            return tr("enhance.picture.original") + "  \xC2\xB7  " + tr("enhance.restore.needs_gpu");
+            return tr("enhance.picture.original") + "  \xC2\xB7  " + (tr("enhance.restore.needs_gpu") + gpuWhy());
         }
         if (e.clean > 0 && !e.strength.any()) {   // NG18-FIX1: measured clean now: shown as it is
             return tr("enhance.restore.clean");
@@ -646,6 +749,15 @@ namespace screens {
                                                          diag::format("%.1f", e.restore.percentile(0.95))});
         }
         return text;
+    }
+
+    // NATIVE5-FIX1: "  ·  lighter motion engine for N s: why" while the Selection engine stepped down, else empty
+    static std::string engineText(const enhance::Stats &e) {
+        if (!e.motionLight) {
+            return "";
+        }
+        return "  \xC2\xB7  " + tr("enhance.engine.light", {diag::format("%.0f", std::ceil(e.motionLightLeft))}) + ": "
+               + tr(e.motionStep == enhance::EngineStep::Missed ? "enhance.engine.missed" : "enhance.engine.drawing");
     }
 
     std::string smoothingInfo(const StreamInfo &si) {
@@ -662,12 +774,14 @@ namespace screens {
         if (e.idle != enhance::Idle::None) {
             return tr("enhance.smooth.off") + "  \xC2\xB7  " + idleText(e.idle);
         }
-        // NG15: always what was asked for, at one quality: never reduced
+        // NG15: always what was asked for, at one quality: never reduced. NATIVE5-FIX1: the motion engine stepped down
+        // for a while is said (engineText)
         const std::string mode = tr(enhance::smoothKey(e.wanted.smooth));
         return mode + "  \xC2\xB7  "
                + tr("enhance.smooth.value", {diag::format("%.2f", e.sourceFps > 0 ? e.sourceFps : si.fps),
                                              diag::format("%.1f", e.outputFps), qualityText(e.quality),
-                                             std::to_string(e.generated), std::to_string(e.repeated)});
+                                             std::to_string(e.generated), std::to_string(e.repeated)})
+               + engineText(e);
     }
 
     std::string smoothingLoad() {
@@ -781,6 +895,26 @@ namespace screens {
         return "";
     }
 
+    void addBufferingRows(std::vector<std::pair<std::string, std::string>> &rows, const Playback &pb) {
+        const std::string dot = "  \xC2\xB7  ";
+        const StreamInfo &si = pb.info();
+        const bufferpolicy::Adaptive &b = pb.buffering();
+        std::string buffer = tr("info.buffer_ahead", {diag::format("%.1f", std::max(0.0, si.cacheSeconds))});
+        // the source's measured rate (the video's own is the bitrate row)
+        if (b.kind() != bufferpolicy::Kind::Local && b.inputBits() >= 50000) {
+            buffer += dot + tr("info.buffer_rates", {diag::format("%.1f", b.inputBits() / 1e6)});
+        }
+        rows.push_back({tr("info.buffer"), buffer});
+        const bufferpolicy::Cause now = b.cause();
+        std::string waits = b.waits() == 0 ? tr("info.buffer_no_waits")
+                          : tr("info.buffer_waits", {std::to_string(b.waits()), diag::format("%.0f", b.waitedSeconds())})
+                            + dot + tr(bufferpolicy::causeKey(b.lastWaitCause()));
+        if (now != bufferpolicy::Cause::None && now != b.lastWaitCause()) {
+            waits += dot + tr(bufferpolicy::causeKey(now));
+        }
+        rows.push_back({tr("info.buffer_waits_title"), waits});
+    }
+
     std::vector<std::pair<std::string, std::string>> playbackSummary(const StreamInfo &si, const audiofx::Plan &plan) {
         const std::string dot = "  \xC2\xB7  ";
         const std::string none = tr("info.not_yet");
@@ -839,11 +973,14 @@ namespace screens {
         // Premium: what its processing does now (not only what is set)
         if (edition::has(edition::Feature::PictureRestoration)) {
             std::string picture = tr("enhance.picture.original");
-            if (e.wanted.restore && e.idle == enhance::Idle::Unavailable) {
+            if (e.wanted.restore && !e.wanted.restoreAlways && !e.restoreSource) {
+                picture = tr("enhance.restore.source");   // NATIVE5 Auto
+            } else if (e.wanted.restore && e.idle == enhance::Idle::Unavailable) {
                 picture += dot + idleText(e.idle);
             } else if (e.wanted.restore && e.running) {
                 picture = e.idle == enhance::Idle::Paused ? idleText(e.idle)
-                        : e.restored == 0 && e.clean == 0 && e.unrestored > 0 ? picture + dot + tr("enhance.restore.needs_gpu")
+                        : e.restoreYielded ? tr("enhance.restore.yielded")
+                        : e.restored == 0 && e.clean == 0 && e.unrestored > 0 ? picture + dot + (tr("enhance.restore.needs_gpu") + gpuWhy())
                         : e.clean > 0 && !e.strength.any() ? tr("enhance.restore.clean") : tr("enhance.restore.on");
             }
             rows.push_back({tr("info.picture"), picture});
@@ -853,7 +990,7 @@ namespace screens {
             if (e.wanted.smooth != enhance::Smooth::Off) {
                 smooth = !e.running && e.idle != enhance::Idle::Unavailable ? tr(enhance::smoothKey(e.wanted.smooth))
                        : e.idle != enhance::Idle::None ? tr("enhance.smooth.off") + dot + idleText(e.idle)
-                       : tr(enhance::smoothKey(e.wanted.smooth)) + dot + tr("info.smooth_active");
+                       : tr(enhance::smoothKey(e.wanted.smooth)) + dot + tr("info.smooth_active") + engineText(e);
             }
             rows.push_back({tr("info.smooth"), smooth});
         }

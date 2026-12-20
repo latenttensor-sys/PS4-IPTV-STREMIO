@@ -3,5 +3,5 @@
 set -euo pipefail
 d=$1; shift
 here="$(cd "$(dirname "$0")" && pwd)"
-g++ -std=c++17 -O2 -pthread "$@" -I "$d/src" -o "$d/fix2eval" "$here/fix2eval.cpp" "$d/src/player/enhance/motion.cpp" \
+g++ -std=c++17 -O2 -pthread "$@" -I "$d/src" -o "$d/fix2eval" "$here/fix2eval.cpp" "$d/src/player/enhance/motion.cpp" $([[ -f "$d/src/player/enhance/selection.cpp" ]] && echo "$d/src/player/enhance/selection.cpp") \
     "$d/src/player/enhance/image.cpp" "$here/clock_stub.cpp"

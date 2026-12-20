@@ -562,6 +562,29 @@ TEST(colour_map_fit_kernel) {
         CHECK(worst <= (depth > 8 ? 1.0 : 0.5 + 1e-3));
         if (worst > (depth > 8 ? 1.0 : 0.5 + 1e-3)) fprintf(stderr, "  plain %d-bit: worst %.3f\n", depth, worst);
     }
+    // NATIVE5: plain at the same size (colourConvert): every sample only brought to 8 bits, whatever the colours say
+    // (an HDR10 BT.2020 picture stays one: the compositor maps it); 10-bit within a level (the ordered dither)
+    for (const Case &c: {Case{"bt.2020-ncl", "bt.2020", "pq", 4.926, 10}, Case{"bt.2020-ncl", "bt.2020", "hlg", 1000 / 203.0, 10},
+                         Case{"bt.709", "bt.709", "bt.1886", 0, 10}, Case{"bt.709", "display-p3", "bt.1886", 0, 8}}) {
+        Tables t;
+        CHECK(build(named(c.m, c.p, c.g, c.peak, c.depth), t, why));
+        t.flags |= CL_PLAIN;
+        const int W = 64, H = 16;
+        const std::vector<uint8_t> src = madePicture(W, H, c.depth, 5);
+        const std::vector<uint8_t> out = twin(t, src, W, H, c.depth);
+        const double scale = c.depth > 8 ? 4.0 : 1.0;
+        double worst = 0, sum = 0;
+        const size_t n = (size_t) W * H * 3 / 2;
+        for (size_t i = 0; i < n; i++) {
+            const double want = std::min(255.0, sampleAt(src, i, c.depth) / scale), d = out[i] - want;
+            worst = std::max(worst, std::fabs(d));
+            sum += d;
+        }
+        CHECK(worst <= (c.depth > 8 ? 1.0 : 0.5 + 1e-3));
+        CHECK(std::fabs(sum / (double) n) < 0.1);   // the dither keeps the mean (no level lost or gained)
+        if (worst > (c.depth > 8 ? 1.0 : 0.5 + 1e-3) || std::fabs(sum / (double) n) >= 0.1)
+            fprintf(stderr, "  plain same size %s %d-bit: worst %.3f, mean %.3f\n", c.g, c.depth, worst, sum / (double) n);
+    }
 }
 
 TEST(colour_map_fit_converter) {
@@ -581,7 +604,18 @@ TEST(colour_map_fit_converter) {
     FakeGpu d;
     Converter c(&d);
     CHECK(!c.begin(hlg, 1280, 720, why, true) && why.find("not larger") != std::string::npos && d.blocks.empty());
-    CHECK(!c.begin(plain, 1280, 720, why) && why.find("another layout") != std::string::npos && d.blocks.empty());
+    // NATIVE5: plain at the same size: the fake runs colourConvert, exactly the processor's
+    CHECK(c.begin(plain, 64, 16, why));
+    {
+        Frame small(64, 16, 8, 0);
+        for (int i = 0; i < 3; i++) {
+            Frame f(64, 16, 8, 30 + i);
+            CHECK(c.convert(f.pic, small.o, 1 / 24.0, error));
+            CHECK(small.packed() == twin(plain, f.made_, 64, 16, 8));
+        }
+    }
+    c.end();
+    CHECK(d.blocks.empty() && d.mappedBytes == 0);
     // 10-bit HLG, 2048 x 32 -> 1024 x 16: the fake runs colourFit, its result exactly the processor's
     CHECK(c.begin(hlg, 2048, 32, why, true));
     Frame dst(1024, 16, 8, 0);
@@ -688,10 +722,23 @@ TEST(colour_map_bridge_on_the_processor) {
         CHECK(st.fit && st.outWidth == 1024 && st.outHeight == 16 && st.converted == 1 && st.refused.empty());
         CHECK(st.description.find("halved to 1024x16") != std::string::npos);
         v7colour_close(h);
-        // plain without fit, fit of a picture that is not larger: only described (the filter halves it itself)
-        h = v7colour_open2("bt.709", "limited", "bt.709", "bt.1886", 0, 2048, 32, 8, V7COLOUR_PLAIN);
-        CHECK(colourbridge::status().refused.find("only for halved") != std::string::npos);
-        v7colour_close(h);
+        // NATIVE5: plain without fit: 10 -> 8 bits at the same size, the colours untouched (the compositor maps them)
+        {
+            Frame deep(64, 16, 10, 6);
+            Frame same(64, 16, 8, 0);
+            const uint8_t *const din[3] = {deep.pic.plane[0], deep.pic.plane[1], deep.pic.plane[2]};
+            uint8_t *const dout[3] = {same.o.plane[0], same.o.plane[1], same.o.plane[2]};
+            h = v7colour_open2("bt.2020-ncl", "limited", "bt.2020", "pq", 4.926108, 64, 16, 10, V7COLOUR_PLAIN);
+            st = colourbridge::status();
+            CHECK(st.refused.empty() && !st.fit && st.description.find("no colour mapping") != std::string::npos);
+            CHECK(v7colour_convert(h, din, deep.pic.stride, dout, same.o.stride, 0.0, 0) == 1);
+            Tables tp;
+            CHECK(build(named("bt.2020-ncl", "bt.2020", "pq", 4.926108, 10), tp, why));
+            tp.flags |= CL_PLAIN;
+            CHECK(same.packed() == twin(tp, deep.made_, 64, 16, 10));
+            v7colour_close(h);
+        }
+        // fit of a picture that is not larger: only described (the filter halves it itself)
         h = v7colour_open2("bt.709", "limited", "bt.709", "bt.1886", 0, 1280, 720, 8, V7COLOUR_FIT | V7COLOUR_PLAIN);
         st = colourbridge::status();
         CHECK(st.refused.find("not larger") != std::string::npos && st.outWidth == 640 && st.outHeight == 360);
@@ -771,4 +818,73 @@ TEST(colour_map_missed_shader_source) {
     CHECK(!m.feed("libmpv_render", "[  1] #version 100"));
     CHECK(m.feed("libmpv_render", "compile_attach_shader: type: vertex, sha: 0343CB3E"));
     CHECK(!m.primaries);
+}
+
+// NEXT2 §3: what a 10-bit picture loses when the halving path hands the renderer 8 bits. A flat 10-bit grey at each of
+// the four positions between two 8-bit levels: rounding would miss the 10-bit level by up to 0.5 of an 8-bit level
+// (the banding seen in skies and fades); the ordered dither keeps it in the mean of every 8 x 8 output tile
+TEST(colour_fit_10bit_to_8bit_keeps_the_level_in_the_mean) {
+    std::string why;
+    Tables t;
+    CHECK(build(named("bt.709", "bt.709", "bt.1886", 0, 10), t, why));
+    t.flags |= CL_PLAIN;
+    const int W = 64, H = 32, w = W / 2, h = H / 2;
+    double worstMean = 0, worstPixel = 0;
+    for (int level10 = 400; level10 < 404; level10++) {
+        std::vector<uint8_t> src((size_t) W * H * 3 / 2 * 2);
+        auto put = [&](size_t i, int v) { src[2 * i] = (uint8_t) (v & 255); src[2 * i + 1] = (uint8_t) (v >> 8); };
+        for (size_t i = 0; i < (size_t) W * H; i++) put(i, level10);
+        for (size_t i = 0; i < (size_t) W * H / 2; i++) put((size_t) W * H + i, 512);   // neutral chroma
+        const std::vector<uint8_t> out = fitTwin(t, src, W, H, 10);
+        const double want = level10 / 4.0;
+        for (int ty = 0; ty + 8 <= h; ty += 8) {
+            for (int tx = 0; tx + 8 <= w; tx += 8) {
+                double sum = 0;
+                for (int y = ty; y < ty + 8; y++) {
+                    for (int x = tx; x < tx + 8; x++) {
+                        const int v = out[(size_t) y * w + x];
+                        sum += v;
+                        worstPixel = std::max(worstPixel, std::fabs(v - want));
+                    }
+                }
+                worstMean = std::max(worstMean, std::fabs(sum / 64 - want));
+            }
+        }
+    }
+    CHECK(worstPixel <= 1.0);        // every pixel within one 8-bit level of the 10-bit one
+    CHECK(worstMean <= 1.0 / 32);    // and the 10-bit level kept in the mean (rounding alone: up to 0.5)
+    printf("NEXT2 precision: 10-bit flat grey halved to 8 bits: worst 8x8 tile mean error %.4f of an 8-bit level "
+           "(plain rounding 0.5), worst pixel %.2f\n", worstMean, worstPixel);
+}
+
+// NEXT2 §3 EXPERIMENTAL wide fit (the Validation's play-4k-dci-gpu): a 4096 wide DCI picture halved to 2048 x 1080 on
+// the graphics processor; off: refused as before (the cpu fit takes it). The memory holds the wider result
+TEST(colour_map_wide_fit_for_dci) {
+    using colourgpu::Converter;
+    int ow = 0, oh = 0;
+    std::string why, error;
+    CHECK(!Converter::wideFit());
+    CHECK(!Converter::fitSize(4096, 2160, ow, oh, why) && why.find("3840x2176") != std::string::npos);
+    Converter::setWideFit(true);
+    CHECK(Converter::fitSize(4096, 2160, ow, oh, why) && ow == 2048 && oh == 1080);
+    CHECK(Converter::fitSize(3840, 2160, ow, oh, why) && ow == 1920 && oh == 1080);   // others as before
+    CHECK(!Converter::fitSize(4112, 2160, ow, oh, why) && why.find("4096x2176") != std::string::npos);
+    Tables hdr10;
+    CHECK(build(named("bt.2020-ncl", "bt.2020", "pq", 4.926, 10), hdr10, why));
+    {
+        FakeGpu d;
+        Converter c(&d);
+        CHECK(c.begin(hdr10, 4096, 2160, why, true));
+        CHECK(d.mappedBytes >= 4096LL * 2160 * 3 + 2048LL * 1080 * 3 / 2);
+        Frame f(4096, 2160, 10, 31);
+        Frame dst(2048, 1080, 8, 0);
+        CHECK(c.convert(f.pic, dst.o, 1 / 24.0, error));
+        CHECK(dst.packed() == fitTwin(hdr10, f.made_, 4096, 2160, 10));
+        CHECK(d.problem.empty());
+        if (!d.problem.empty()) fprintf(stderr, "  %s\n", d.problem.c_str());
+        c.end();
+        CHECK(d.blocks.empty() && d.mappedBytes == 0);
+    }
+    Converter::setWideFit(false);
+    CHECK(!Converter::wideFit() && !Converter::fitSize(4096, 2160, ow, oh, why));
 }

@@ -1,0 +1,131 @@
+--- a/demux/demux.c
++++ b/demux/demux.c
+@@ -1119,6 +1119,117 @@
+     demuxer->stream = NULL;
+ }
+ 
++// V7 (NATIVE5, scripts/mpv-ps4/demux-native5.patch): Dolby Vision in an HEVC stream, told by its RPU (NAL unit type
++// 62) in the first video packets after the player's v7_dovi_reset(). Profile 5 has no base layer that a player
++// without Dolby Vision can show (its colours come out wrong); profiles 7 and 8 carry an HDR10 / HLG / SDR base layer,
++// which is what is shown. Only the RPU header's profile field is read: nothing is decoded or reshaped. Containers
++// (Matroska, MP4) hand length-prefixed NAL units, MPEG-TS Annex B start codes; both are walked.
++//   v7_dovi_state(): -1 not known yet (no HEVC packet), 0 no RPU in the first V7_DOVI_PACKETS packets, 1 RPU with
++//   vdr_rpu_profile 0 (profile 5: no compatible base layer), 2 RPU of another profile (7, 8: a base layer),
++//   3 an RPU whose header is not one this reads
++#define V7_DOVI_PACKETS 48
++static atomic_int v7_dovi = ATOMIC_VAR_INIT(-1);
++static atomic_int v7_dovi_seen;
++static struct sh_stream *v7_dovi_stream;   // the demuxer thread's own
++
++void v7_dovi_reset(void)
++{
++    atomic_store(&v7_dovi, -1);
++    atomic_store(&v7_dovi_seen, -1);   // the next HEVC video stream's packets are scanned
++}
++
++int v7_dovi_state(void)
++{
++    return atomic_load(&v7_dovi);
++}
++
++struct v7_bits { const uint8_t *p; int n, at; };
++
++static unsigned v7_bit(struct v7_bits *b)
++{
++    if (b->at >= b->n * 8)
++        return 0;
++    unsigned v = (b->p[b->at >> 3] >> (7 - (b->at & 7))) & 1;
++    b->at++;
++    return v;
++}
++
++static unsigned v7_bits_read(struct v7_bits *b, int count)
++{
++    unsigned v = 0;
++    for (int i = 0; i < count; i++)
++        v = (v << 1) | v7_bit(b);
++    return v;
++}
++
++static void v7_dovi_nal(const uint8_t *nal, size_t len)
++{
++    if (len < 4 || ((nal[0] >> 1) & 0x3f) != 62)
++        return;
++    // the RPU's first bytes without emulation prevention (00 00 03 -> 00 00)
++    uint8_t rbsp[24];
++    int n = 0, zeros = 0;
++    for (size_t i = 2; i < len && n < (int)sizeof(rbsp); i++) {
++        if (zeros >= 2 && nal[i] == 3) {
++            zeros = 0;
++            continue;
++        }
++        zeros = nal[i] == 0 ? zeros + 1 : 0;
++        rbsp[n++] = nal[i];
++    }
++    struct v7_bits b = {rbsp, n, 0};
++    int state = 3;
++    if (n >= 4 && v7_bits_read(&b, 8) == 0x19) {   // rpu_nal_prefix
++        unsigned rpu_type = v7_bits_read(&b, 6);
++        v7_bits_read(&b, 11);                      // rpu_format
++        if (rpu_type == 2) {
++            unsigned profile = v7_bits_read(&b, 4);
++            state = profile == 0 ? 1 : 2;
++        }
++    }
++    atomic_store(&v7_dovi, state);
++}
++
++static void v7_dovi_scan(struct sh_stream *stream, const uint8_t *p, size_t n)
++{
++    if (atomic_load(&v7_dovi_seen) < 0) {
++        v7_dovi_stream = stream;
++        atomic_store(&v7_dovi_seen, 0);
++    }
++    if (stream != v7_dovi_stream || atomic_load(&v7_dovi) > 0 || atomic_load(&v7_dovi_seen) >= V7_DOVI_PACKETS)
++        return;
++    // length-prefixed (4 bytes) when the lengths tile the packet exactly, else Annex B
++    bool tiled = n >= 6;
++    for (size_t at = 0; tiled && at < n;) {
++        size_t len = n - at < 4 ? 0 : ((size_t)p[at] << 24) | ((size_t)p[at + 1] << 16) | ((size_t)p[at + 2] << 8) | p[at + 3];
++        if (len < 2 || len > n - at - 4)
++            tiled = false;
++        else
++            at += 4 + len;
++    }
++    if (tiled) {
++        for (size_t at = 0; at < n;) {
++            size_t len = ((size_t)p[at] << 24) | ((size_t)p[at + 1] << 16) | ((size_t)p[at + 2] << 8) | p[at + 3];
++            v7_dovi_nal(p + at + 4, len);
++            at += 4 + len;
++        }
++    } else {
++        size_t start = (size_t)-1;
++        for (size_t i = 0; i + 2 < n; i++) {
++            if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
++                if (start != (size_t)-1)
++                    v7_dovi_nal(p + start, i - start);
++                start = i + 3;
++                i += 2;
++            }
++        }
++        if (start != (size_t)-1 && start < n)
++            v7_dovi_nal(p + start, n - start);
++    }
++    if (atomic_fetch_add(&v7_dovi_seen, 1) + 1 >= V7_DOVI_PACKETS && atomic_load(&v7_dovi) < 0)
++        atomic_store(&v7_dovi, 0);
++}
++
+ // V7 (NG23): text subtitle streams are kept selected at the demuxer, so their packets are read along with the film
+ // whichever track (if any) is shown. Choosing another language then finds its packets already read: before, every
+ // subtitle selection made a refresh seek (initiate_refresh_seek(): every queue cleared, the last ~10 s read again from
+@@ -2120,6 +2231,10 @@
+         ds->v7_not_key += v7_not_key;
+     }
+ 
++    if (stream->type == STREAM_VIDEO && stream->codec && stream->codec->codec &&
++        strcmp(stream->codec->codec, "hevc") == 0 && dp->buffer && dp->len > 0)
++        v7_dovi_scan(stream, dp->buffer, dp->len);
++
+     record_packet(in, dp);
+ 
+     if (in->cache && in->opts->disk_cache) {

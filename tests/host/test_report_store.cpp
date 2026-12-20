@@ -216,6 +216,10 @@ TEST(report_store_prune_touches_only_reports) {
         snprintf(hhmmss, sizeof(hhmmss), "0500%02d", i);
         CHECK(reportstore::saveLocal(d, {}, "B", "Diagnostics", 7, "", hhmmss, report(i)).local);
     }
+    // NEXT4 §10: what V7 calls now: counted, nothing deleted
+    const reportstore::Budget held = reportstore::localBudget(d, 3);
+    CHECK(held.files == 5 && held.over == 2 && held.removed == 0 && held.overBytes > 0 && held.bytes > held.overBytes);
+    CHECK(reportstore::listLocal(d).size() == 5);
     CHECK(reportstore::pruneLocal(d, 3) == 2);
     CHECK(reportstore::listLocal(d).size() == 3);
     CHECK(fs::exists(d + "V7-NG17FIX2-89931ed633cf-Validation-Report.zip") && fs::exists(d + "notes.txt"));

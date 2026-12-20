@@ -1,4 +1,4 @@
-// Favorites of all types: Channels | Movies | Series tabs (L1/R1). Movies and Series catalogs are loaded
+// Favorites of all types: Channels | Movies | Series tabs (L2 / R2; L1 / R1 are the navigation's, NEXT2 §5). Movies and Series catalogs are loaded
 // lazily (saved copy first) when the screen opens, so their favorites can be shown with posters.
 // Favorites are per source; playlist (M3U) sources only have the Channels tab.
 
@@ -20,6 +20,7 @@ namespace {
 
     class FavoritesScreen : public Screen {
     public:
+        int navSection() const override { return (int) screens::Section::Favorites; }   // NEXT1-FIX1
         explicit FavoritesScreen(App &a) : Screen(a), listAdapter(this), gridAdapter(this) {
             tabs = app.session().profile.isPlaylist() ? 1 : 3;
             liveGen = app.session().liveGeneration;
@@ -35,8 +36,9 @@ namespace {
             add(grid);
             empty = new ui::EmptyState(FloatRect(theme::SAFE_X, TOP, theme::CONTENT_W, 480));
             add(empty);
-            screens::hintBar(this, {{A::Confirm, tr("common.open")}, {A::Tabs, tr("favorites.type")},
-                                    {A::Remove, tr("common.remove")}, {A::Back, tr("common.back")}});
+            screens::hintBar(this, {{A::Confirm, tr("common.open")}, {A::Page, tr("favorites.type")},
+                                    {A::Remove, tr("common.remove")}, {A::Tabs, tr("nav.sections")},
+                                    {A::Back, tr("common.back")}});
             app.vod().openMovies(app.session().profile);
             app.vod().openSeries(app.session().profile);
             rebuild();
@@ -71,12 +73,14 @@ namespace {
 
         void handleInput(const InputEvent &e) override {
             switch (e.button) {
-                case PadButton::L1:
-                case PadButton::R1: {
-                    int t = tab + (e.button == PadButton::L1 ? -1 : 1);
+                case PadButton::L2:
+                case PadButton::R2: {
+                    // NEXT2 §5: the type tabs (L1 / R1 are the navigation's, App::switchSection); the ends stop
+                    int t = tab + (e.button == PadButton::L2 ? -1 : 1);
                     if (!e.repeat && t >= 0 && t < tabs) {
                         tab = t;
                         rebuild();
+                        requestImages();
                     }
                     return;
                 }
@@ -99,17 +103,6 @@ namespace {
                             tab = t;
                             rebuild();
                         }
-                    }
-                    requestImages();
-                    return;
-                }
-                case PadButton::L2:
-                case PadButton::R2: {
-                    int d = e.button == PadButton::L2 ? -1 : 1;
-                    if (tab == 0) {
-                        channels->moveSelection(d * channels->pageSize());
-                    } else {
-                        grid->page(d);
                     }
                     requestImages();
                     return;

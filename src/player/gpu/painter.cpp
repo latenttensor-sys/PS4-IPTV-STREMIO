@@ -1,12 +1,16 @@
 #include "painter.h"
+#include "select_layout.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 #include "../../platform/log.h"
 #include "../../platform/thread_tuning.h"
 #include "paint_kernel.h"
 #include "restore_kernel.h"
+#include "select_kernel.h"
+#include "warm_up.h"
 
 namespace gpu {
 
@@ -50,11 +54,36 @@ namespace gpu {
 
     namespace {
         std::atomic<bool> fix1{true};
+        std::atomic<bool> drawFirstOn{false};   // NATIVE5-FIX6 candidate; NATIVE6: off (rejected on the console)
     }
 
     void setFix1Scheduling(bool on) { fix1.store(on); }
 
     bool fix1Scheduling() { return fix1.load(); }
+
+    void setDrawFirst(bool on) { drawFirstOn.store(on); }
+
+    bool drawFirst() { return drawFirstOn.load(); }
+
+    double Painter::giveDrawingWay(bool restoration, const enhance::Stop *stop) {
+        if (!drawFirst()) {
+            return 0;
+        }
+        std::unique_lock<std::mutex> l(mutex);
+        if (drawSending <= 0) {
+            return 0;
+        }
+        const double start = device.seconds();
+        while (drawSending > 0 && device.seconds() - start < DRAW_FIRST_WAIT
+               && !(stop != nullptr && stop->load(std::memory_order_relaxed))) {
+            // a picture's last slice ending notifies; system_clock: steady_clock is processor time on the console
+            changed.wait_until(l, std::chrono::system_clock::now() + std::chrono::milliseconds(1));
+        }
+        const double waited = device.seconds() - start;
+        (restoration ? s.restoreGaveWay : s.searchGaveWay)++;
+        s.gaveWay.add(waited * 1000);
+        return waited;
+    }
 
     Painter::~Painter() { close(); }
 
@@ -73,7 +102,8 @@ namespace gpu {
         }
         changed.wait(l, [this] { return running == 0; });
         static_assert(sizeof(gpukernels::CODE) >= gpukernels::CODE_BYTES && gpukernels::CODE_BYTES <= RESTORE_CODE_AT);
-        static_assert(RESTORE_CODE_AT % 256 == 0 && RESTORE_CODE_AT + gpurestore::CODE_BYTES <= CODE_BYTES);
+        static_assert(RESTORE_CODE_AT % 256 == 0 && RESTORE_CODE_AT + gpurestore::CODE_BYTES <= SELECT_CODE_AT);
+        static_assert(SELECT_CODE_AT + gpuselect::CODE_BYTES <= CODE_BYTES);   // NATIVE5
         static_assert(COMMAND_BYTES + ARGUMENT_BYTES + 3 * LABEL_BYTES <= JOB_BYTES);
         std::string info;
         frameBytes = rounded(Layout::of(enhance::MAX_WIDTH, enhance::MAX_HEIGHT).bytes, PAGE);
@@ -95,7 +125,7 @@ namespace gpu {
         std::string poolError;
         if (pool != nullptr && !poolEnabled) {
             const size_t reserve = controlBytes + sharedBytes + motionMemoryBytes() + FramePool::DECODER_RESERVE
-                                   + FramePool::MARGIN;
+                                   + FramePool::MARGIN + (selectionWanted.load() ? selectMemoryBytes() : 0);
             poolEnabled = pool->enable(device, reserve, poolError);
             if (!poolEnabled) {
                 LOG_W("gpu", "frame pool not used (pictures are copied as before): %s", poolError.c_str());
@@ -121,6 +151,7 @@ namespace gpu {
             memset(control.data, 0, control.bytes);
             memcpy(control.data, gpukernels::CODE, gpukernels::CODE_BYTES);
             memcpy(control.data + RESTORE_CODE_AT, gpurestore::CODE, gpurestore::CODE_BYTES);   // NG18
+            memcpy(control.data + SELECT_CODE_AT, gpuselect::CODE, gpuselect::CODE_BYTES);      // NATIVE5
             device.fence();
             LOG_I("gpu", "drawing: %s; %.1f MB for pictures, %.1f MB for commands", info.c_str(),
                   (double) shared.bytes / 1048576, (double) control.bytes / 1048576);
@@ -135,6 +166,13 @@ namespace gpu {
             rs.state = RestoreState::Checking;
             restoreMade = 0;
         }
+        std::string selectError;      // NATIVE5
+        if (selectionWanted.load() && !openSelect(selectError)) {
+            s.selectReason = selectError;
+            if (!selectBroken) {
+                LOG_W("gpu", "choice not used: %s", selectError.c_str());
+            }
+        }
         std::string motionError;
         if (motionWanted.load() && ms.state != MotionState::Broken && !openMotion(motionError)) {
             ms = MotionStats();
@@ -146,6 +184,8 @@ namespace gpu {
         restoredAt = -1;
         wholeAverage = 0;
         wholeCount = 0;
+        liveAverage = 0;
+        liveCount = 0;
         made = 0;
         return true;
     }
@@ -172,16 +212,18 @@ namespace gpu {
         const bool a = control.data == nullptr || device.unmap(control);
         const bool b = shared.data == nullptr || device.unmap(shared);
         const bool c = motionMemory.data == nullptr || device.unmap(motionMemory);
+        const bool d = selectMemory.data == nullptr || device.unmap(selectMemory);   // NATIVE5
         control = a ? Memory() : control;
         shared = b ? Memory() : shared;
         motionMemory = c ? Memory() : motionMemory;
-        if (!a || !b || !c) {
+        selectMemory = d ? Memory() : selectMemory;
+        if (!a || !b || !c || !d) {
             s.state = PainterState::Broken;
             s.reason = "its memory could not be given back";
             ms.state = MotionState::Broken;
             ms.reason = s.reason;
         }
-        return a && b && c;
+        return a && b && c && d;
     }
 
     PainterStats Painter::stats() const {
@@ -192,6 +234,17 @@ namespace gpu {
     bool Painter::drawing() const {
         std::lock_guard<std::mutex> l(mutex);
         return s.state == PainterState::Checking || s.state == PainterState::Working;
+    }
+
+    double Painter::pressure() const {
+        std::lock_guard<std::mutex> l(mutex);
+        if (s.state == PainterState::Slow) {
+            return 1;
+        }
+        // NATIVE5-FIX2: the video's own pictures only (NATIVE5-FIX1's console run: the 4K steps stepped down when the
+        // warm-up ended, its made-up pictures in the average)
+        return (s.state == PainterState::Checking || s.state == PainterState::Working) && liveCount >= 8
+               ? liveAverage / TOO_SLOW : 0;
     }
 
     bool Painter::checking() const {
@@ -228,6 +281,17 @@ namespace gpu {
 
     void Painter::Hold::releaseFrames() {
         std::lock_guard<std::mutex> l(painter.mutex);
+        if (select.pair >= 0) {
+            painter.selectSlots[select.pair].users--;
+            select.pair = -1;
+        }
+        for (int &q: select.planes) {   // NATIVE5-FIX2
+            if (q >= 0) {
+                painter.planeSlots[q].users--;
+            }
+            q = -1;
+        }
+        select.build = 0;
         for (int &f: frame) {
             if (f >= 0 && f < FRAMES) {
                 painter.frames[f].users--;
@@ -297,7 +361,7 @@ namespace gpu {
     }
 
     bool Painter::sendSlice(int job, const PaintJob &p, const Layout &layout, int from, int to, uint8_t *out,
-                            int slice, double &notice, uint64_t &ticks, std::string &error) {
+                            int slice, const SelectUse *select, double &notice, uint64_t &ticks, std::string &error) {
         uint8_t *base = jobData(job), *arguments = base + COMMAND_BYTES, *label = arguments + ARGUMENT_BYTES;
         auto *stamps = reinterpret_cast<uint64_t *>(label + RESTORE_STAMPS_AT);
         auto *words = reinterpret_cast<uint32_t *>(base);
@@ -313,7 +377,21 @@ namespace gpu {
         c.registers(pm4::START_X, {0, 0, 0});
         c.drop(pm4::DROP_L1 | pm4::DROP_L2 | pm4::DROP_CONSTANTS);
         c.clock(address(label + RESTORE_STAMPS_AT));
-        const gpukernels::Kernel &k = gpukernels::paint;
+        auto *selectStamps = reinterpret_cast<uint64_t *>(label + SELECT_STAMPS_AT);
+        if (select != nullptr) {   // NATIVE5-FIX1: the choice before the drawing, in this submission (argument slot 3)
+            std::string why;
+            if (!appendSelect(c, p, layout, from, to, *select, job, arguments + 3 * ARGUMENT_SLOT, label,
+                              blockData(job), why)) {
+                error = SELECT_ERROR + why;
+                return false;
+            }
+            for (int i = 0; i < PainterStats::SELECT_PROGRAMS; i++) {
+                selectStamps[i] = 0;
+            }
+        }
+        // NATIVE5-FIX5: NATIVE5's drawing (FINE5) has its own program, so NATIVE4's keeps its 48 registers (paint.cl)
+        const bool fine5 = p.modes || p.select;
+        const gpukernels::Kernel &k = fine5 ? gpukernels::paint5 : gpukernels::paint;
         for (int plane = 0; plane < 3; plane++) {
             const Plane &o = p.out.p[plane];
             // whole rows of blocks: nothing else needs it, but slices then do not share a block's work
@@ -337,7 +415,8 @@ namespace gpu {
             a.phase = (uint32_t) p.phase;
             a.farWeight = (uint32_t) p.farWeight;
             a.toWeight = (uint32_t) p.toWeight;
-            a.flags = (p.nearIsFrom ? 1u : 0u) | (p.overlap ? 2u : 0u) | (p.broadcast ? 4u : 0u);
+            a.flags = (p.nearIsFrom ? 1u : 0u) | (p.overlap ? 2u : 0u) | (p.broadcast ? 4u : 0u)
+                      | (fine5 ? 8u : 0u);
             a.firstRow = (uint32_t) first;
             uint8_t *slot = arguments + (size_t) plane * ARGUMENT_SLOT;
             static_assert(sizeof(a) <= ARGUMENT_SLOT);
@@ -355,7 +434,10 @@ namespace gpu {
             c.registers(pm4::PGM_RSRC1, {k.rsrc1, k.rsrc2});
             c.registers(pm4::NUM_THREAD_X, {64, 1, 1});
             c.registers(pm4::USER_DATA_0, user, k.userRegisters);
-            c.packet(pm4::DISPATCH_DIRECT, {(a.outWords + 63) / 64, (uint32_t) (end - first), 1, 1}, true);
+            // NATIVE5-FIX1: FINE5 brightness draws 4 x 2 pixels an item, rows in pairs from an even one (paint.cl)
+            const uint32_t groupsY = (a.flags & 8u) != 0 && plane == 0 ? (uint32_t) (end - (first & ~1) + 1) / 2
+                                                                      : (uint32_t) (end - first);
+            c.packet(pm4::DISPATCH_DIRECT, {(a.outWords + 63) / 64, groupsY, 1, 1}, true);
         }
         // the planes do not depend on each other: one wait for all
         c.packet(pm4::EVENT_WRITE, {pm4::CS_PARTIAL_FLUSH});
@@ -382,17 +464,28 @@ namespace gpu {
         device.fence();
         {
             std::lock_guard<std::mutex> l(sending);
+            uint32_t planes = 0;
             {
                 std::lock_guard<std::mutex> m(mutex);
                 if (device.stuck || s.state == PainterState::Broken) {
                     error = s.reason.empty() ? "earlier work did not end" : s.reason;   // the first reason stays (fail())
                     return false;
                 }
+                if (select != nullptr) {   // NATIVE5-FIX2: the planes a submission sent before this one built
+                    planes = planeMask(*select);
+                    uint8_t *slot = arguments + 3 * ARGUMENT_SLOT + offsetof(gpuselect::SelBoundsArgs, planeMask);
+                    memcpy(slot, &planes, sizeof planes);
+                    device.fence();
+                }
             }
             const int rc = device.submit(words, (uint32_t) c.size() * 4);
             if (rc != 0) {
                 error = diag::format("the driver refused a command (0x%08x)", (unsigned) rc);
                 return false;
+            }
+            if (select != nullptr) {
+                std::lock_guard<std::mutex> m(mutex);
+                planesSent(*select, planes);
             }
         }
         const double start = device.seconds();
@@ -415,6 +508,13 @@ namespace gpu {
         if (t0 != 0 && t1 > t0) {      // NG18-FIX4: the clock's rate also from the drawing (the motion search may be off)
             std::lock_guard<std::mutex> l(mutex);
             learnClock(seen, t1);
+            if (select != nullptr) {   // NATIVE5-FIX1: the choice's programs one by one
+                uint64_t got[PainterStats::SELECT_PROGRAMS];
+                for (int i = 0; i < PainterStats::SELECT_PROGRAMS; i++) {
+                    got[i] = __atomic_load_n(&selectStamps[i], __ATOMIC_ACQUIRE);
+                }
+                learnSelect(got, t0, t1);
+            }
         }
         if (p.waited) *p.waited += device.seconds() - start;   // submitted until done: the GPU's time, not this thread's
         return true;
@@ -423,14 +523,18 @@ namespace gpu {
     Painter::Made Painter::paint(const PaintJob &job, const enhance::Stop *stop, int &token) {
         token = -1;
         auto stopped = [stop] { return stop != nullptr && stop->load(std::memory_order_relaxed); };
-        const bool possible = drawable(job);
+        enhance::PaintTiming &timing = enhance::lastPaintTiming();   // NATIVE5-FIX6: this call's, for the pair's worker
+        timing = enhance::PaintTiming();
+        double placeWait = 0;
+        // NATIVE5: a job with the choice needs it here (its vectors are not there)
+        const bool possible = drawable(job) && (job.select == nullptr || job.select->pair.key != 0);
         int at = -1;
         bool check = false;
         const bool fix1Way = fix1Scheduling();
         {
             std::unique_lock<std::mutex> l(mutex);
             auto usable = [this] { return s.state == PainterState::Checking || s.state == PainterState::Working; };
-            if (!usable()) {
+            if (!usable() || (job.select != nullptr && (selectBroken || selectMemory.data == nullptr))) {
                 return Made::No;
             }
             if (!possible) {
@@ -458,6 +562,7 @@ namespace gpu {
                     s.queued.add(queued * 1000);
                     if (turn && job.waited) *job.waited += queued;   // this thread only waited
                 }
+                placeWait = queued;   // NATIVE5-FIX6
                 if (!turn) {
                     s.stopped += stopped();
                     return Made::No;   // a seek or the end, or it stopped drawing meanwhile: the processor then
@@ -489,12 +594,26 @@ namespace gpu {
             s.busy++;
             return Made::No;
         }
-        auto *blocks = reinterpret_cast<uint32_t *>(blockData(at));
-        const size_t count = (size_t) job.cols * (size_t) job.rows;
-        for (size_t i = 0; i < count; i++) {
-            const enhance::Vector v = job.vectors[i];
-            blocks[2 * i] = (uint32_t) (uint16_t) v.x | (uint32_t) (uint16_t) v.y << 16;
-            blocks[2 * i + 1] = job.trust[i] | (job.stationary[i] ? 256u : 0u);
+        if (job.select != nullptr) {   // NATIVE5: select.cl writes the block words
+            hold.select.pair = takeSelectPair(job.select->pair);
+            if (hold.select.pair >= 0) {
+                takePlanes(job, hold.select);   // NATIVE5-FIX2
+            }
+            if (hold.select.pair < 0 || hold.select.planes[0] < 0 || hold.select.planes[1] < 0) {
+                std::lock_guard<std::mutex> l(mutex);
+                s.busy++;
+                return Made::No;
+            }
+        } else {
+            auto *blocks = reinterpret_cast<uint32_t *>(blockData(at));
+            const size_t count = (size_t) job.cols * (size_t) job.rows;
+            for (size_t i = 0; i < count; i++) {
+                const enhance::Vector v = job.vectors[i];
+                blocks[2 * i] = (uint32_t) (uint16_t) v.x | (uint32_t) (uint16_t) v.y << 16;
+                // NATIVE5: the block's mode (enhance/selection.h) instead of standing still (paint.cl FINE5)
+                blocks[2 * i + 1] = job.trust[i] | (job.modes ? (uint32_t) job.modes[i] << 8
+                                                              : job.stationary && job.stationary[i] ? 256u : 0u);
+            }
         }
         // NG11: a frame of the pool is drawn into where it is, except a picture that is compared (the processor draws
         // that one into the frame). If the GPU stops early, the processor draws the whole picture there itself.
@@ -504,21 +623,52 @@ namespace gpu {
         const double sent = device.seconds();
         double notice = 0;
         uint64_t ticks = 0;            // NG18-FIX4: the graphics processor's clock for all slices
+        // NATIVE5-FIX6: between its first slice and the end of its last, the search and the restoration wait (setDrawFirst)
+        struct Sending {
+            Painter &painter;
+
+            explicit Sending(Painter &painter) : painter(painter) {
+                std::lock_guard<std::mutex> l(painter.mutex);
+                painter.drawSending++;
+            }
+
+            Sending(const Sending &) = delete;
+
+            ~Sending() {
+                {
+                    std::lock_guard<std::mutex> l(painter.mutex);
+                    painter.drawSending--;
+                }
+                painter.changed.notify_all();
+            }
+        };
         {
+            const Sending sendingNow(*this);
             const threads::Prompt prompt(fix1Way);   // NG17-FIX1: only sends and waits here
+            // NATIVE5: the choice first (its last program writes the block words). NATIVE5-FIX1: in the first slice's
+            // submission (painter_select.cpp appendSelect)
             for (int slice = 0; slice < SLICES; slice++) {
                 if (stopped()) {      // between two slices nothing of this picture runs
                     std::lock_guard<std::mutex> l(mutex);
                     s.stopped++;
                     return Made::No;
                 }
-                if (!sendSlice(at, job, layout, hold.frame[0], hold.frame[1], out, slice, notice, ticks, error)) {
+                const SelectUse *choose = slice == 0 && job.select != nullptr ? &hold.select : nullptr;
+                if (!sendSlice(at, job, layout, hold.frame[0], hold.frame[1], out, slice, choose, notice, ticks,
+                               error)) {
                     if (outSlot >= 0 && device.stuck) {
                         pool->quarantine(outSlot);   // the GPU may still write it, after the frame was given back
                     }
-                    fail(PainterState::Broken, error);
+                    if (!device.stuck && error.rfind(SELECT_ERROR, 0) == 0) {
+                        selectFail(error);   // the choice's own commands were wrong, nothing was sent: drawing goes on
+                    } else {
+                        fail(PainterState::Broken, error);
+                    }
                     return Made::No;
                 }
+            }
+            if (job.select != nullptr) {
+                job.select->uncertain = selectUncertain(at, job);
             }
         }
         const double ended = device.seconds();
@@ -529,8 +679,12 @@ namespace gpu {
             s.work.add((ended - sent) * 1000);
             s.notice.add(notice * 1000);
             average += ((ended - sent) - average) / 8;
+            timing.set = true;   // NATIVE5-FIX6
+            timing.place = placeWait;
+            timing.sending = ended - sent;
             if (hz > 0 && ticks != UINT64_MAX && ticks > 0) {
                 const double own = (double) ticks / hz;
+                timing.own = own;
                 s.gpu.add(own * 1000);
                 gpuAverage = gpuAverage > 0 ? gpuAverage + (own - gpuAverage) / 8 : own;
                 others = std::max(0.0, (ended - sent) - notice - own);
@@ -558,6 +712,7 @@ namespace gpu {
                 return Made::No;       // another picture was wrong meanwhile: this one is not shown either
             }
             s.drawn++;
+            s.selected += job.select != nullptr;   // NATIVE5
             if (outSlot >= 0) {
                 s.direct++;
             } else {
@@ -567,6 +722,9 @@ namespace gpu {
             // NG18-FIX4: its own time (TOO_SLOW judges the picture, not the work queued before it)
             wholeAverage += (finished - start - others - wholeAverage) / std::min(++wholeCount, 32);
             mean = wholeAverage;
+            if (!warmup::madeUp(job.from.key)) {   // NATIVE5-FIX2
+                liveAverage += (finished - start - others - liveAverage) / std::min(++liveCount, 32);
+            }
             slow = wholeCount >= 32 && mean > TOO_SLOW;
         }
         if (slow) {
@@ -597,11 +755,19 @@ namespace gpu {
                 }
             }
         }
-        if (!wrong.empty()) {
+        // NATIVE5: a picture it also chose is wrong when its choice is (the drawing alone is compared again with the
+        // processor's choice); the count of uncertain blocks must be the processor's too
+        if (complete && job.select != nullptr && wrong.empty() && job.select->uncertain != job.select->expected) {
+            wrong = diag::format("%ld uncertain blocks, not %ld", job.select->uncertain, job.select->expected);
+        }
+        if (!wrong.empty() && job.select != nullptr) {
+            selectFail("a compared choice: " + wrong);
+        } else if (!wrong.empty()) {
             fail(PainterState::Broken, wrong);
         } else if (complete) {
             std::lock_guard<std::mutex> l(mutex);
             s.compared++;
+            s.selectCompared += job.select != nullptr;
             if (s.state == PainterState::Checking && s.compared >= (uint64_t) CHECKS) {
                 s.state = PainterState::Working;
                 LOG_I("gpu", "drawing: %d pictures equal the processor's, work ms p50 %.2f p95 %.2f: used from now on",

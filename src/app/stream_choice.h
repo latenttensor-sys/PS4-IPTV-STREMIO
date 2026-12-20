@@ -1,21 +1,17 @@
 // Which of a title's streams plays (host-testable, no platform calls). Several add-ons answer for one title
 // (stremio-core's model: every add-on of the collection that answers `stream` for the type and id); their streams
-// are merged and ordered, the choice remembers what played, and a stream that cannot be opened hands over to the
-// next one.
+// are merged in the account's layout and the choice remembers what played.
 //
-//   choose()        1. the stream that played last for this title (same add-on, same name / description / file
-//                      name: the same file, so a resume position stays valid)
-//                   2. an episode: the add-on and binge group of the stream the series played last (the next episode
-//                      of the same release, like Stremio's "binge group")
-//                   3. the automatic order (quality::rankAuto: console fit, audio language, subtitles, resolution)
-//   nextFallback()  the next stream in the automatic order that was not tried yet
+// 1.1.0 (owner): the viewer picks. A title starts without asking only from what it continues from (continuing():
+//   1. the stream that played last for this title: same add-on, same name / description / file name, the same file,
+//      so a resume position stays valid; 2. an episode: the add-on and binge group of the stream the series played
+//      last, like Stremio's "binge group"; 3. the series' season pack). Otherwise, or when that stream is gone or
+//      cannot be opened, the player opens the source sheet. The lists keep the account's order (order()); the
+//      console's ranking (rank(): fit, resolution, bitrate, what failed lately) only marks rows (sourceinfo::badges).
 //   Reliability     what went wrong lately (this app run only): an add-on whose streams failed, a network that could not
-//                   keep up with a bitrate. Both only lower a stream in the automatic order.
+//                   keep up with a bitrate. Both only lower a stream in the console's ranking (the marks).
 //   Relinks         a link refused or gone while it played (it expired): the add-ons are asked again for a fresh one,
-//                   at the same position, before another source is tried
-//   readyToStart()  the player starts once every add-on answered, as soon as the remembered stream is there, or a
-//                   short grace period after the first playable stream (a slow add-on never holds playback back;
-//                   its streams still reach Options > Source)
+//                   at the same position
 //
 // Nothing here stores or logs an address.
 
@@ -28,14 +24,18 @@
 #include <string>
 #include <vector>
 
+#include <functional>
+
+#include "language_evidence.h"
 #include "source_types.h"
 #include "../iptv/stream_quality.h"
 
 namespace streamchoice {
 
-    constexpr size_t MAX_OPTIONS = 60;           // streams kept for a title, all add-ons together
-    constexpr double START_GRACE = 2.5;          // seconds after the first playable stream
-    constexpr int MAX_AUTO_FALLBACKS = 2;        // automatic hand-overs per play (then the normal retry rules)
+    // streams kept for a title, all add-ons together. NEXT4 §8: was 60, which cut every real answer (the owner saw
+    // "60 sources" for every title; Torrentio alone answers up to ~500). Now only a memory bound: 12 add-ons x
+    // StremioService::MAX_STREAM_OPTIONS can exceed it, keepBalanced then decides (and the log says so).
+    constexpr size_t MAX_OPTIONS = 3000;
 
     // what is remembered about a stream that played (never its address)
     struct Remembered {
@@ -56,9 +56,18 @@ namespace streamchoice {
 
     Remembered remember(const sources::StreamOption &o, bool manual, int64_t now);
 
-    // adds `found` (one add-on's answer, in its order) to `all`: the same address once; over MAX_OPTIONS together,
-    // keepBalanced chooses which stay
-    void merge(std::vector<sources::StreamOption> &all, const std::vector<sources::StreamOption> &found);
+    // adds `found` (one add-on's answer, in its order) to `all`, after the add-ons before it (1.1.0: the account's
+    // layout). An add-on's own repeat of an address is merged; another add-on's stream with an address already
+    // listed keeps its own row (its torrent's trackers / peers joined both ways). Over MAX_OPTIONS together,
+    // keepBalanced chooses which stay (a memory bound, in the list's own order)
+    struct MergeCounts {
+        size_t added = 0;        // rows added
+        size_t duplicates = 0;   // an address the same add-on already listed (merged)
+        size_t shared = 0;       // 1.1.0: an address another add-on also lists (kept as this add-on's own row)
+        size_t dropped = 0;      // over MAX_OPTIONS (keepBalanced): 0 in every answer seen so far
+    };
+
+    MergeCounts merge(std::vector<sources::StreamOption> &all, const std::vector<sources::StreamOption> &found);
 
     // 1.0.0: the streams kept when there are more than `cap` (indices into `options`, in their order). An add-on
     // lists its best picture first: Torrentio answered John Wick 3 (2026-12-12) with 482 streams, the first 83 of
@@ -119,7 +128,24 @@ namespace streamchoice {
         double now = 0;
         // what servers answered (by option address): a stream that is gone or refused goes last
         const std::map<std::string, streamfacts::Check> *checks = nullptr;
+        // NEXT1-FIX1 §3: the viewer's audio / subtitle languages count with how sure each is (langevidence::points).
+        // NEXT3 §12: always (the sheet's "Best for this console" order is gone: one automatic order)
+        bool subtitlesAlways = false;   // the subtitle mode shows them even with audio in the viewer's language
+        const langevidence::TitleSubtitles *titleSubtitles = nullptr;   // subtitle add-ons' answer (nullptr: not asked)
+        // what the player measured when a stream played here (nullptr: it did not); empty: never asked
+        std::function<const quality::Verified *(const sources::StreamOption &)> measured;
     };
+
+    // NEXT1-FIX1 §3: what is known about one stream in the viewer's languages
+    struct LanguageFacts {
+        langevidence::Audio audio = langevidence::Audio::Unknown;
+        langevidence::Subtitles subtitles = langevidence::Subtitles::Unknown;
+        bool dubbed = false;
+        double points = 0;   // what the languages add to the automatic order
+    };
+
+    LanguageFacts languageFacts(const sources::StreamOption &option, const quality::Advertised &advertised,
+                                const Context &context);
 
     // a stream's estimated average bitrate in Mbit/s (a checked size first, then the claimed one; 0 = unknown)
     double mbpsOf(const sources::StreamOption &option, const Context &context);
@@ -128,25 +154,27 @@ namespace streamchoice {
     // peers and takes longer to start; few seeders (as its add-on states them) lower it more
     double torrentPenalty(const sources::StreamOption &o, const quality::Advertised &a);
 
-    // the automatic order of `options` (quality::rank over what each says, with its subtitle files' languages)
+    // 1.1.0: the order every list shows and plays from: the account's add-on order, each add-on's streams as it sent
+    // them (identity over the merged list). Languages and the console's fit never change it.
     std::vector<size_t> order(const std::vector<sources::StreamOption> &options, const Context &context);
+
+    // the console's ranking (quality::rank over what each says, with its subtitle files' languages when the context
+    // has them): only for the marks (sourceinfo::badges: "Recommended for PS4", "Best 4K option") and the details
+    // page's summary; never the order of a list
+    std::vector<size_t> rank(const std::vector<sources::StreamOption> &options, const Context &context);
+
+    // 1.1.0: the stream this title continues from (the one that played for it; for an episode, the series' release or
+    // season pack); options.size() when none of them is among the options. Nothing automatic: no stream remembered
+    // means the viewer picks one (the player opens the source sheet).
+    size_t continuing(const std::vector<sources::StreamOption> &options, const Remembered *item, const Remembered *series);
+
+    // something is remembered that continuing() could find
+    bool remembersAny(const Remembered *item, const Remembered *series);
 
     // the options already tried: by address, and by what they say about themselves (a fresh link of the same stream
     // has another address) when only one option says that
     std::set<size_t> triedOptions(const std::vector<sources::StreamOption> &options,
                                   const std::set<std::string> &urls, const std::set<std::string> &keys);
-
-    // the option to play (see above); `order` as returned by order(); 0 when options is empty
-    size_t choose(const std::vector<sources::StreamOption> &options, const std::vector<size_t> &order,
-                  const Remembered *item, const Remembered *series);
-
-    // the remembered stream of this title is among the options
-    bool hasRemembered(const std::vector<sources::StreamOption> &options, const Remembered *item);
-
-    // the next option to try after the ones in `tried`: the first of `order` not tried; options.size() when none
-    size_t nextFallback(const std::vector<size_t> &order, const std::set<size_t> &tried, size_t count);
-
-    bool readyToStart(bool allAnswered, size_t playable, bool rememberedFound, double sinceFirstPlayable);
 
     // NG21: an add-on's status clip instead of the film. Debrid add-ons answer a stream they cannot deliver yet (not
     // cached, a failed download, a refused account) with a short video of their own ("downloading", "failed access":

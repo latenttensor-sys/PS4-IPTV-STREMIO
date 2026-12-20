@@ -1,0 +1,20 @@
+# NATIVE6: the source sheet closed while an add-on still answers (PREVIEW_STREAM_DELAY_A=4): nothing reaches it; opened
+# again, it lists everything
+wait 7
+press up 1
+press right 1
+press x 1
+wait 5
+press down 1
+press x 1
+wait 2
+press right 1
+press x 1
+wait 0.6
+press o 1
+wait 6
+shot closed-after
+press x 1
+wait 1
+shot reopened
+quit

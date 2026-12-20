@@ -1,0 +1,1 @@
+    if(active_asset->codec!=1){static int hevc_dependency_attempted;if(!hevc_dependency_attempted){int dep=module_by_name("libSceVdecSdec");diag_log("HEVC optional dependency result=%d; capability still requires actual decoding",dep);hevc_dependency_attempted=1;}}

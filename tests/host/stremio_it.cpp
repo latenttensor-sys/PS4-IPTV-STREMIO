@@ -507,7 +507,8 @@ TEST(stremio_it_play_hints_and_checks) {
     u = ask(false, "nothing");
     CHECK(u.options.empty() && requests("/addonplay/meta/movie/nothing.json") == 1);
 
-    // the episode's details list its streams: only they count, read again for a fresh link
+    // the episode's details list its streams: read again for a fresh link. NATIVE6 (stremio-core's meta_details):
+    // they are one more source; every add-on answering "stream" for the episode is asked as well (NG27 asked none)
     auto show = wait<sources::InfoOutcome<iptv::SeriesInfo>>(jobs,
             [&](std::function<void(const sources::InfoOutcome<iptv::SeriesInfo> &)> cb) {
                 svc.loadSeriesInfo(p, "show", cb);
@@ -515,9 +516,11 @@ TEST(stremio_it_play_hints_and_checks) {
     CHECK(show && show->ok);
     collection.push_back(other);
     StremioService::StreamsUpdate one = ask(true, "show:1:1"), again = ask(true, "show:1:1");
-    CHECK(one.options.size() == 1 && again.options.size() == 1 && one.addons.size() == 1);
-    CHECK(one.options[0].name == "Inline" && one.options[0].url != again.options[0].url);
-    CHECK_EQ(requests("/stream/series/show:1:1.json"), 0);
+    // the details' own, then the second add-on's three playable ones (the first add-on's stream answer is empty)
+    CHECK(one.options.size() == 4 && again.options.size() == 4 && one.addons.size() == 2);
+    CHECK(!one.options.empty() && !again.options.empty() && one.options[0].name == "Inline"
+          && one.options[0].url != again.options[0].url);
+    CHECK_EQ(requests("/stream/series/show:1:1.json"), 4);   // both add-ons, both times
     CHECK(ask(true, "show:1:2").addons.size() == 2);   // its neighbour asks every add-on as usual
 
     auto check = [&](sources::StreamOption o) {

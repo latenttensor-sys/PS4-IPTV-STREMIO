@@ -16,6 +16,12 @@
 #include "../../src/storage/catalog_cache.h"
 #include "../../src/storage/profile_store.h"
 
+#if V7_NATIVE_TEST_TITLE   // the native test title has its own folder (app/app.h)
+#define PLAYLISTS "/data/V7NATIVE/playlists/"
+#else
+#define PLAYLISTS "/data/PS4IPTV/playlists/"
+#endif
+
 using namespace iptv;
 
 namespace {
@@ -368,19 +374,19 @@ TEST(m3u_urls) {
     CHECK(!m3u::isHttpUrl("ftp://x.example.com/list.m3u"));
     CHECK(!m3u::isHttpUrl("http:///list.m3u"));
     CHECK(m3u::stableUrlKey("HTTP://User:Pw@Host.Example.com:80/a/B.ts?token=1#x") == "http://host.example.com:80/a/B.ts");
-    CHECK(m3u::localPlaylistPath("/data/PS4IPTV/playlists/sports.m3u") == "/data/PS4IPTV/playlists/sports.m3u");
-    CHECK(m3u::localPlaylistPath("file:///data/PS4IPTV/playlists/My List.M3U8") == "/data/PS4IPTV/playlists/My List.M3U8");
-    CHECK(m3u::localPlaylistPath("/data/PS4IPTV/playlists/../profiles.json").empty());
-    CHECK(m3u::localPlaylistPath("/data/PS4IPTV/playlists/sub/x.m3u").empty());
-    CHECK(m3u::localPlaylistPath("/data/PS4IPTV/playlists/x.txt").empty());
+    CHECK(m3u::localPlaylistPath(PLAYLISTS "sports.m3u") == PLAYLISTS "sports.m3u");
+    CHECK(m3u::localPlaylistPath("file://" PLAYLISTS "My List.M3U8") == PLAYLISTS "My List.M3U8");
+    CHECK(m3u::localPlaylistPath(PLAYLISTS "../profiles.json").empty());
+    CHECK(m3u::localPlaylistPath(PLAYLISTS "sub/x.m3u").empty());
+    CHECK(m3u::localPlaylistPath(PLAYLISTS "x.txt").empty());
     CHECK(m3u::localPlaylistPath("/mnt/usb0/x.m3u").empty());
-    CHECK(m3u::localPlaylistPath("/data/PS4IPTV/playlists/.m3u").empty());
+    CHECK(m3u::localPlaylistPath(PLAYLISTS ".m3u").empty());
     // what the UI may show: no query, no user info, no inner path segments
     CHECK(m3u::displayUrl("http://exampleuser:examplepass@list.example.com:8080/get.php?username=exampleuser&password=examplepass&type=m3u_plus")
           == "list.example.com:8080/get.php");
     std::string shown = m3u::displayUrl("http://list.example.com/exampleuser/examplepass/playlist.m3u");
     CHECK(shown.find("exampleuser") == std::string::npos && shown.find("examplepass") == std::string::npos);
-    CHECK(m3u::displayUrl("/data/PS4IPTV/playlists/sports.m3u") == "playlists/sports.m3u");
+    CHECK(m3u::displayUrl(PLAYLISTS "sports.m3u") == "playlists/sports.m3u");
     // a token as the file name is not shown (logged and on screen): hex, UUID, long random alphanumerics
     CHECK(m3u::displayUrl("http://list.example.com/p/9f86d081884c7d659a2feaa0c55ad015.m3u8")
           == "list.example.com/\xE2\x80\xA6/\xE2\x80\xA6.m3u8");

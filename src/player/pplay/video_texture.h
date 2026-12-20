@@ -15,7 +15,13 @@
 #include "mpv.h"
 #include "../render_timing.h"
 
-class VideoTexture : public c2d::GLTextureBuffer {
+#if V7_NATIVE
+using VideoTextureBase = c2d::RectangleShape;   // no texture: src/native/screen.h draws the picture
+#else
+using VideoTextureBase = c2d::GLTextureBuffer;
+#endif
+
+class VideoTexture : public VideoTextureBase {
 
 public:
 
@@ -49,6 +55,7 @@ private:
     std::function<bool()> showGate;
     bool heldBack = false;   // the drawn picture waits for showGate
 #ifdef PS4IPTV_HWDEC_VALIDATED
+    uint64_t pictureSerial = 0;   // the native path: the last picture mpv gave
     uint64_t heldFlags = 0;  // NG23: its mpv frame flags, counted as a new picture when it is shown
 #endif
     unsigned long framesRendered = 0;

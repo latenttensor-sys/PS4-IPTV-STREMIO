@@ -1,0 +1,62 @@
+# NEXT3 §11 (owner): the saved-source chip at the navigation's right end is the last L1 / R1 destination. Reaching
+# it only focuses it (the active source stays); Cross opens the selector; Circle there keeps the source and comes back
+# to the chip; L1 from the chip returns to Settings; a held R1 walks onto the chip and a held L1 walks back.
+# Runs on the "sources" kind (several saved sources: Ev, a Stremio account, ...).
+wait 8
+expect home
+shot 00-home
+press r1 9
+wait 2
+expect settings
+shot 01-settings
+press r1 1
+wait 2
+expect home
+where 02-chip
+shot 02-r1-reached-the-chip
+press r1 1
+wait 1
+expect home
+shot 03-r1-at-the-end-stays
+press l1 1
+wait 2
+expect settings
+shot 04-l1-back-to-settings
+press r1 1
+wait 2
+expect home
+press x
+wait 1
+expect source-switcher
+shot 05-cross-opens-the-selector
+press down
+wait 0.3
+shot 06-selector-moved-not-chosen
+press o
+wait 2
+expect home
+shot 07-circle-kept-the-source-chip-focused
+press l1 1
+wait 2
+expect settings
+press l1 9
+wait 2
+expect home
+shot 08-home-by-presses-chip-not-focused
+press r1 1
+wait 2
+expect discover
+down r1
+wait 3
+shot 09-held-walk-on-the-chip
+up r1
+wait 3
+expect home
+shot 10-let-go-chip-focused
+down l1
+wait 3
+shot 11-held-l1-walk-back
+up l1
+wait 3
+where 12-let-go
+shot 12-let-go-opened

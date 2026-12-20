@@ -1,5 +1,5 @@
 // Localization checks (run in every host test build):
-//   - English and Türkçe have exactly the same keys, no duplicates, no blank text, the same {n} placeholders,
+//   - every UI language has exactly the keys of English (Russian also .few / .many), no duplicates, no blank text, the same {n} placeholders,
 //     valid UTF-8; plural keys come in .one / .other pairs
 //   - every key the source code refers to exists (string literals of the key namespaces, i18n::count keys and
 //     the few keys built at run time)
@@ -129,63 +129,131 @@ namespace {
 }
 
 TEST(i18n_tables_complete_and_consistent) {
-    int dupEn = 0, dupTr = 0;
+    int dupEn = 0;
     auto en = asMap(Language::English, dupEn);
-    auto tr = asMap(Language::Turkish, dupTr);
     CHECK_EQ(dupEn, 0);
-    CHECK_EQ(dupTr, 0);
     CHECK(en.size() > 400);
-    int missing = 0, extra = 0, blank = 0, badPlaceholders = 0, badUtf8 = 0;
-    for (const auto &e: en) {
-        auto it = tr.find(e.first);
-        if (it == tr.end()) {
-            std::printf("  missing in Turkish: %s\n", e.first.c_str());
-            missing++;
-            continue;
+    // the seven UI languages, English first (P6 §10: English, Türkçe + Español, Français, Deutsch, Português (Brasil),
+    // Русский)
+    CHECK_EQ(i18n::languages().size(), (size_t) 7);
+    CHECK(i18n::languages().front() == Language::English);
+    auto ends = [](const std::string &k, const char *s) {
+        std::string suf = s;
+        return k.size() > suf.size() && k.compare(k.size() - suf.size(), suf.size(), suf) == 0;
+    };
+    for (Language l: i18n::languages()) {
+        int dup = 0;
+        auto tr = asMap(l, dup);
+        CHECK_EQ(dup, 0);
+        const bool russian = l == Language::Russian;
+        int missing = 0, extra = 0, blank = 0, badPlaceholders = 0, badUtf8 = 0, missingForms = 0;
+        for (const auto &e: en) {
+            auto it = tr.find(e.first);
+            if (it == tr.end()) {
+                std::printf("  missing in %s: %s\n", i18n::code(l), e.first.c_str());
+                missing++;
+                continue;
+            }
+            if (placeholders(e.second) != placeholders(it->second)) {
+                std::printf("  placeholders differ in %s: %s\n", i18n::code(l), e.first.c_str());
+                badPlaceholders++;
+            }
+            // Russian needs every plural's ".few" and ".many" too, with the placeholders of ".other"
+            if (russian && ends(e.first, ".other")) {
+                const std::string base = e.first.substr(0, e.first.size() - 6);
+                for (const char *form: {".few", ".many"}) {
+                    auto f = tr.find(base + form);
+                    if (f == tr.end()) {
+                        std::printf("  ru: no %s%s\n", base.c_str(), form);
+                        missingForms++;
+                    } else if (placeholders(f->second) != placeholders(e.second)) {
+                        std::printf("  placeholders differ in ru: %s%s\n", base.c_str(), form);
+                        badPlaceholders++;
+                    }
+                }
+            }
         }
-        if (placeholders(e.second) != placeholders(it->second)) {
-            std::printf("  placeholders differ: %s\n", e.first.c_str());
-            badPlaceholders++;
+        for (const auto &t: tr) {
+            if (en.find(t.first) != en.end()) {
+                continue;
+            }
+            const bool extraForm = russian && (ends(t.first, ".few") || ends(t.first, ".many"))
+                && en.count(t.first.substr(0, t.first.rfind('.')) + ".other");
+            if (!extraForm) {
+                std::printf("  only in %s: %s\n", i18n::code(l), t.first.c_str());
+                extra++;
+            }
         }
-    }
-    for (const auto &t: tr) {
-        if (en.find(t.first) == en.end()) {
-            std::printf("  only in Turkish: %s\n", t.first.c_str());
-            extra++;
-        }
-    }
-    for (const auto *m: {&en, &tr}) {
-        for (const auto &e: *m) {
+        for (const auto &e: tr) {
             if (e.second.find_first_not_of(" \t\n") == std::string::npos) {
-                std::printf("  blank text: %s\n", e.first.c_str());
+                std::printf("  blank text in %s: %s\n", i18n::code(l), e.first.c_str());
                 blank++;
             }
             if (!validUtf8(e.second)) {
-                std::printf("  invalid UTF-8: %s\n", e.first.c_str());
+                std::printf("  invalid UTF-8 in %s: %s\n", i18n::code(l), e.first.c_str());
                 badUtf8++;
             }
         }
+        CHECK_EQ(missing, 0);
+        CHECK_EQ(extra, 0);
+        CHECK_EQ(blank, 0);
+        CHECK_EQ(badPlaceholders, 0);
+        CHECK_EQ(badUtf8, 0);
+        CHECK_EQ(missingForms, 0);
     }
-    CHECK_EQ(missing, 0);
-    CHECK_EQ(extra, 0);
-    CHECK_EQ(blank, 0);
-    CHECK_EQ(badPlaceholders, 0);
-    CHECK_EQ(badUtf8, 0);
     // plural forms come in pairs
     int unpaired = 0;
     for (const auto &e: en) {
         const std::string &k = e.first;
-        auto ends = [&k](const char *s) {
-            std::string suf = s;
-            return k.size() > suf.size() && k.compare(k.size() - suf.size(), suf.size(), suf) == 0;
-        };
-        if ((ends(".one") && !en.count(k.substr(0, k.size() - 4) + ".other"))
-            || (ends(".other") && !en.count(k.substr(0, k.size() - 6) + ".one"))) {
+        if ((ends(k, ".one") && !en.count(k.substr(0, k.size() - 4) + ".other"))
+            || (ends(k, ".other") && !en.count(k.substr(0, k.size() - 6) + ".one"))) {
             std::printf("  plural form without its pair: %s\n", k.c_str());
             unpaired++;
         }
     }
     CHECK_EQ(unpaired, 0);
+}
+
+// a translation is complete, not a copy of English: at most a few percent of the longer texts may stay as they are
+// (product names, codecs, formats), and each language uses its own letters
+TEST(i18n_translations_are_translated) {
+    int dupEn = 0;
+    auto en = asMap(Language::English, dupEn);
+    for (Language l: i18n::languages()) {
+        if (l == Language::English) {
+            continue;
+        }
+        int dup = 0, same = 0, longer = 0;
+        auto tr = asMap(l, dup);
+        for (const auto &e: en) {
+            if (e.second.size() < 25) {
+                continue;
+            }
+            longer++;
+            auto it = tr.find(e.first);
+            if (it != tr.end() && it->second == e.second) {
+                std::printf("  %s keeps English: %s\n", i18n::code(l), e.first.c_str());
+                same++;
+            }
+        }
+        CHECK(longer > 500);
+        CHECK(same * 100 < longer * 2);
+    }
+    auto uses = [](Language l, const char *letters) {
+        std::string all;
+        for (const auto &e: i18n::table(l)) {
+            all += e.text;
+        }
+        return all.find(letters) != std::string::npos;
+    };
+    CHECK(uses(Language::Spanish, "\xC3\xB1"));                   // ñ
+    CHECK(uses(Language::French, "\xC3\xA7"));                    // ç
+    CHECK(uses(Language::German, "\xC3\x9F"));                    // ß
+    CHECK(uses(Language::Portuguese, "\xC3\xA3"));                // ã
+    CHECK(uses(Language::Russian, "\xD0\xB6"));                   // ж
+    CHECK_EQ(i18n::lookup(Language::Spanish, "common.cancel"), std::string("Cancelar"));
+    CHECK_EQ(i18n::lookup(Language::German, "home.downloads"), std::string("Downloads"));
+    CHECK_EQ(i18n::lookup(Language::Russian, "nav.home"), std::string("\xD0\x93\xD0\xBB\xD0\xB0\xD0\xB2\xD0\xBD\xD0\xB0\xD1\x8F"));
 }
 
 TEST(i18n_turkish_uses_turkish_letters) {
@@ -229,8 +297,42 @@ TEST(i18n_runtime_behaviour) {
     CHECK_EQ(i18n::tr("no.such_key"), std::string("no.such_key"));
     // fresh installs / unknown codes are English
     CHECK(i18n::fromCode("") == Language::English);
-    CHECK(i18n::fromCode("de") == Language::English);
+    CHECK(i18n::fromCode("xx") == Language::English);
     CHECK(i18n::fromCode("tr") == Language::Turkish);
+    // every language round-trips through its stored code, and has its own name and track code
+    for (Language l: i18n::languages()) {
+        CHECK(i18n::fromCode(i18n::code(l)) == l);
+        CHECK(std::string(i18n::nativeName(l)).size() > 3);
+        CHECK_EQ(std::string(i18n::trackLanguage(l)).size(), (size_t) 3);
+    }
+    CHECK(i18n::fromCode("de") == Language::German);
+    CHECK(i18n::fromCode("pt") == Language::Portuguese);
+    CHECK_EQ(std::string(i18n::trackLanguage(Language::Russian)), std::string("rus"));
+    CHECK_EQ(std::string(i18n::nativeName(Language::Russian)),
+             std::string("\xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9"));
+    // CLDR plural rules: French and Portuguese count 0 and 1 as "one"; Russian has one / few / many
+    CHECK_EQ(std::string(i18n::pluralForm(Language::English, 0)), std::string("other"));
+    CHECK_EQ(std::string(i18n::pluralForm(Language::English, 1)), std::string("one"));
+    CHECK_EQ(std::string(i18n::pluralForm(Language::French, 0)), std::string("one"));
+    CHECK_EQ(std::string(i18n::pluralForm(Language::Portuguese, 1)), std::string("one"));
+    CHECK_EQ(std::string(i18n::pluralForm(Language::Portuguese, 2)), std::string("other"));
+    CHECK_EQ(std::string(i18n::pluralForm(Language::German, 0)), std::string("other"));
+    for (long long n: {1LL, 21LL, 101LL, 1001LL}) {
+        CHECK_EQ(std::string(i18n::pluralForm(Language::Russian, n)), std::string("one"));
+    }
+    for (long long n: {2LL, 3LL, 4LL, 22LL, 104LL}) {
+        CHECK_EQ(std::string(i18n::pluralForm(Language::Russian, n)), std::string("few"));
+    }
+    for (long long n: {0LL, 5LL, 11LL, 12LL, 14LL, 19LL, 25LL, 111LL, 112LL}) {
+        CHECK_EQ(std::string(i18n::pluralForm(Language::Russian, n)), std::string("many"));
+    }
+    i18n::setLanguage(Language::Russian);
+    CHECK_EQ(i18n::count("home.channels", 1), i18n::substitute(i18n::lookup(Language::Russian, "home.channels.one"), {"1"}));
+    CHECK_EQ(i18n::count("home.channels", 3), i18n::substitute(i18n::lookup(Language::Russian, "home.channels.few"), {"3"}));
+    CHECK_EQ(i18n::count("home.channels", 11), i18n::substitute(i18n::lookup(Language::Russian, "home.channels.many"), {"11"}));
+    i18n::setLanguage(Language::French);
+    CHECK_EQ(i18n::count("home.channels", 0), i18n::substitute(i18n::lookup(Language::French, "home.channels.one"), {"0"}));
+    i18n::setLanguage(Language::English);
     CHECK_EQ(std::string(i18n::nativeName(Language::Turkish)), std::string("T\xC3\xBCrk\xC3\xA7" "e"));
 }
 
@@ -339,8 +441,18 @@ TEST(i18n_console_test_has_every_step_and_state) {
     // five sources that need nothing made, restoration, P3, subtitles and a capture at 50 FPS, subtitles turned on and
     // off, switched, sought with restoration and 60 FPS, a 50 FPS endurance step): 137 in 5 columns of 28; the 4K
     // candidate: 9 (4K decoding speed; 4K films without processing, two of them also with NG28FIX1R's frame dropping,
-    // DCI, HLG 50, with restoration and with 60 FPS): 146 in 6 columns of 28
-    CHECK_EQ(keys.size(), (size_t) 146);
+    // DCI, HLG 50, with restoration and with 60 FPS): 146 in 6 columns of 28; NEXT2: 1 (the DCI film halved on the
+    // graphics processor, EXPERIMENTAL): 147; NEXT3: 3 (play-restore-60 and the film with the network buffering, the
+    // DCI GPU film's second run): 150; V7_NATIVE: 3 (4K films sent to the TV as HDR10): 153; NATIVE5: 2 (the 4K film
+    // with restoration Always and 60 FPS, and with restoration Auto and 60 FPS): 155; NATIVE5-FIX1: 6 (demanding real
+    // motion at 1080p30, as a 1920x800 film, with restoration, and three captures with their sources): 161;
+    // NATIVE5-FIX3: 4 (real footage as a web 4K film, as it is and with 60 FPS; Dolby's two Atmos (JOC) streams): 165;
+    // NATIVE5-FIX4: 7 (the A/B of play-restore-60, play-film-all and play-sub-pgs with NATIVE4's engine alone and with
+    // NATIVE5-FIX3's film rule; the web 4K film with the 4K setting's default): 172; NATIVE5-FIX6: 3 (play-restore-60
+    // with NATIVE5-FIX5's GPU order, and both again: the A/B of the drawing first): 175; NATIVE6: 1 (the automatic
+    // graphics processor check forced on this console, gpu-auto-check): 176; NATIVE6: 1 (the 1080p film right after
+    // the 4K film played as it is: processed again, play-1080p-after-4k): 177
+    CHECK_EQ(keys.size(), (size_t) 177);
     // NG26-FIX2: the current product's verdict ("ctest.verdict." + consoletest::verdictName)
     for (consoletest::Verdict v: {consoletest::Verdict::Passed, consoletest::Verdict::PassedWithWarnings,
                                   consoletest::Verdict::Failed, consoletest::Verdict::Incomplete}) {
@@ -353,7 +465,47 @@ TEST(i18n_console_test_has_every_step_and_state) {
         keys.push_back(std::string("ctest.state.") + consoletest::stateName(s));
     }
     for (const std::string &key: keys) {
-        for (Language l: {Language::English, Language::Turkish}) {
+        for (Language l: i18n::languages()) {
+            if (i18n::lookup(l, key).empty()) {
+                std::printf("  %s: no text for %s\n", i18n::code(l), key.c_str());
+                CHECK(false);
+            }
+        }
+    }
+}
+
+// The Smart Audio validation's steps (console_audio_validation.cpp, a file the literal scan skips): every step and the
+// scope names need a text in both languages (they are V7_SMART_AUDIO strings: the host tests build with it)
+TEST(i18n_smart_audio_validation_has_every_step) {
+    std::string src = sourceDir();
+    if (src.empty()) {
+        std::printf("  (skipped: PS4IPTV_SOURCE_DIR not set)\n");
+        return;
+    }
+    const std::filesystem::path file = std::filesystem::path(src) / "screens" / "console_audio_validation.cpp";
+    if (!std::filesystem::exists(file)) {
+        // 1.1.0: Smart Audio Matching's own files are private (.gitignore) and not in the published source
+        std::printf("  (skipped: Smart Audio Matching's sources are not in this tree)\n");
+        return;
+    }
+    const std::string text = readAll(file);
+    const size_t begin = text.find("i18n-exempt-begin: audio ids"), end = text.find("i18n-exempt-end", begin);
+    CHECK(begin != std::string::npos && end != std::string::npos);
+    std::vector<std::string> keys;
+    const std::regex step("add\\(\"([a-z0-9-]+)\"");
+    const std::string list = text.substr(begin, end - begin);
+    for (auto it = std::sregex_iterator(list.begin(), list.end(), step); it != std::sregex_iterator(); ++it) {
+        keys.push_back("ctest." + (*it)[1].str());
+    }
+    // 22: system, 8 dubs, 4 performance A/B, resume, subtitle timing, the matching-off control, 3 lifecycle,
+    // 3 endurance
+    CHECK_EQ(keys.size(), (size_t) 22);
+    for (const char *k: {"ctest.audio_quick", "ctest.audio_full", "ctest.audio_endurance", "ctest.audio_entry",
+                         "ctest.audio_title", "ctest.audio_menu", "ctest.audio_ready"}) {
+        keys.emplace_back(k);
+    }
+    for (const std::string &key: keys) {
+        for (Language l: i18n::languages()) {
             if (i18n::lookup(l, key).empty()) {
                 std::printf("  %s: no text for %s\n", i18n::code(l), key.c_str());
                 CHECK(false);
@@ -448,7 +600,7 @@ TEST(i18n_screens_do_not_hardcode_text) {
 // and saved data working (title ID, /data/PS4IPTV/, the HTTP User-Agent token) are not product text
 TEST(i18n_branding_is_v7_player) {
     CHECK_EQ(i18n::lookup(Language::English, "app.tagline"), std::string("Media & streaming for jailbroken PS4"));
-    for (Language l: {Language::English, Language::Turkish}) {
+    for (Language l: i18n::languages()) {
         CHECK_EQ(i18n::lookup(l, "app.name"), std::string("V7 Player"));
         int old = 0;
         for (const auto &e: i18n::table(l)) {
@@ -469,7 +621,8 @@ TEST(i18n_branding_is_v7_player) {
     for (const char *key: {"appearance.accent.blue", "appearance.accent.cyan", "appearance.accent.teal",
                            "appearance.accent.green", "appearance.accent.purple", "appearance.accent.magenta",
                            "appearance.accent.red", "appearance.accent.orange", "appearance.accent.white"}) {
-        CHECK(!i18n::lookup(Language::English, key).empty());
-        CHECK(!i18n::lookup(Language::Turkish, key).empty());
+        for (Language l: i18n::languages()) {
+            CHECK(!i18n::lookup(l, key).empty());
+        }
     }
 }

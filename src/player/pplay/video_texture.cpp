@@ -28,7 +28,170 @@
 #include <chrono>
 #endif
 
+#if V7_NATIVE
+#include "../../../scripts/mpv-ps4/v7_native_picture.h"
+#include "../../native/screen.h"
+#ifdef PS4IPTV_HWDEC_VALIDATED
+#include "../hwdec/validated/platform.h"
+#endif
+#endif
+
 using namespace c2d;
+
+#if V7_NATIVE
+// The native path: no framebuffer and no texture. mpv gives the decoded picture (scripts/mpv-ps4/v7_native_picture.h),
+// native::screen draws it under the interface. Everything the player measures stays where it was: the same update and
+// show-gate rules, frame counts and times, and the wait for mpv's time (now right before the flip, when the picture is
+// already made).
+class VideoTexture::UpscaleTarget {
+};
+
+VideoTexture::VideoTexture(Mpv *m, const c2d::Vector2f &size) : RectangleShape(size) { mpv = m; }
+
+VideoTexture::~VideoTexture() { native::screen::clearVideo(); }
+
+bool VideoTexture::tryGpuUpscale(int, int) { return false; }
+
+void VideoTexture::stopGpuUpscale() {}
+
+void VideoTexture::resetFrameStats() {
+    framesRendered = 0;
+    timing = RenderTiming();
+}
+
+namespace {
+    native::VideoPicture toScreen(const v7_native_picture &p) {
+        native::VideoPicture v;
+        const bool pairs = p.format == V7_NATIVE_NV12 || p.format == V7_NATIVE_P010;
+        for (int i = 0; i < 3; i++) {
+            v.plane[i] = p.plane[i];
+            v.pitch[i] = (uint32_t) p.stride[i];
+        }
+        v.format = p.format == V7_NATIVE_YUV420P ? native::sourceFormat(false, 8, false)
+                 : native::sourceFormat(pairs, p.format == V7_NATIVE_NV12 ? 8 : 10, p.format == V7_NATIVE_P010);
+        v.width = p.width;
+        v.height = p.height;
+        v.x = p.x;
+        v.y = p.y;
+        v.w = p.w;
+        v.h = p.h;
+        v.colour.matrix = p.matrix == V7_NATIVE_MATRIX_2020 ? native::Matrix::Bt2020
+                        : p.matrix == V7_NATIVE_MATRIX_601 ? native::Matrix::Bt601 : native::Matrix::Bt709;
+        v.colour.fullRange = p.full_range != 0;
+        v.colour.transfer = p.transfer == V7_NATIVE_PQ ? native::Transfer::Pq
+                          : p.transfer == V7_NATIVE_HLG ? native::Transfer::Hlg : native::Transfer::Sdr;
+        v.colour.bt2020 = p.bt2020 != 0;
+        for (int i = 0; i < 8; i++) {
+            v.colour.primaries[i] = p.primaries[i];   // NATIVE5
+        }
+        v.colour.peakNits = p.peak_nits;
+        v.serial = p.serial;
+        v.text = p.text;
+        v.textX = p.text_x;
+        v.textY = p.text_y;
+        v.textW = p.text_w;
+        v.textH = p.text_h;
+        v.textPitch = p.text_stride / 4;
+        v.textSerial = p.text_serial;
+        return v;
+    }
+}
+
+void VideoTexture::onDraw(c2d::Transform &transform, bool draw) {
+    c2d::RectangleShape::onDraw(transform, false);   // its children, nothing of its own
+    if (mpv->getContext() == nullptr) {
+        return;
+    }
+    // while the screen waits: the hardware decoder's services, and mpv's next picture ends the wait
+    mpv_render_context *const context = mpv->getContext();   // lives longer than this pass
+    native::screen::whileWaiting([context]() {
+#ifdef PS4IPTV_HWDEC_VALIDATED
+        v7hw::pump();
+#endif
+        return (mpv_render_context_update(context) & MPV_RENDER_UPDATE_FRAME) != 0;
+    });
+    const bool update = mpv_render_context_update(mpv->getContext()) & MPV_RENDER_UPDATE_FRAME;
+    const bool ready = !showGate || !((draw && update) || heldBack) || showGate();
+    double renderMs = 0;
+    bool count = false;   // a picture to count when it is on the screen
+#ifdef PS4IPTV_HWDEC_VALIDATED
+    constexpr auto later = (int64_t) (native::PICTURES_LATER * 1e6);
+    mpv_render_frame_info info{};
+    if (draw && update)
+        mpv_render_context_get_info(mpv->getContext(), {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info});
+#endif
+    if (draw && update) {
+        // mpv keeps the picture it gives and the three before (vo_v7native.c); older ones are its own again
+        native::screen::settleVideo(pictureSerial > 2 ? pictureSerial - 2 : 0);
+        int zero{0};
+        int size[2] = {(int) getSize().x, (int) getSize().y};
+        v7_native_picture picture{};
+        mpv_render_param r_params[] = {
+                {MPV_RENDER_PARAM_SW_SIZE,               size},
+                {MPV_RENDER_PARAM_SW_POINTER,            &picture},
+                {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &zero},
+                {MPV_RENDER_PARAM_INVALID,               nullptr}
+        };
+        const double t0 = clockx::monotonic();
+#ifdef PS4IPTV_HWDEC_VALIDATED
+        const int64_t startTime = mpv_get_time_us(mpv->getHandle());
+#endif
+        static bool renderedOnce = false;   // main thread only: the first video drawing since V7 started
+        if (!std::exchange(renderedOnce, true)) exitflow::step(exitflow::Step::FirstRender);
+        const int result = mpv_render_context_render(mpv->getContext(), r_params);
+        if (result >= 0 && picture.valid) {
+            native::screen::setVideo(toScreen(picture));
+            pictureSerial = picture.serial;
+        } else {
+            native::screen::clearVideo();   // (the picture before is mpv's again)
+        }
+#ifdef PS4IPTV_HWDEC_VALIDATED
+        if (result >= 0) {
+            if (ready) {
+                v7hw::rendered(info.flags, info.target_time > 0 ? info.target_time + later : 0, startTime,
+                               mpv_get_time_us(mpv->getHandle()));
+                count = true;
+            } else {
+                heldFlags = info.flags;
+            }
+        }
+#endif
+        renderMs = (clockx::monotonic() - t0) * 1000.0;
+        timing.add(renderMs);
+        if (result >= 0) {
+            framesRendered++;
+            heldBack = !ready;
+        }
+        loopwatch::video(renderMs, 0);
+    } else if (heldBack && ready) {
+        heldBack = false;
+#ifdef PS4IPTV_HWDEC_VALIDATED
+        v7hw::rendered(heldFlags, 0, 0, 0);   // shown now; untimed (mpv's target for it has passed)
+        count = true;
+#endif
+    }
+#ifdef PS4IPTV_HWDEC_VALIDATED
+    if (count) {
+        double until = 0;
+        if (draw && update && (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && info.target_time > 0) {
+            const double left = (double) (info.target_time + later - v7hw::swapLeadUs() - mpv_get_time_us(mpv->getHandle())) * 1e-6;
+            until = native::screen::seconds() + std::min(left, 0.08);
+        }
+        const v7hw::Ticket ticket = v7hw::takeTicket();
+        native::screen::atTime(until, [ticket](double at) {
+            v7hw::shown(ticket, (int64_t) hwi_clock() - (int64_t) ((native::screen::seconds() - at) * 1e6));
+        });
+    }
+#else
+    (void) count;
+#endif
+    if (draw && framesRendered > 0 && !heldBack) {
+        native::screen::drawVideo();
+        timing.quads++;
+    }
+}
+
+#else
 
 class VideoTexture::UpscaleTarget : public GLTextureBuffer {
 public:
@@ -258,3 +421,5 @@ void VideoTexture::onDraw(c2d::Transform &transform, bool draw) {
         loopwatch::video(renderMs, waitMs);
     }
 }
+
+#endif   // V7_NATIVE

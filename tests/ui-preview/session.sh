@@ -7,13 +7,15 @@
 # NG26: PREVIEW_NO_ENHANCE=1 starts with Premium's processing off (the PC's FFmpeg has no v7video filter: mpv would drop the video)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; repo="$(cd "$here/../.." && pwd)"
-b="${V7_TEST_OUT:-$repo/build/ui-preview${PREVIEW_SAN:+-san}}"; art="$repo/build/ui-preview/art"; port=18777
+b="${V7_TEST_OUT:-$repo/build/ui-preview${PREVIEW_SAN:+-san}}"; art="$repo/build/ui-preview/art"; port="${PREVIEW_PORT:-18777}"
 video="${PREVIEW_VIDEO:-$repo/build/v7-hwdec-player-1-media/01 Movie 1080p24 AAC.mp4}"   # NG20: PREVIEW_VIDEO for other pictures
 if [[ "${KEEP_DATA:-0}" != 1 && -d "$b/data" ]]; then
     archive="$(mktemp -d "$b/session-data-XXXXXX")"
     mv "$b/data" "$archive/"
 fi
 mkdir -p "$b/data"
+# NEXT1 P8: PREVIEW_SMB_SHARES=<network_shares.json> starts with these network shares saved
+[[ -n "${PREVIEW_SMB_SHARES:-}" ]] && cp "$PREVIEW_SMB_SHARES" "$b/data/network_shares.json"
 python3 -I - "$b/data" "$1" "$port" "${4:-tr}" "${5:-blue}" <<'PY'
 import json, sys, os
 d, kind, port, lang, accent = sys.argv[1:6]
@@ -64,7 +66,7 @@ if not os.path.exists(f):
 f = os.path.join(d, 'settings.json')
 if not os.path.exists(f):
     json.dump({'version': 2, 'language': lang, 'accentColor': accent, 'audioLanguage': 'tur', 'subtitleLanguage': 'tur',
-               'subtitleMode': 'auto', 'torrentDht': False,   # NG27: nothing leaves the PC
+               'subtitleMode': 'auto',   # NATIVE6: torrentDht is no longer read (no torrent is opened here)
                **({'motionSmoothing': 0, 'pictureRestoration': 0}
                                           if os.environ.get('PREVIEW_NO_ENHANCE') == '1' else {})}, open(f, 'w'))
 f = os.path.join(d, 'history.json')

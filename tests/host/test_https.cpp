@@ -59,6 +59,10 @@ TEST(https_http_and_other_protocols_unchanged) {
         CHECK(protocols::check("rtsp://cam.example.com/s", tls) == Verdict::Unsupported);
         CHECK(protocols::check("mms://h.example.com/s", tls) == Verdict::Unsupported);
         CHECK(protocols::check("relative/path.mkv", tls) == Verdict::Unsupported);
+        // NEXT1 P8: the app's own protocols (a torrent, a network share's file) play; "smb://" itself never reaches mpv
+        CHECK(protocols::check("v7t://3", tls) == Verdict::Ok);
+        CHECK(protocols::check("v7smb://12", tls) == Verdict::Ok);
+        CHECK(protocols::check("smb://nas/Movies/a.mkv", tls) == Verdict::Unsupported);
     }
 }
 

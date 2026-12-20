@@ -29,7 +29,7 @@ cp "$lite" "$archive" "$gh/"
 (cd "$gh" && sha256sum "V7-Player-Lite-$version.pkg" "V7-Player-$version-source.tar.xz" > SHA256SUMS)
 python3 -I - "$notes" "$gh/RELEASE-NOTES.md" <<'PY'
 import re, sys
-base = 'https://github.com/realityofai32-stack/PS4-IPTV/blob/main/'
+base = 'https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/blob/main/'
 text = open(sys.argv[1]).read()
 # relative links of docs/releases/ (../x, ../../x) become absolute: the release page has no folder of its own
 text = re.sub(r'\]\((\.\./)+([^)#]+)(#[^)]*)?\)', lambda m: '](' + base + 'docs/' * (m.group(0).count('../') == 1)

@@ -99,7 +99,7 @@ mkdir -p "$out/inc/mpv" && ln -sf "$m/libmpv/client.h" "$out/inc/mpv/client.h"
 wrap=()
 [[ "$what" == queue ]] && wrap=(-Wl,--wrap=avcodec_send_packet)
 g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -pthread -I"$m" -I"$out/ffmpeg/include" -D__STDC_CONSTANT_MACROS -c "$repo/tests/v7-ng3/test_$what.cpp" -o "$out/test_$what.o"
-for f in "$repo"/src/player/enhance/*.cpp "$repo"/src/player/colour/*.cpp "$repo"/src/player/gpu/device_ps4.cpp "$repo"/src/player/{stat_poll,tracks,stability}.cpp "$repo"/src/platform/{clock,log,redact,fs,thread_tuning,thread_id,termination}.cpp "$repo"/src/i18n/{i18n,strings_en,strings_tr}.cpp "$repo"/src/core/{utf8,format,hash}.cpp; do
+for f in "$repo"/src/player/enhance/*.cpp "$repo"/src/player/colour/*.cpp "$repo"/src/player/gpu/device_ps4.cpp "$repo"/src/player/{stat_poll,buffer_state,tracks,stability}.cpp "$repo"/src/platform/{clock,log,redact,fs,thread_tuning,thread_id,termination}.cpp "$repo"/src/i18n/{i18n,strings_en,strings_tr,strings_es,strings_fr,strings_de,strings_pt,strings_ru}.cpp "$repo"/src/core/{utf8,format,hash}.cpp; do
     g++ -std=c++17 -O2 -g -Wall -Wextra -pthread -I"$out/inc" -c "$f" -o "$out/app_$(basename "$f").o" &
     while (( $(jobs -r | wc -l) >= 4 )); do wait -n; done
 done

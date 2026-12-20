@@ -23,7 +23,10 @@
 # --hevc-speed (the 4K candidate, opt-in): + two upstream speed-ups of the software HEVC decoder, bit-exact
 # (scripts/ffmpeg-patches/hevc-speed-5.0.sh). Without it the build is NG28FIX1R's (1.0.0) FFmpeg.
 #
-# Usage: scripts/build-ffmpeg-tls.sh [--force] [--hwdec] [--hevc-speed] [--work-dir=/absolute/new/directory]
+# --hevc-v7 (the native path, opt-in): --hevc-speed, + V7's own AVX motion compensation and a compiler profile for the
+# HEVC files, bit-exact (scripts/ffmpeg-patches/hevc-v7-5.0.sh).
+#
+# Usage: scripts/build-ffmpeg-tls.sh [--force] [--hwdec] [--hevc-speed] [--hevc-v7] [--work-dir=/absolute/new/directory]
 set -euo pipefail
 export LC_ALL=C
 
@@ -42,12 +45,14 @@ RECIPE_ID="pacbrew-ffmpeg-5.0-5+tls-mbedtls-1"
 FORCE=0
 HWDEC=0
 HEVC_SPEED=0
+HEVC_V7=0
 ISOLATED_DIR=""
 for arg in "$@"; do
     case "$arg" in
         --force) FORCE=1 ;;
         --hwdec) HWDEC=1 ;;
         --hevc-speed) HEVC_SPEED=1 ;;
+        --hevc-v7) HEVC_SPEED=1; HEVC_V7=1 ;;
         --work-dir=/*) ISOLATED_DIR="${arg#--work-dir=}" ;;
         *) echo "unknown option $arg" >&2; exit 2 ;;
     esac
@@ -81,6 +86,10 @@ RECIPE_ID="$RECIPE_ID+cve-5.0-$CVE_SUM"
 if (( HEVC_SPEED )); then
     HEVC_SPEED_SUM="$(cat "$REPO/scripts/ffmpeg-patches/hevc-speed-5.0.sh" "$REPO"/scripts/ffmpeg-patches/hevc-speed-5.0/*.patch | sha256sum | cut -c1-16)"
     RECIPE_ID="$RECIPE_ID+hevc-speed-$HEVC_SPEED_SUM"
+fi
+if (( HEVC_V7 )); then
+    HEVC_V7_SUM="$(cat "$REPO/scripts/ffmpeg-patches/hevc-v7-5.0.sh" "$REPO"/scripts/ffmpeg-patches/hevc-v7-5.0/* | sha256sum | cut -c1-16)"
+    RECIPE_ID="$RECIPE_ID+hevc-v7-$HEVC_V7_SUM"
 fi
 STAMP="$PREFIX/.build-ok"
 
@@ -129,6 +138,9 @@ bash "$REPO/scripts/ffmpeg-patches/cve-backports-5.0.sh"
 # the 4K candidate: software HEVC decoder speed-ups (opt-in)
 if (( HEVC_SPEED )); then
     bash "$REPO/scripts/ffmpeg-patches/hevc-speed-5.0.sh"
+fi
+if (( HEVC_V7 )); then
+    bash "$REPO/scripts/ffmpeg-patches/hevc-v7-5.0.sh"
 fi
 
 # pkg-config: equivalent of PacBrew's openorbis-pkg-config wrapper (same mapping as cmake/ps4-linux.cmake)

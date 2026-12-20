@@ -4,6 +4,8 @@
 
 #include "host_cl.h"
 
+#include "select_emulate.h"   // NATIVE5
+
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -37,17 +39,37 @@ struct Frame {
 };
 
 static long long elsewhere[4] = {};   // trust 0, between, overlap, stationary: what the cases covered
+static long long modesSeen[5] = {};   // NATIVE5 (FINE5): blocks of each mode, held graphics
+static long long selectedJobs = 0, selectChecks = 0;   // NATIVE5: pictures chosen by select.cl, compared
+
+// NATIVE5: the choice as the graphics processor makes it (select_emulate.h), counted
+static void choose(const PaintJob &job, std::vector<uint32_t> &blocks) {
+    hostsel::emulate(job, blocks);
+    for (size_t i = 0; i < blocks.size(); i++) REQUIRE(blocks[i] != 0xa5a5a5a5u);   // every block word written
+    selectedJobs++;
+}
 
 // the picture exactly as the GPU would draw it, into its own buffers
 static void draw(const PaintJob &job, Frame &result) {
     std::vector<uint32_t> blocks((size_t) (job.cols * job.rows) * 2);
-    for (size_t i = 0; i < blocks.size() / 2; i++) {
+    if (job.select) {
+        choose(job, blocks);
+        for (size_t i = 0; i < blocks.size() / 2; i++) {
+            modesSeen[(blocks[2 * i + 1] >> 8) & 3]++;
+            modesSeen[4] += (blocks[2 * i + 1] >> 8 & 4) != 0;
+        }
+    }
+    for (size_t i = 0; i < blocks.size() / 2 && !job.select; i++) {
         const Vector v = job.vectors[i];
         blocks[2 * i] = ((uint32_t) (uint16_t) v.x) | (uint32_t) (uint16_t) v.y << 16;
-        blocks[2 * i + 1] = job.trust[i] | (job.stationary[i] ? 256u : 0u);
+        blocks[2 * i + 1] = job.trust[i] | (job.modes ? (uint32_t) job.modes[i] << 8 : job.stationary[i] ? 256u : 0u);
         elsewhere[0] += job.trust[i] == 0;
         elsewhere[1] += job.trust[i] > 0 && job.trust[i] < 16;
-        elsewhere[3] += job.broadcast && job.stationary[i];
+        elsewhere[3] += job.broadcast && !job.modes && job.stationary[i];
+        if (job.modes) {
+            modesSeen[job.modes[i] & 3]++;
+            modesSeen[4] += (job.modes[i] & 4) != 0;
+        }
         if (i % (size_t) job.cols != 0) {
             const Vector o = job.vectors[i - 1];
             elsewhere[2] += std::abs(v.x - o.x) > 2 || std::abs(v.y - o.y) > 2;
@@ -63,13 +85,18 @@ static void draw(const PaintJob &job, Frame &result) {
             memcpy(&to[(size_t) y * pitch], b.row(y), (size_t) o.width);
         }
         const uint32_t words = (uint32_t) o.width / 4;
-        const uint32_t flags = (job.nearIsFrom ? 1u : 0u) | (job.overlap ? 2u : 0u) | (job.broadcast ? 4u : 0u);
+        const uint32_t flags = (job.nearIsFrom ? 1u : 0u) | (job.overlap ? 2u : 0u) | (job.broadcast ? 4u : 0u)
+                               | (job.modes || job.select ? 8u : 0u);
         for (int part = 0; part < 4; part++) {   // in slices, like the player
             const uint32_t first = (uint32_t) (o.height * part / 4), end = (uint32_t) (o.height * (part + 1) / 4);
-            hostcl::dispatch((words + 63) / 64, end - first, [&] {
-                hostcl::paint(from.data(), to.data(), blocks.data(), out.data(), pitch, (uint32_t) o.width,
-                              (uint32_t) o.height, words, (uint32_t) job.cols, (uint32_t) job.rows, plane != 0,
-                              job.phase, job.farWeight, job.toWeight, flags, first);
+            // NATIVE5-FIX1: as the painter sends it (FINE5 brightness: rows in pairs from an even one)
+            const uint32_t groupsY = (flags & 8u) != 0 && plane == 0 ? (end - (first & ~1u) + 1) / 2 : end - first;
+            hostcl::dispatch((words + 63) / 64, groupsY, [&] {
+                // NATIVE5-FIX5: FINE5 (NATIVE5's drawing) is its own program, paint5; NATIVE4's stays paint
+                ((flags & 8u) != 0 ? hostcl::paint5 : hostcl::paint)(
+                        from.data(), to.data(), blocks.data(), out.data(), pitch, (uint32_t) o.width, (uint32_t) o.height,
+                        words, (uint32_t) job.cols, (uint32_t) job.rows, plane != 0, job.phase, job.farWeight,
+                        job.toWeight, flags, first);
             });
         }
         for (int y = 0; y < o.height; y++) {
@@ -84,9 +111,12 @@ static void draw(const PaintJob &job, Frame &result) {
 struct Simulated : PictureMaker {
     Frame *result = nullptr;
     bool use = false;
-    int calls = 0;
+    bool selecting = false;   // NATIVE5: it makes the choice too; not used: compared (as the painter while it checks)
+    int calls = 0, compares = 0;   // (not `checks`: REQUIRE counts that)
 
-    Made paint(const PaintJob &job, const Stop *, int &) override {
+    bool selects() const override { return selecting; }
+
+    Made paint(const PaintJob &job, const Stop *, int &token) override {
         calls++;
         draw(job, *result);
         if (use) {
@@ -96,7 +126,22 @@ struct Simulated : PictureMaker {
                 }
             }
         }
-        return use ? Made::Yes : Made::No;
+        token = 7;
+        return use ? Made::Yes : job.select ? Made::Check : Made::No;
+    }
+
+    void checked(const PaintJob &job, int token, bool complete) override {
+        compares++;
+        REQUIRE(token == 7 && complete && job.select);
+        bool equal = true;
+        for (int i = 0; i < 3; i++) {
+            for (int y = 0; y < job.out.p[i].height; y++) {
+                equal = equal && memcmp(job.out.p[i].row(y), result->image.p[i].row(y), (size_t) job.out.p[i].width) == 0;
+            }
+        }
+        REQUIRE(equal);
+        REQUIRE(job.select->uncertain == job.select->expected);
+        selectChecks++;
     }
 };
 
@@ -148,6 +193,28 @@ static void realPictures(int w, int h) {
                     continue;
                 }
                 for (double phase: {0.5, 0.2, 0.4, 0.417, 0.6, 0.834, 0.004, 0.996}) {
+                    if (effort.select) {   // NATIVE5: the choice on the "GPU" too, compared, then used
+                        Frame alone(w, h);
+                        const bool here = motion.render(a.image, b.image, phase, alone.image);
+                        Simulated maker;
+                        maker.result = &gpu;
+                        maker.selecting = true;
+                        const bool ok = motion.render(a.image, b.image, phase, cpu.image, nullptr, &maker);
+                        // no call: nothing is made at this moment (render() ends before the choice)
+                        REQUIRE(ok == here && maker.calls == maker.compares && maker.calls <= 1 && !motion.madeElsewhere());
+                        if (!(ok == here && maker.calls == maker.compares && maker.calls <= 1) && failures < 4) {
+                            printf("  phase %.3f: here %d ok %d calls %d checks %d elsewhere %d\n", phase, here, ok,
+                                   maker.calls, maker.compares, motion.madeElsewhere());
+                        }
+                        REQUIRE(!ok || same(cpu, alone));
+                        if (maker.calls == 1) {
+                            maker.use = true;
+                            maker.calls = 0;
+                            const bool used2 = motion.render(a.image, b.image, phase, used.image, nullptr, &maker);
+                            REQUIRE(used2 == here && maker.calls == 1 && maker.compares == 1);
+                            REQUIRE(!used2 || (motion.madeElsewhere() && same(alone, used)));
+                        }
+                    }
                     Simulated maker;
                     maker.result = &gpu;
                     // refused: the processor draws the picture, with the same job
@@ -177,6 +244,12 @@ int main() {
     for (long long n: elsewhere) {
         REQUIRE(n > 0);
     }
+    printf("NATIVE5 blocks: %lld both, %lld from, %lld to, %lld sides, %lld held\n", modesSeen[0], modesSeen[1],
+           modesSeen[2], modesSeen[3], modesSeen[4]);
+    REQUIRE(modesSeen[0] > 0 && modesSeen[1] > 0 && modesSeen[2] > 0 && modesSeen[4] > 0);
+    printf("NATIVE5 choice: %lld pictures chosen as select.cl does, %lld compared like the painter\n", selectedJobs,
+           selectChecks);
+    REQUIRE(selectedJobs > 0 && selectChecks > 0);
     printf("%s paint: %ld checks, %ld failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures != 0;
 }

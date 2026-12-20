@@ -172,6 +172,20 @@ CancelToken MediaBrowserService::authenticate(const Profile &profile, sources::A
             return;
         }
         mediabrowser::ServerInfo si;
+        // "http://nas:8096/emby" typed for a Jellyfin 12 server (which dropped the legacy prefix): asked once without it
+        const std::string shorter = mediabrowser::withoutLegacyPrefix(base);
+        if (!shorter.empty() && r.error == http::Error::None && (!r.ok() || !mediabrowser::parsePublicInfo(r.body, si))) {
+            info.url = shorter + PUBLIC_INFO;
+            http::Response again = http::get(info);
+            if (token.canceled()) {
+                return;
+            }
+            if (again.ok() && mediabrowser::parsePublicInfo(again.body, si)) {
+                LOG_I("mediaserver", "the server answers without the legacy prefix of the address");
+                base = shorter;
+                r = again;
+            }
+        }
         if (r.error != http::Error::None) {
             out->result.status = AuthStatus::Network;
             out->message = http::describe(r);

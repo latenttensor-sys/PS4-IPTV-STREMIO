@@ -17,6 +17,8 @@
 #define PS4IPTV_PLAYER_ENHANCE_SESSION_H
 
 #include <condition_variable>
+#include <atomic>
+#include <limits>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -25,6 +27,7 @@
 
 #include "pipeline.h"
 #include "pull_clock.h"
+#include "select_budget.h"
 #include "task_pool.h"
 #include "v7video_bridge.h"
 
@@ -35,6 +38,31 @@ namespace enhance {
     // (200 ms at 25 fps; NG5 had 4: 120 ms). Pair times on the console had p95 88 and p99 106 ms with Match screen. A
     // simulation misses fewer deadlines with 6. Not measured on a console yet.
     constexpr int LIVE_LOOKAHEAD = 6;
+
+    // NATIVE6: groups on their way for a film, beyond the pool's threads. NATIVE5-FIX6's console run (play-restore-60,
+    // 1080p24 -> 60 with restoration): the room (threads + 2 = 7 groups, 292 ms at 24 fps) was full (queue 5.0, ready
+    // 0.5); a pair took p50 155 ms, p95 228, worst 452 (about 100 ms of it waiting for the GPU, 82 % busy plus the
+    // compositor's 7 %); and 14-20 of about 440 made pictures missed their time after waiting ~10 ms. Two more groups
+    // (375 ms) start every pair 83 ms earlier against the same deadlines: a GPU below 100 % on average can then catch up
+    // after a busy moment. Films without restoration keep NATIVE5's room (they pass: play-film-all 0-6 missed of 3380).
+    constexpr int FILM_ROOM_EXTRA = 2;
+    constexpr int FILM_RESTORE_ROOM_EXTRA = 4;
+
+    // NATIVE6 A/B (console_test_screen.cpp): NATIVE5-FIX5's room for restored films (threads + 2) and its 24-slot frame
+    // pool; the product: false
+    inline std::atomic<bool> &fix5LookaheadFlag() {
+        static std::atomic<bool> on{false};
+        return on;
+    }
+
+    inline void setFix5Lookahead(bool on) { fix5LookaheadFlag().store(on); }
+
+    inline bool fix5Lookahead() { return fix5LookaheadFlag().load(); }
+
+    // the room of a film's queue (groups, the held source included) after its first pictures
+    inline int filmRoom(int threads, bool restoring) {
+        return threads + (restoring && !fix5Lookahead() ? FILM_RESTORE_ROOM_EXTRA : FILM_ROOM_EXTRA);
+    }
 
     // Makes everything that lives as long as the app (the pool's threads, the shared work memory). Called before the
     // filter is switched on: it then starts in the same way before playback and during it. Again: nothing happens.
@@ -89,12 +117,24 @@ namespace enhance {
 
         // mpv's thread only
         Cadence cadence;
+        bool restoreSpeedLimited = false;      // §12: restoration paused by the speed (logged at each change)
+        int autoRestore = -1;                  // NATIVE5: Auto's last state, logged at each change (-1: none yet)
+        bool motionYielding = false;           // NATIVE5-FIX3: 4K's smoothing gave way (logged at each change)
+        bool lightEngine = false;              // NATIVE5-FIX1: the motion engine's last state (logged at each change)
+        double speed = 1;                      // §12: the playback speed the pictures are planned at (screen time)
         double grid;
         bool memoryFailed = false;
         bool restoreLogged = false;            // NG18: the last "restoration possible" logged
         bool newInput = true, priming = false, pulled = false, delivered = false;
+        bool primeRestoring = false;           // NATIVE5: restoration was on at the first input (pull)
         bool liveMiss = false;
         PullClock films;                       // NG28-FIX1: mpv's thread: when a film's picture is needed
+        // NATIVE5-FIX2: for the workers: deadline(pts) - pts of the pull clock (NaN: not known)
+        std::atomic<double> filmOffset{std::numeric_limits<double>::quiet_NaN()};
+        SelectBudget budget;                   // NATIVE5-FIX3: which engine makes a film pair (select_budget.h)
+        double gatePixelRate = 0;              // NATIVE5-FIX4: the film gate's prior (mpv's thread)
+        bool gateRestoring = false;
+        int gateSeen = -1;                     // NATIVE5-FIX4: the gate's state last logged
         uint64_t filmLate = 0, reportedLate = 0;   // film pictures replaced at their time (mpv's thread)
         std::shared_ptr<Pair> firstPair;
         std::shared_ptr<Picture> held;         // shown when the next one is here (motion smoothing)
@@ -127,6 +167,7 @@ namespace enhance {
         bool ready(const Item &item) const;    // with the mutex
 
         int ahead() const;                     // groups of `items` that are complete
+        int aheadLocked() const;               // ... with `mutex` held
 
         void collect();
 

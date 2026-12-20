@@ -98,7 +98,8 @@ def arguments(asm, name):
     (LLVM 12's descriptor does not hold the size.)"""
     meta = asm[asm.index(".amdgpu_metadata"):asm.index(".end_amdgpu_metadata")]
     for part in re.split(r"\n  - (?=\.)", meta)[1:]:
-        if not re.search(r"\.name:\s+" + re.escape(name) + r"\s*$", part, re.M):
+        # by its symbol: another kernel may have an argument of the same name
+        if not re.search(r"\.symbol:\s+'?" + re.escape(name) + r"\.kd'?\s*$", part, re.M):
             continue
         block = re.search(r"\.args:\n(.*?)\n    \.[a-z]", part, re.S)
         if not block:

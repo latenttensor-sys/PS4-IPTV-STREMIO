@@ -22,6 +22,11 @@ typedef unsigned int uint;
 #define NEAR_IS_FROM 1u
 #define OVERLAP 2u
 #define BROADCAST 4u
+#define FINE5 8u          // NATIVE5 (enhance/selection.cpp paint5RowsReference): modes, 1/8 pixel samples, held graphics
+#define F5_MODE_FROM 1
+#define F5_MODE_TO 2
+#define F5_MODE_HOLD 4
+#define F5_HOLD_SAME 6
 #define MERGE 1
 #define CONF_SHIFT 1
 #define SAME 12
@@ -108,8 +113,188 @@ INLINE int along(__global const uchar *restrict from, __global const uchar *rest
     return nearIsFrom ? mixed(sa, sb, farWeight) : mixed(sb, sa, farWeight);
 }
 
+// ---- NATIVE5 -----------------------------------------------------------------------------------------------------
+
+// Catmull-Rom at 1/8 pixels, of 64 (selection.cpp CR): the four taps of phase f, one signed byte each
+INLINE uint taps(int f) {
+    return f == 0 ? 0x00004000u : f == 1 ? 0x00053efdu : f == 2 ? 0xff0d39fbu : f == 3 ? 0xfe1632fau
+           : f == 4 ? 0xfc2424fcu : f == 5 ? 0xfa3216feu : f == 6 ? 0xfb390dffu : 0xfd3e0500u;
+}
+
+INLINE int tap(uint taps, int i) { return (int) (taps << (24 - 8 * i)) >> 24; }
+
+// selection.cpp fineSample(): the pixel at a position in 1/8 pixels, clamped to the plane (a tap of 0 adds nothing)
+INLINE int fine(__global const uchar *restrict p, uint pitch, int width, int height, int x8, int y8) {
+    const int x = x8 >> 3, y = y8 >> 3;
+    const uint cx = taps(x8 & 7), cy = taps(y8 & 7);
+    const uint x0 = (uint) limit(x - 1, 0, width - 1), x1 = (uint) limit(x, 0, width - 1),
+               x2 = (uint) limit(x + 1, 0, width - 1), x3 = (uint) limit(x + 2, 0, width - 1);
+    int t = 0;
+#pragma unroll 1
+    for (int j = 0; j < 4; j++) {
+        __global const uchar *row = p + (uint) limit(y + j - 1, 0, height - 1) * pitch;
+        t += tap(cy, j) * (tap(cx, 0) * row[x0] + tap(cx, 1) * row[x1] + tap(cx, 2) * row[x2] + tap(cx, 3) * row[x3]);
+    }
+    return limit((t + 2048) >> 12, 0, 255);
+}
+
+// NATIVE5-FIX1: four bytes of a row that start at a word (pitch and the planes' starts are whole words)
+#ifdef V7_HOST_CL
+INLINE uint word4(const uchar *p) {
+    uint v;
+    __builtin_memcpy(&v, p, 4);
+    return v;
+}
+#else
+INLINE uint word4(__global const uchar *p) { return *(__global const uint *) p; }
+#endif
+
+// NATIVE5-FIX1: fine() of 4 x 2 pixels side by side at once (x8 and y8 of the first; the others 8 apart, the same
+// fraction): 7 columns of 5 rows are read once. Each column is first summed down (the taps of y), then across (of x):
+// the same whole numbers as fine()'s rows then columns. s[0..3]: the first row, s[4..7]: the second.
+INLINE void fine8(__global const uchar *restrict p, uint pitch, int width, int height, int x8, int y8, int *s) {
+    const int x = x8 >> 3, y = y8 >> 3;
+    const uint cx = taps(x8 & 7), cy = taps(y8 & 7);
+    const int y0 = tap(cy, 0), y1 = tap(cy, 1), y2 = tap(cy, 2), y3 = tap(cy, 3);
+    uint row[5];
+    for (int j = 0; j < 5; j++) {
+        row[j] = (uint) limit(y + j - 1, 0, height - 1) * pitch;
+    }
+    int a[7], b[7];
+    for (int c = 0; c < 7; c++) {
+        const uint col = (uint) limit(x + c - 1, 0, width - 1);
+        const int r0 = p[row[0] + col], r1 = p[row[1] + col], r2 = p[row[2] + col], r3 = p[row[3] + col],
+                  r4 = p[row[4] + col];
+        a[c] = y0 * r0 + y1 * r1 + y2 * r2 + y3 * r3;
+        b[c] = y0 * r1 + y1 * r2 + y2 * r3 + y3 * r4;
+    }
+    const int x0 = tap(cx, 0), x1 = tap(cx, 1), x2 = tap(cx, 2), x3 = tap(cx, 3);
+    for (int i = 0; i < 4; i++) {
+        s[i] = limit((x0 * a[i] + x1 * a[i + 1] + x2 * a[i + 2] + x3 * a[i + 3] + 2048) >> 12, 0, 255);
+        s[4 + i] = limit((x0 * b[i] + x1 * b[i + 1] + x2 * b[i + 2] + x3 * b[i + 3] + 2048) >> 12, 0, 255);
+    }
+}
+
+// Brightness pixels of NATIVE5's drawing (selection.cpp paint5RowsReference): the four blocks around a pixel overlap
+// with confidence; trust fades into the plain picture; held graphics where both pictures agree.
+// NATIVE5-FIX1: 4 x 2 pixels at once (columns 4 w .. 4 w + 3 of rows y0 and y0 + 1, y0 even), one word per row (rows
+// before firstRow or past the picture are left). These 8 pixels lie between the same four block centres (block columns
+// change between pixels 8 n + 3 and 8 n + 4, block rows between rows 8 n + 3 and 8 n + 4) and share their own block,
+// so each block word is read once; a vector's samples are fine8()'s. Each pixel's blocks, windows, reuse of the last
+// block's values and arithmetic are still its own: NATIVE5's values, pixel by pixel.
+INLINE void paint5Item(__global const uchar *restrict from, __global const uchar *restrict to,
+                       __global const uint *restrict blocks, __global uint *restrict out, uint pitch, int W, int H,
+                       int w, int y0, int firstRow, int blocksX, int blocksY, int phase, int farWeight, int toWeight,
+                       uint flags) {
+    const int lastCol = blocksX - 1, lastRow = blocksY - 1, px0 = 4 * w;
+    const int nearIsFrom = (flags & NEAR_IS_FROM) != 0;
+    const int ty = 2 * y0 + 1 - 8, ry0 = ty & 15, tx = 2 * px0 + 1 - 8, rx0 = tx & 15;
+    const int north = limit(ty >> 4, 0, lastRow), south = limit((ty >> 4) + 1, 0, lastRow);
+    const int west = limit(tx >> 4, 0, lastCol), east = limit((tx >> 4) + 1, 0, lastCol);
+    int num[8], sum[8], trust[8];
+    for (int e = 0; e < 8; e++) {
+        num[e] = sum[e] = trust[e] = 0;
+    }
+    int pv[8], dv[8];
+    uint lastQ = 0, lastT = 0;
+#pragma unroll 1
+    for (int k = 0; k < 4; k++) {
+        const uint at = 2 * (uint) ((k < 2 ? north : south) * blocksX + ((k & 1) ? east : west));
+        const uint q = blocks[at], t = blocks[at + 1];
+        const int mode = (int) ((t >> 8) & 3u);
+        if (k == 0 || q != lastQ || ((t ^ lastT) & 0x300u) != 0) {   // the last block's vector and mode: its values
+            const int vx8 = 4 * vx(q), vy8 = 4 * vy(q);
+            const int fx = 8 * px0 - ((vx8 * phase + 128) >> 8), fy = 8 * y0 - ((vy8 * phase + 128) >> 8);
+            int sa[8], sb[8];
+#pragma unroll 1
+            for (int side = 0; side < 2; side++) {   // one copy of fine8() in the program
+                int got[8];
+                fine8(side ? to : from, pitch, W, H, side ? fx + vx8 : fx, side ? fy + vy8 : fy, got);
+                for (int e = 0; e < 8; e++) {
+                    if (side) {
+                        sb[e] = got[e];
+                    } else {
+                        sa[e] = got[e];
+                    }
+                }
+            }
+            for (int e = 0; e < 8; e++) {
+                dv[e] = mode != 0 ? 0 : magnitude(sa[e] - sb[e]);
+                pv[e] = mode == F5_MODE_FROM ? sa[e] : mode == F5_MODE_TO ? sb[e]
+                        : nearIsFrom ? mixed(sa[e], sb[e], farWeight) : mixed(sb[e], sa[e], farWeight);
+            }
+            lastQ = q;
+            lastT = t;
+        }
+        for (int e = 0; e < 8; e++) {
+            const int ry = ry0 + 2 * (e >> 2), rx = rx0 + 2 * (e & 3);
+            const int win = ((k < 2) ? 16 - ry : ry) * ((k & 1) ? rx : 16 - rx);
+            trust[e] += win * (int) (t & 255u);
+            const int wk = win * weightOf(dv[e]);
+            num[e] += wk * pv[e];
+            sum[e] += wk;
+        }
+    }
+    const uint own = blocks[2 * (uint) (limit(y0 >> 3, 0, lastRow) * blocksX + limit(px0 >> 3, 0, lastCol)) + 1];
+    for (int r = 0; r < 2; r++) {
+        const int py = y0 + r;
+        if (py < firstRow || py >= H) {
+            continue;
+        }
+        const uint wa = word4(from + (uint) py * pitch + 4u * (uint) w), wb = word4(to + (uint) py * pitch + 4u * (uint) w);
+        uint word = 0;
+        for (int i = 0; i < 4; i++) {
+            const int e = 4 * r + i;
+            int value = (int) ((uint) (num[e] + sum[e] / 2) / (uint) sum[e]);
+            const int t16 = (trust[e] + 128) >> 8;
+            const int va = (int) ((wa >> (8 * i)) & 255u), vb = (int) ((wb >> (8 * i)) & 255u);
+            if (t16 < 16) {
+                const int plain = (flags & BROADCAST) != 0 ? (nearIsFrom ? va : vb) : (va * (16 - toWeight) + vb * toWeight + 8) >> 4;
+                value = (value * t16 + plain * (16 - t16) + 8) >> 4;
+            }
+            if ((own & (F5_MODE_HOLD << 8)) != 0 && magnitude(va - vb) <= F5_HOLD_SAME) {
+                value = (va + vb + 1) >> 1;
+            }
+            word |= (uint) value << (8 * i);
+        }
+        out[(uint) py * (pitch / 4) + (uint) w] = word;
+    }
+}
+
+// four colour pixels of NATIVE5's drawing (one word): their own 4x4 block's vector (halved), mode and trust, half
+// pixel samples. NATIVE5-FIX1: the four share the block (4 w .. 4 w + 3 lie in one), read once with their plain pixels.
+INLINE uint paint5Colour4(__global const uchar *restrict from, __global const uchar *restrict to,
+                          __global const uint *restrict blocks, uint pitch, int W, int H, int w, int py, int blocksX,
+                          int blocksY, int phase, int farWeight, int toWeight, uint flags) {
+    const int nearIsFrom = (flags & NEAR_IS_FROM) != 0;
+    const uint at = 2 * (uint) (limit(py >> 2, 0, blocksY - 1) * blocksX + limit(w, 0, blocksX - 1));
+    const uint t = blocks[at + 1], q = blocks[at];
+    const int trust = (int) (t & 255u), mode = (int) ((t >> 8) & 3u);
+    const int qx = vx(q) / 2, qy = vy(q) / 2;
+    const uint wa = word4(from + (uint) py * pitch + 4u * (uint) w), wb = word4(to + (uint) py * pitch + 4u * (uint) w);
+    uint word = 0;
+#pragma unroll 1
+    for (int i = 0; i < 4; i++) {
+        const int px = 4 * w + i;
+        const int va = (int) ((wa >> (8 * i)) & 255u), vb = (int) ((wb >> (8 * i)) & 255u);
+        const int plain = (flags & BROADCAST) != 0 ? (nearIsFrom ? va : vb) : (va * (16 - toWeight) + vb * toWeight + 8) >> 4;
+        int value = plain;
+        if (trust > 0) {
+            const int ax = 2 * px - part(qx, phase), ay = 2 * py - part(qy, phase);
+            const int sa = sample(from, pitch, W, H, ax, ay, 0), sb = sample(to, pitch, W, H, ax + qx, ay + qy, 0);
+            const int pred = mode == F5_MODE_FROM ? sa : mode == F5_MODE_TO ? sb : nearIsFrom ? mixed(sa, sb, farWeight) : mixed(sb, sa, farWeight);
+            value = (pred * trust + plain * (16 - trust) + 8) >> 4;
+        }
+        if ((t & (F5_MODE_HOLD << 8)) != 0 && magnitude(va - vb) <= F5_HOLD_SAME) {
+            value = (va + vb + 1) >> 1;
+        }
+        word |= (uint) value << (8 * i);
+    }
+    return word;
+}
+
 // blocks: two words for each 8x8 block (rows of blocksX): its vector; its trust (0..16) (+ 256 if it stands still:
-// broadcast graphics, drawn from it alone). shift: 0 = brightness, 1 = a colour plane. pitch: bytes in a row of every plane; outWords: the words
+// broadcast graphics, drawn from it alone; with FINE5: + 256 x its mode, MODE_* of enhance/selection.h). shift: 0 = brightness, 1 = a colour plane. pitch: bytes in a row of every plane; outWords: the words
 // to write in one. phase: 1..255 of 256. farWeight, toWeight: of 16. flags: above. firstRow: where the rows of this
 // piece of work start.
 //
@@ -208,4 +393,30 @@ KERNEL void paint(__global const uchar *restrict from, __global const uchar *res
         word |= (uint) limit(value, 0, 255) << (8 * i);
     }
     out[y * (pitch >> 2) + w] = word;
+}
+
+// NATIVE5's drawing (flags with FINE5; the painter sends it here, paint above never sees FINE5). NATIVE5-FIX5: its own
+// program. Inside paint it made that one program need 112 vector registers for every picture (NATIVE4's code alone:
+// 48), so the graphics processor kept fewer of NATIVE4's pictures in flight: the NATIVE5-FIX4 console run drew
+// NATIVE4's pictures 30 to 60 % slower by the GPU's own clock than NATIVE4 did (play-restore-60 8.11 against 6.09 ms),
+// with the motion search and the restoration unchanged, enough to fill the GPU at 1080p with restoration.
+// Brightness: 4 x 2 pixels an item, rows in pairs from an even one (NATIVE5-FIX1); colour: one word an item.
+KERNEL void paint5(__global const uchar *restrict from, __global const uchar *restrict to,
+                   __global const uint *restrict blocks, __global uint *restrict out, uint pitch, uint width,
+                   uint height, uint outWords, uint blocksX, uint blocksY, uint shift, int phase, int farWeight,
+                   int toWeight, uint flags, uint firstRow) {
+    if (shift == 0) {
+        const uint w5 = GROUP_X() * 64 + ITEM(), y5 = (firstRow & ~1u) + 2u * GROUP_Y();
+        if (w5 < outWords && y5 < height) {
+            paint5Item(from, to, blocks, out, pitch, (int) width, (int) height, (int) w5, (int) y5, (int) firstRow,
+                       (int) blocksX, (int) blocksY, phase, farWeight, toWeight, flags);
+        }
+        return;
+    }
+    const uint w = GROUP_X() * 64 + ITEM(), y = firstRow + GROUP_Y();
+    if (w >= outWords || y >= height) {
+        return;
+    }
+    out[y * (pitch / 4) + w] = paint5Colour4(from, to, blocks, pitch, (int) width, (int) height, (int) w, (int) y,
+                                             (int) blocksX, (int) blocksY, phase, farWeight, toWeight, flags);
 }

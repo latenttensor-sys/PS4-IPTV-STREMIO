@@ -16,6 +16,7 @@ check down
 check down
 check down
 check up
+check up
 press x 1
 wait 7
 name player options
@@ -24,7 +25,7 @@ wait 1
 check down
 check down
 check up
-press down 4
+press down 2
 name video enhancement menu
 check x
 check down

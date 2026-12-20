@@ -21,14 +21,14 @@ h="$repo/tests/host"
 g++ -std=c++17 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers -pthread \
     ${SANITIZE:-} -I "$s" -I "$inc" -I "$zinc" -o "$out/stalker_it" "$h/test_main.cpp" "$h/stalker_it.cpp" \
     "$s/app/stalker_service.cpp" "$s/app/xtream_service.cpp" "$s/app/vod_library.cpp" "$s/app/auto_next.cpp" \
-    "$s/app/series_plan.cpp" "$s/app/xmltv_service.cpp" "$s/app/mediabrowser_service.cpp" "$s/app/stremio_service.cpp" "$s/app/stream_choice.cpp" "$s/iptv/archive_org.cpp" \
+    "$s/app/series_plan.cpp" "$s/app/xmltv_service.cpp" "$s/app/mediabrowser_service.cpp" "$s/app/stremio_service.cpp" "$s/iptv/stremio_catalog_order.cpp" "$s/iptv/stremio_api.cpp" "$s/app/stream_choice.cpp" "$s/app/language_evidence.cpp" "$s/iptv/archive_org.cpp" \
     "$s/iptv/xmltv.cpp" "$s/iptv/epg.cpp" "$s/iptv/m3u.cpp" "$s/iptv/mediabrowser.cpp" "$s/iptv/stremio.cpp" "$s/iptv/stream_facts.cpp" \
-    "$s/iptv/stream_quality.cpp" "$s/player/tracks.cpp" \
+    "$s/iptv/stream_quality.cpp" "$s/player/tracks.cpp" "$s/torrent/magnet.cpp" \
     "$s/network/gunzip.cpp" "$s/iptv/stalker.cpp" "$s/iptv/xtream.cpp" "$s/iptv/catalog.cpp" \
     "$s/iptv/search_index.cpp" "$s/network/http.cpp" "$s/network/http_policy.cpp" "$s/network/jobs.cpp" "$s/storage/catalog_cache.cpp" \
     "$s/storage/library_store.cpp" "$s/platform/fs.cpp" "$s/platform/log.cpp" "$s/platform/redact.cpp" \
     "$s/platform/clock.cpp" "$s/player/protocols.cpp" "$s/core/json.cpp" "$s/core/utf8.cpp" "$s/core/url.cpp" \
-    "$s/core/hash.cpp" "$s/core/format.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" "$libcurl" "$libz"
+    "$s/core/hash.cpp" "$s/core/format.cpp" "$s/i18n/i18n.cpp" "$s/i18n/strings_en.cpp" "$s/i18n/strings_tr.cpp" "$s/i18n/strings_es.cpp" "$s/i18n/strings_fr.cpp" "$s/i18n/strings_de.cpp" "$s/i18n/strings_pt.cpp" "$s/i18n/strings_ru.cpp" "$libcurl" "$libz"
 ports="$out/stalker-mock.ports"
 rm -f "$ports"
 python3 -I "$repo/tests/stalker/mock_portal.py" "$ports" &

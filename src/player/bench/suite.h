@@ -68,6 +68,19 @@ namespace bench {
         constexpr const char *K4_DCI = "ng28-4k/ng28-dci-hdr10-hevc10-4096x2160-24.mkv";
         constexpr const char *K4_HLG_50 = "ng28-4k/ng28-4k-hlg-hevc10-3840x2160-50.mkv";
         constexpr const char *K4_H264 = "ng28-4k/ng28-4k-sdr-h264-3840x2160-24-40mbit.mkv";
+        // NATIVE5-FIX1 (tests/v7-native5fix1/make_media.sh): real footage at 60 pictures a second cut together (fast
+        // camera, action, complex motion, a cut every second for a while), as every second picture at 30 fps (each made
+        // picture of 30 -> 60 FPS sits on a real one the PC keeps) and cropped to 1920x800 at 23.976. In the folder's
+        // native5fix1/ subfolder, not in the size list: without them the motion-real steps are skipped.
+        constexpr const char *MOTION_REAL = "native5fix1/n5f1-motion-1080p30.mkv";
+        constexpr const char *MOTION_REAL_800 = "native5fix1/n5f1-motion-800p24.mkv";
+        // NATIVE5-FIX3 (tests/v7-native5fix3/make_media.sh), in the folder's native5fix3/ subfolder, not in the size list
+        // (skipped without them): real footage as a 4K film is sold on the web (3840x1600 HEVC Main 10 at 23.976, about
+        // 18 Mbit/s, Dolby Digital Plus 5.1, SubRip; the owner's FIX2 run lost pictures on such a film with 60 FPS), and
+        // Dolby's own Dolby Digital Plus with Atmos (JOC) test files, unchanged (FFmpeg plays their 5.1 bed only)
+        constexpr const char *FILM_4K = "native5fix3/n5f3-4k-film-1600p24.mkv";
+        constexpr const char *ATMOS_SYNC = "native5fix3/dolby/AVSync_1280x720p_25fps_h264_6ch_640kbps_ddp_joc.mp4";
+        constexpr const char *ATMOS_VOICES = "native5fix3/dolby/ChID_voices_1280x720p_25fps_h264_6ch_640kbps_ddp_joc.mp4";
     }
 
     struct Context {
@@ -124,6 +137,12 @@ namespace bench {
     // the speed of both. Skipped where there is none.
     Outcome gpuDrawing(Context &c);
 
+    // NATIVE6 (engineering): the automatic graphics processor check (gpu/console_check.h) exactly as an untested console
+    // runs it, forced on this one: its own painter, every part compared; then the gate's decision for a made-up
+    // untested console (system software 12.50) with that result: open, each part as the check found it. Passed only
+    // when every part passed. Proves the check on real hardware; not the console of a viewer
+    Outcome gpuAutoCheck(Context &c);
+
     // NG9: the motion search on the graphics processor: every vector, cost and picture the same as the processor's on
     // the film and football at 1080p, then its speed alone and with all threads (both drawing on the GPU), and where
     // its time goes (the GPU's clock). Skipped where there is none.
@@ -169,6 +188,45 @@ namespace bench {
         unsigned long long clean = 0;   // NG18-FIX1: ... measured clean: shown as decoded, no GPU work (as asked)
         double restoreP50 = 0, restoreP95 = 0;   // NG18-FIX1: ms a restored picture took (the feeder's wait)
         std::string restoreProblem;            // why the graphics processor stopped restoring ("" = it did not)
+        // NATIVE5 Picture Restoration Auto: asked; the source is one it leaves as it is (then askedRestore is false
+        // and nothing may be restored); the times it gave way (with askedRestore a failure: a picture went without)
+        bool autoRestore = false, autoSourceLeft = false;
+        unsigned long long restoreYields = 0;
+        // NATIVE5-FIX1: the motion engine (Selection) stepped down to NATIVE4's this many times (with askedSmooth a
+        // failure, as NATIVE5's guard turning the smoothing off was: Selection did not keep up)
+        unsigned long long engineStepDowns = 0;
+        // NATIVE5-FIX2: pairs by their engine (enhance::Stats): Selection, NATIVE4 while stepped down, NATIVE4 for a
+        // pair Selection would have finished after its time (more than MAX_DEADLINE_PAIRS of them: a failure)
+        unsigned long long selectionPairs = 0, lightPairs = 0, deadlinePairs = 0;
+        // NATIVE5-FIX3: Selection's probes (and those late), and how often a larger-than-1080p source's smoothing gave
+        // way (any: a failure, the step did not get its made pictures)
+        unsigned long long selectProbes = 0, selectProbesLate = 0, motionYields = 0;
+        // NATIVE5-FIX4: the film engine's gate (enhance::SelectGate): pairs NATIVE4 made by it, its admissions and
+        // demotions, and its last reason; what was missed in the grace after a start or a seek (part of `missed`, judged
+        // with it); a source larger than 1080p played Original (not allowed, or fell back: why, by count)
+        unsigned long long gatePairs = 0, gateAdmissions = 0, gateDemotions = 0, graceMisses = 0;
+        std::string gateWhy;
+        bool largeOriginal = false, largeFellBack = false, decoderSkips = false;
+        unsigned long long yieldsMissed = 0, yieldsDrops = 0, yieldsSlow = 0;
+        // NATIVE5-FIX4: the cost to the others (NATIVE5-FIX3's console run): the motion workers' load (0-1), and the
+        // graphics processor's motion search a pair, all of it and its queue (ms p50 / p95; 0 = none searched there)
+        double workerLoad = -1, gpuSearchP50 = 0, gpuSearchP95 = 0, gpuQueueP50 = 0, gpuQueueP95 = 0;
+        // NATIVE5-FIX5: the graphics processor's work by its own clock, ms a second of the step: drawing (with the choice
+        // in its submissions), the motion search, the restoration (< 0: not measured). Their sum over 1000 is how busy
+        // the processing kept it; V7's compositor draws beside it (about 1.2 ms a refresh at 1080p)
+        double gpuDrawMsPerS = -1, gpuSearchMsPerS = -1, gpuRestoreMsPerS = -1;
+        // NATIVE5-FIX6: the last made picture of film pairs with three (enhance::Stats::lastOf3): drawn, late, of those
+        // with late inputs / that waited; its margin to its time p5 (ms, those in time); the misses' first picture at the
+        // last of 3 / elsewhere; the pairs ready when one was taken (Stats::finished, < 0: not known); the search chunks
+        // and restoration slices that waited for pictures (drawing first; gpu::setDrawFirst)
+        unsigned long long lastOf3 = 0, lastOf3Late = 0, lastOf3InputsLate = 0, lastOf3Waited = 0;
+        double lastOf3MarginP5 = 0, lastOf3MarginP50 = 0;
+        unsigned long long missedLastOf3 = 0, missedOther = 0;
+        double readyPairs = -1;
+        unsigned long long searchGaveWay = 0, restoreGaveWay = 0;
+        bool drawFirst = false;   // NATIVE6: rejected on the console (NATIVE5-FIX6 run), engineering only
+        // NATIVE6 A/B: the step ran with NATIVE5-FIX5's room for restored films and its 24-slot frame pool
+        bool fix5Lookahead = false;
         unsigned long long created = 0, missed = 0, stillPairs = 0, cutRepeats = 0;
         bool askedGpu = false;                 // the smoothing needs the graphics processor (above 720p)
         unsigned long long drawnByGpu = 0;     // of `created`
@@ -188,6 +246,7 @@ namespace bench {
     constexpr double FREEZE_MS = 250;          // a picture that stays this long is a freeze, however many came in all
     constexpr double MIN_GPU_SHARE = 0.9;      // of the made pictures and searched pairs, where the GPU is needed
     constexpr unsigned MAX_AV_OVER_80 = 2;
+    constexpr double MAX_DEADLINE_PAIRS = 0.05;   // NATIVE5-FIX2: of the pairs, made by NATIVE4 as Selection was late
     constexpr double MIN_REALTIME = 0.98;      // NG28FIX1K2: sustained media seconds a second (the cadence's margin)
     constexpr double MIN_REALTIME_SECONDS = 5; // ... judged over at least this much (a picture at each end: < 1 %)
 

@@ -15,6 +15,8 @@
 //     delinearize           the source's SDR curve, gamma 2.2 after HDR / linear light (mpv's target when none is set)
 //     -> Y'CbCr BT.709 limited, 8 bits: the luma per pixel, the chroma from the mean R'G'B' of its four pixels,
 //        rounded, or with a fixed 8x8 ordered dither from deeper sources
+// CL_PLAIN (NG28 for halved pictures, NATIVE5 also at the same size): no colour step at all, the samples only brought
+// to 8 bits (limited range, the same dither): V7's processing gets a picture whose colours the compositor still does
 // The processor runs this same file compiled as C++ (colour_cpu.h) to check the GPU's rows, and on the PC; there RCP is
 // a division, so a result may differ by a level where the GPU's reciprocal rounds the other way.
 //
@@ -173,20 +175,24 @@ INLINE void colourBlock(__global const uchar *restrict src, __global uchar *rest
             for (uint h = 0; h < 2; h++) {
                 const uint i = 2 * c + h;
                 const float Y = (float) sampleOf(yw[r], (int) i, flags) * ys + yo;
-                float R, G, B;
-                colourPixel(t, flags, Y, Cb, Cr, &R, &G, &B);
-                sr += R;
-                sg += G;
-                sb += B;
-                const float yv = t[CL_OY] * R + t[CL_OY + 1] * G + t[CL_OY + 2] * B;
+                float yv = Y;
+                if (!(flags & CL_PLAIN)) {
+                    float R, G, B;
+                    colourPixel(t, flags, Y, Cb, Cr, &R, &G, &B);
+                    sr += R;
+                    sg += G;
+                    sb += B;
+                    yv = t[CL_OY] * R + t[CL_OY + 1] * G + t[CL_OY + 2] * B;
+                }
                 outY[r][i >> 2] |= quantise(yv * oys + oyo, 2 * cx0 + i, 2 * cy + r, flags) << (8 * (i & 3));
             }
         }
         sr *= 0.25f;
         sg *= 0.25f;
         sb *= 0.25f;
-        const float u = t[CL_OCB] * sr + t[CL_OCB + 1] * sg + t[CL_OCB + 2] * sb;
-        const float v = t[CL_OCR] * sr + t[CL_OCR + 1] * sg + t[CL_OCR + 2] * sb;
+        // NATIVE5 CL_PLAIN: the source's own chroma sample, only brought to 8 bits
+        const float u = (flags & CL_PLAIN) ? Cb : t[CL_OCB] * sr + t[CL_OCB + 1] * sg + t[CL_OCB + 2] * sb;
+        const float v = (flags & CL_PLAIN) ? Cr : t[CL_OCR] * sr + t[CL_OCR + 1] * sg + t[CL_OCR + 2] * sb;
         outU |= quantise(u * ocs + oco, cx0 + c, cy, flags) << (8 * c);
         outV |= quantise(v * ocs + oco, cx0 + c, cy, flags) << (8 * c);
     }

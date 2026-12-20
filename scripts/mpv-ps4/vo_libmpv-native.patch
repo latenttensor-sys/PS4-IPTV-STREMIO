@@ -1,0 +1,28 @@
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -109,7 +109,10 @@
+     struct mp_vo_opts *vo_opts;
+ };
+ 
++static const struct render_backend_fns render_backend_v7;   // vo_v7native.c, included below
++
+ const struct render_backend_fns *render_backends[] = {
++    &render_backend_v7,
+     &render_backend_gpu,
+     &render_backend_sw,
+     NULL
+@@ -737,7 +740,7 @@
+ const struct vo_driver video_out_libmpv = {
+     .description = "render API for libmpv",
+     .name = "libmpv",
+-    .caps = VO_CAP_ROTATE90,
++    .caps = 0,   // V7: the native backend does not turn pictures (mpv's filter does)
+     .preinit = preinit,
+     .query_format = query_format,
+     .reconfig = reconfig,
+@@ -748,3 +751,5 @@
+     .uninit = uninit,
+     .priv_size = sizeof(struct vo_priv),
+ };
++
++#include "vo_v7native.c"

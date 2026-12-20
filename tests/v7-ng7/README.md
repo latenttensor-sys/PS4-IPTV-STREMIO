@@ -17,7 +17,8 @@ things to look at yourself. Bring back one file: `V7-NG7-0e508b3ba9b3-Validation
 
 Tools added for the PC: `artifact_eval.cpp` (interpolation against ground truth), `picture_eval.cpp` (what each
 picture mode changes), `pair_times.cpp`, `sim_match.py`, `test_split.cpp`, `test_report.cpp`, `make_media.py`,
-`usb_cleanup.py`, `build_cleanup.py` (both dry runs by default).
+`usb_cleanup.py` (dry run by default), `build_cleanup.py` (dry run only: its `--apply` is disabled; clean `build/` with
+`scripts/storage/v7_storage.py`).
 
 To build a new, uniquely identified package from the same checkout, in a new folder:
 

@@ -25,7 +25,7 @@ namespace gpu {
     }
 
     int FramePool::limitOf(Kind kind, int slots) {
-        const int sources = std::max(1, slots * 10 / MAX_SLOTS);   // 10 + 14 of 24, as NG11
+        const int sources = std::max(1, slots * 10 / NG11_SLOTS);   // 10 + 14 of 24, as NG11 (NATIVE6: 20 + 28 of 48)
         return kind == SOURCE ? sources : std::max(1, slots - sources);
     }
 
@@ -73,8 +73,9 @@ namespace gpu {
             slotBytes = bytes;
             slots = n;
             c.slots = n;
-            c.limit[SOURCE] = limitOf(SOURCE, n);
-            c.limit[OUTPUT] = limitOf(OUTPUT, n);
+            const int use = active > 0 ? std::min(active, n) : n;
+            c.limit[SOURCE] = limitOf(SOURCE, use);
+            c.limit[OUTPUT] = limitOf(OUTPUT, use);
             c.mapped = true;
             LOG_I("gpu", "frame pool: %d slots of %.2f MB the GPU reads and writes in place (%d decoded, %d made); "
                          "%.1f MB of %lld MB free in one piece, %.1f MB left for drawing, motion search and the "
@@ -85,6 +86,16 @@ namespace gpu {
         enabled++;
         c.enabled = true;
         return true;
+    }
+
+    void FramePool::setActiveSlots(int n) {
+        std::lock_guard<std::mutex> l(mutex);
+        active = n;
+        if (slots > 0) {
+            const int use = n > 0 ? std::min(n, slots) : slots;
+            c.limit[SOURCE] = limitOf(SOURCE, use);
+            c.limit[OUTPUT] = limitOf(OUTPUT, use);
+        }
     }
 
     void FramePool::disable() {

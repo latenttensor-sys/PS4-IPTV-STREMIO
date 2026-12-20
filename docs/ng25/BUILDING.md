@@ -1,4 +1,4 @@
-# Building V7 Player 1.0.0 (Lite and Premium) from source
+# Building V7 Player 1.1.0 (Lite and Premium) from source
 
 The source can be this repository or `v7-player/` of the source archive.
 
@@ -25,7 +25,7 @@ anyone who rebuilds them.
 ## 2. FFmpeg with V7's filters and the PS4 decoder wrapper
 
 ```
-scripts/build-ffmpeg-tls.sh --hwdec --hevc-speed --work-dir=build/ffmpeg-v7
+scripts/build-ffmpeg-tls.sh --hwdec --hevc-v7 --work-dir=build/ffmpeg-v7
 ```
 
 The prefix ends up in `<work dir>/prefix`. It contains FFmpeg 5.0 with:
@@ -34,8 +34,9 @@ The prefix ends up in `<work dir>/prefix`. It contains FFmpeg 5.0 with:
 - the `v7video` and `v7colour` filters;
 - the `h264_ps4` wrapper;
 - the patches in `scripts/ffmpeg-patches/`;
-- with `--hevc-speed`, the two HEVC decoder speed-ups of `scripts/ffmpeg-patches/hevc-speed-5.0/`. V7 Player 1.0.0 is
-  built with them; without the option the prefix is the one of the earlier engineering build NG28FIX1R.
+- with `--hevc-v7`, the two HEVC decoder speed-ups of `scripts/ffmpeg-patches/hevc-speed-5.0/` and V7's own
+  bit-exact HEVC motion compensation of `scripts/ffmpeg-patches/hevc-v7-5.0/`. V7 Player 1.1.0 is built with them.
+  (1.0.0 used `--hevc-speed`.)
 
 ## 3. The packages
 
@@ -44,22 +45,25 @@ scripts/build-v7-release.sh build/release-<n> <FFmpeg prefix> both
 ```
 
 - **What it builds:**
-  - libmpv NG23 (`scripts/mpv-ps4/build-libmpv-v7.sh`: PacBrew's libmpv.a with four members rebuilt from mpv
-    0.34.1 and V7's patches; every other member is checked byte for byte);
+  - libmpv NATIVE5 (`scripts/mpv-ps4/build-libmpv-v7.sh`: PacBrew's libmpv.a with its V7 members rebuilt from mpv
+    0.34.1 and V7's patches, including the native video output `vo_v7native.c`; every other member is checked byte
+    for byte);
   - both editions, from the same sources.
-- **Output:** `packages/V7-Player-Lite-1.0.0.pkg`, `packages/V7-Player-Premium-1.0.0.pkg` and `SHA256SUMS.txt`.
+- **Output:** `packages/V7-Player-Lite-1.1.0.pkg`, `packages/V7-Player-Premium-1.1.0.pkg` and `SHA256SUMS.txt`.
+- Since 1.1.0 both are built with the native video path (`-DV7_NATIVE=ON`): package category `gd`, the editions'
+  own title IDs and the data folder `/data/PS4IPTV/`.
 - **Verification:** each package is checked by `tests/v7-ng25/verify_release.py`.
 - **One edition only:** use `lite` or `premium` as the last argument. The CMake option is `-DV7_EDITION=lite|premium`.
 
 ## 4. The engineering checkpoint (Validation)
 
 ```
-scripts/build-v7-ng3-recovery.sh build/<new dir> <FFmpeg prefix> NG25
+scripts/build-v7-ng3-recovery.sh build/<new dir> <FFmpeg prefix> NATIVE6
 ```
 
-This builds the Premium features under IPTV00002, with the Validation suite and its test clips. Its verifier is
-`tests/v7-ng3-recovery/verify_package.py`. It also checks that the engine (`src/player/`) differs from NG24's only
-in the files NG25 lists.
+This builds the Premium features with the Validation suite and its test clips, as a separate test application
+(title `VNPL00001`, data folder `/data/V7NATIVE/`) that never replaces an installed edition. Its verifier is
+`tests/v7-ng3-recovery/verify_package.py`. Test builds are not distributed.
 
 ## 5. Tests
 

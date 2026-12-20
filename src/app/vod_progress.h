@@ -6,9 +6,13 @@
 //   record()   writes the entry to the progress store. On stop / Circle / app exit the caller passes the
 //              position queried from mpv right before stopping, so the last seconds since the periodic
 //              sample are never lost. During a seek the requested target is the position.
-//   due()      periodic updates: the store every MEMORY_EVERY seconds, history.json every DISK_EVERY
+//   due()      periodic updates: the store every MEMORY_EVERY seconds; every DISK_EVERY the small files in the
+//              background (a Local Media file's local-resume.json, a source's item its playing.json); history.json
+//              itself at stop / pause / end / exit (see record())
 //   setCompleted()  the last 45 s were reached (CompletionLatch): records say watched from then on
-// Local Media items (VodItem::localMedia) are never recorded: begin() returns 0, due() None, record() false.
+// Local Media files (VodItem::localMedia with a resume id, localmedia::resumeId) are recorded like movies, in the
+// console's local section of the store (never in Recently Watched or Continue Watching). Typed addresses and .strm
+// links (no resume id) are never recorded: begin() returns 0, due() None, record() false.
 
 #ifndef PS4IPTV_APP_VOD_PROGRESS_H
 #define PS4IPTV_APP_VOD_PROGRESS_H

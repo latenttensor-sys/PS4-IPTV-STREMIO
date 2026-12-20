@@ -3,6 +3,8 @@
 #ifndef PS4IPTV_SCREENS_COMMON_H
 #define PS4IPTV_SCREENS_COMMON_H
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,7 +41,9 @@ namespace screens {
         Search,
         Favorites,
         Downloads,
-        Settings
+        Settings,
+        Source       // NEXT3 §11: the source chip at the navigation's right end: a destination of L1 / R1 that opens
+                     // no page (Home focuses the chip; Cross opens the source selector), never a page's own section
     };
 
     // Home lists the sections the signed-in source has (in its navigation's order); every other page draws the same
@@ -50,6 +54,18 @@ namespace screens {
 
     // a section's tab caption and line icon
     ui::NavSection navEntry(Section section);
+
+    // §15: the navigation's tabs in their order (Home, Discover, Live TV, Movies, Series, Local Media: the ones the
+    // signed-in source has), and a tab's own page (nullptr for Home: it is under every page)
+    std::vector<Section> tabSections();
+    Screen *sectionPage(App &app, Section section);
+
+    // NEXT1-FIX1: every page of the top navigation in its order: the tabs, then Search, Favorites, Downloads,
+    // Settings (as its items: ui::TopNav). The index of each equals its navigation item's index.
+    std::vector<Section> destinations();
+
+    // a destination's first screen (Home: none, it is under every other page)
+    Screen *destinationPage(App &app, Section section);
 
     // the navigation of a page (not focusable: Circle goes back to Home, whose navigation is): the section marked
     ui::TopNav *pageNav(c2d::C2DObject *parent, Section section);
@@ -91,6 +107,10 @@ namespace screens {
     // signed-in profile (a download of another profile has its own provider). nullptr otherwise.
     std::shared_ptr<const iptv::SeriesInfo> episodeCatalog(App &app, const VodItem &episode);
 
+    // NATIVE6: the Stremio source's series details are known: the account's watched episodes can be read and written
+    // (StremioAccount::setSeriesVideos)
+    void noteStremioSeries(App &app, const iptv::SeriesInfo &info);
+
     // the player's queue for a series episode: the catalog order when the catalog is in memory (downloaded copies
     // play from the disk), else the series' downloads, else the episode alone. position: the episode's index.
     std::vector<VodItem> seriesEpisodeQueue(App &app, const VodItem &episode, int &position);
@@ -112,6 +132,11 @@ namespace screens {
     // NG16-FIX1: why hardware decoding is not used in this start when a crash guard holds it (an i18n key, nullptr:
     // it is not held); set by App at start, shown by decoderInfo
     void setHardwareGuardNote(const char *key);
+
+    // 1.0.1: why the graphics processor does not draw now, in the viewer's language ("" when nothing holds it); set by
+    // App at start (App::gpuOffNote), added to "above 720p this needs the graphics processor" and to restoration's
+    // "needs the graphics processor"
+    void setGpuNote(std::function<std::string()> note);
 
     // V7's own video processing: what really runs now (not only what is set), its time per picture and its limit
     std::string processingInfo();
@@ -142,6 +167,9 @@ namespace screens {
     // estimated says so, one that is not known yet says that. The detailed counters are for engineering builds only.
     std::vector<std::pair<std::string, std::string>> playbackSummary(const StreamInfo &si, const audiofx::Plan &plan);
 
+    // next cycle §8.4: the buffer and the waits for data, with their cause (rates and seconds only: privacy-safe)
+    void addBufferingRows(std::vector<std::pair<std::string, std::string>> &rows, const Playback &pb);
+
     // NG26: the players' technical information panel: a title, then rows of a muted name and its value; engineering
     // builds add a second column with the detailed lines (setDetail)
     class InfoPanel {
@@ -158,7 +186,7 @@ namespace screens {
         c2d::RectangleShape *box = nullptr;
 
     private:
-        static constexpr int ROWS = 10;
+        static constexpr int ROWS = 12;   // §8.4: two buffering rows
         static constexpr float W = 760, DETAIL_W = 780, TOP = 92, PITCH = 40, NAME_W = 230, PAD = 36;
         ui::Label *names[ROWS] = {};
         ui::Label *values[ROWS] = {};
@@ -174,14 +202,16 @@ namespace screens {
 
     // what the automatic order looks at: the language settings, the preferred sources, what went wrong lately
     // (runtimeSeconds: the title's, 0 = unknown)
-    streamchoice::Context sourceContext(App &app, double runtimeSeconds);
+    // itemId: what was measured for its streams counts too (NEXT1-FIX1 §3: confirmed audio / subtitles); "" = not
+    streamchoice::Context sourceContext(App &app, double runtimeSeconds, const std::string &itemId = "");
 
     // NG27: the torrent among `options` a download takes: the first one in the automatic order (-1 = none)
     int bestTorrent(App &app, const std::vector<sources::StreamOption> &options, double runtimeSeconds);
 
     // NG27: a download of `base` (kind, content id, titles, poster, series fields) from the torrent `o`, kept in the
     // add-ons' library (their progress and history go on with it)
-    dl::Item torrentDownload(App &app, dl::Item base, const sources::StreamOption &o);
+    // §4: the stream's description (quality, size, add-on) is kept with the download (dl::Item::sourceLabel)
+    dl::Item torrentDownload(App &app, dl::Item base, const sources::StreamOption &o, double runtimeSeconds = 0);
 
     // NG27: runs `go` once torrents are allowed: at once, or after the peer-to-peer notice was accepted (Settings >
     // Storage > Torrents remembers it); nothing when the viewer declines
@@ -200,15 +230,55 @@ namespace screens {
     // TR subtitles", "No playable source (2 add-ons asked)"
     std::string sourcesSummary(App &app, const StremioService::StreamsUpdate &u, double runtimeSeconds = 0);
 
-    // The source sheet (screens/source_sheet.cpp): Automatic, then every stream in the automatic order, with what is
-    // known about each and where it comes from. onPick(key, address) with the chosen stream's key
+    // NATIVE6: a title's streams while they keep arriving (StremioService::streams answers add-on by add-on). Its owner
+    // (a details page, the player) publishes every update; the open source sheet listens and shows each at once, the
+    // focused row kept (before, the sheet kept the list it was opened with: the add-ons answering later never reached
+    // it). At most one listener; main thread only. Closing the sheet stops listening; the owner's request goes on.
+    class SourceFeed {
+    public:
+        void publish(const StremioService::StreamsUpdate &u) {
+            latest = u;
+            if (listener) {
+                listener(latest);
+            }
+        }
+
+        const StremioService::StreamsUpdate &last() const { return latest; }
+
+        int listen(std::function<void(const StremioService::StreamsUpdate &)> f) {
+            listener = std::move(f);
+            return ++serial;
+        }
+
+        void stop(int id) {
+            if (id == serial) {
+                listener = nullptr;
+            }
+        }
+
+    private:
+        StremioService::StreamsUpdate latest;
+        std::function<void(const StremioService::StreamsUpdate &)> listener;
+        int serial = 0;
+    };
+
+    // The source sheet (screens/source_sheet.cpp): every stream in the account's order (1.1.0: no Automatic row), with
+    // what is known about each and where it comes from. onCancel (1.1.0, the player's first choice): Back was pressed. onPick(key, address) with the chosen stream's key
     // (streamchoice::pickKey; streams can share one) and its address (exact, but only for this answer), "" and "" for
     // Automatic (the item's earlier hand pick is forgotten). playing: the key of the stream playing now (the
     // player; no Automatic row), "" on the details pages.
     void showSourceSheet(App &app, const std::string &title, const std::string &itemId,
                          const StremioService::StreamsUpdate &u, double runtimeSeconds,
                          std::function<void(const std::string &, const std::string &)> onPick,
-                         const std::string &playing = "");
+                         const std::string &playing = "", std::shared_ptr<SourceFeed> feed = nullptr,
+                         std::function<void()> onCancel = nullptr);
+
+    // §4: the source sheet for a download: the title's torrents with what is known about each (filter, sort,
+    // subtitles), no Automatic row; onPick with exactly the stream the viewer picked (nothing when cancelled)
+    void showDownloadSourceSheet(App &app, const std::string &title, const std::string &itemId,
+                                 const StremioService::StreamsUpdate &u, double runtimeSeconds,
+                                 std::function<void(const sources::StreamOption &)> onPick,
+                                 std::shared_ptr<SourceFeed> feed = nullptr);
 
     // a row of buttons, each as wide as its caption, always inside `room`
     void layoutButtons(ui::Button *const *buttons, int count, float x, float y, float room);

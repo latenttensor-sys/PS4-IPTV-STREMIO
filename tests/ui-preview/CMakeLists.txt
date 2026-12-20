@@ -16,7 +16,9 @@ file(GLOB C2D_SRC ${C2D}/source/widgets/*.cpp ${C2D}/source/skeleton/*.cpp ${C2D
         ${C2D}/source/platforms/sdl2/*.cpp)
 list(FILTER C2D_SRC EXCLUDE REGEX "sdl2_renderer\\.cpp$|physicsworld\\.cpp$")
 file(GLOB_RECURSE APP_SRC CONFIGURE_DEPENDS ${REPO}/src/*.cpp)
-list(FILTER APP_SRC EXCLUDE REGEX "/src/main\\.cpp$|/hwdec/validated/")
+list(FILTER APP_SRC EXCLUDE REGEX "/src/main\\.cpp$|/hwdec/validated/|/src/native/")
+# next cycle: the preview is the features-off build (no Smart Audio Matching: private, CMakeLists.txt V7_SMART_AUDIO)
+list(FILTER APP_SRC EXCLUDE REGEX "/src/sync/|/player/smart_audio\\.cpp$|/player/audio_match_job\\.cpp$|/screens/console_audio_validation\\.cpp$")
 # NG26: V7_PREVIEW_CONSUMER=ON shows the consumer release's interface (no Validation, no engineering details), as the
 # PS4 build with PS4IPTV_ENGINEERING=OFF / PS4IPTV_CONSOLE_TEST=OFF compiles it (CMakeLists.txt at the top)
 option(V7_PREVIEW_CONSUMER "the consumer release's interface" OFF)
@@ -92,6 +94,26 @@ endforeach ()
 set_source_files_properties(${REPO}/src/torrent/engine.cpp PROPERTIES COMPILE_DEFINITIONS "${LT_DEFS}"
         COMPILE_OPTIONS "-isystem;${LT}/include;-isystem;${LT}/boost")
 target_link_libraries(v7_ui_preview ${LT}/lib/libtorrent-rasterbar.a)
+# NEXT1 P8: network shares against the PC build of libsmb2 (scripts/build-libsmb2.sh --host)
+set(SMB2 "${REPO}/toolchain/libsmb2-host")
+if (NOT EXISTS "${SMB2}/lib/libsmb2.a")
+    message(FATAL_ERROR "missing ${SMB2}: scripts/build-libsmb2.sh --host")
+endif ()
+target_include_directories(v7_ui_preview SYSTEM PRIVATE ${SMB2}/include)
+target_link_libraries(v7_ui_preview ${SMB2}/lib/libsmb2.a)
 target_link_libraries(v7_ui_preview ${L}/libSDL2-2.0.so.0 ${L}/libGLESv2.so.2 ${L}/libfreetype.so.6
         ${L}/libfribidi.so.0 ${L}/libass.so.9 ${L}/libpng16.so.16 ${L}/libz.so.1 ${L}/libcurl.so.4 ${L}/libmpv.so.2
         ${L}/libavformat.so.62 ${L}/libavcodec.so.62 ${L}/libavutil.so.60 pthread dl)
+
+# NATIVE cycle: a second program from the same objects, whose interface is drawn by the console's native path
+# (src/native: its GL subset, and its kernel as C++) and not by OpenGL
+option(V7_PREVIEW_NATIVE "also build v7_ui_preview_native" OFF)
+if (V7_PREVIEW_NATIVE)
+    add_executable(v7_ui_preview_native $<TARGET_OBJECTS:v7_ui_preview> native_host.cpp
+            ${REPO}/src/native/gl_shim.cpp ${REPO}/src/native/ui_raster.cpp)
+    get_target_property(_includes v7_ui_preview INCLUDE_DIRECTORIES)
+    get_target_property(_libraries v7_ui_preview LINK_LIBRARIES)
+    target_include_directories(v7_ui_preview_native PRIVATE ${_includes})
+    target_link_libraries(v7_ui_preview_native ${_libraries})
+    target_compile_options(v7_ui_preview_native PRIVATE -O2 -g -Wall)
+endif ()

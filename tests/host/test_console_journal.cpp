@@ -135,11 +135,11 @@ TEST(console_journal_recovers_the_previous_running_marker_from_backup) {
 TEST(console_journal_keeps_every_text_on_one_line) {
     Folder f;
     Journal j(f.path(), "a build\nwith two\tlines", STEPS);
-    const std::string bad = "first\nsecond\tthird\rfourth " + std::string(1000, 'z');
+    const std::string bad = "first\nsecond\tthird\rfourth " + std::string(5000, 'z');   // NATIVE5-FIX2: 4000 kept
     CHECK(j.begin("one") && j.finish("one", State::Failed, bad));
     Journal again(f.path(), "a build\nwith two\tlines", STEPS);
     CHECK(again.load() && again.state("one") == State::Failed);
-    CHECK(again.detail("one").size() == 400 && again.detail("one").compare(0, 25, "first second third fourth") == 0);
+    CHECK(again.detail("one").size() == 4000 && again.detail("one").compare(0, 25, "first second third fourth") == 0);
     CHECK(again.state("two") == State::Waiting && again.next() == "two");
     CHECK(!again.finish("two", State::Running, "") && !again.finish("two", State::Waiting, ""));
     CHECK(!again.finish("nothing like this", State::Passed, ""));

@@ -23,8 +23,13 @@
 #include "tracks.h"
 #include "speed_watch.h"
 #include "stat_poll.h"
+#include "buffer_policy.h"
 #include "pplay/mpv.h"
 #include "../platform/audio_watch.h"
+#if V7_SMART_AUDIO
+#include <map>   // the matched dubs' offsets
+#include "../sync/validation.h"   // EXPERIMENTAL Validation's probe (probeSync)
+#endif
 
 enum class PlaybackState {
     Idle,
@@ -69,6 +74,9 @@ struct StreamInfo {
     // NG20: how the picture's colours are drawn (player/colour_plan.h): its kind, what it came from ("BT.2020", "1000
     // nit", ...; for the technical information) and the log's summary
     int colourKind = 0;        // colourplan::Kind
+    // NATIVE5: Dolby Vision as the demuxer saw it in the video's first packets (demux-native5.patch, dovi.h): -1 not
+    // known, 0 none, 1 profile 5 (no base layer V7 can show: wrong colours), 2 a base layer (shown), 3 not readable
+    int dolbyVision = -1;
     std::string colourFrom;
     std::string colourSummary;
     int width = 0;
@@ -106,6 +114,7 @@ struct StreamInfo {
     unsigned realtimeWindows = 0, realtimeSlow = 0;   // windows, and those under REALTIME_SLOW
     double audioFed = 0;          // the sound output's buffers against real time, the last window (0 = not known)
     bool seekable = false;
+    bufferstate::CacheState cache;   // next cycle §8: what mpv holds (the progress bar's buffered ranges)
 
     // mpv decodes this video with the PS4 hardware decoder (it opened it; pictures: hwdec::Broker's status)
     bool ps4HardwareDecoder() const { return hwdec == MPV_HWDEC_PS4; }
@@ -130,22 +139,46 @@ public:
     // Sets mpv options (stability preset) on the handle; each result is logged. Call before open().
     void applyOptions(const stability::Options &options);
 
+    // Next cycle §8: the buffering of the next open (player/buffer_policy.h): its start options now, its adapting from
+    // the open on. Live TV: measured and explained only.
+    void setBufferKind(bufferpolicy::Kind kind, StabilityPreset preset);
+
+    const bufferpolicy::Adaptive &buffering() const { return bufferAdapt; }
+
     // Experimental PS4 hardware H.264 decoding (PS4IPTV_HWDEC builds, Settings > Playback): asked for every file opened
     // from now on (mpv hwdec=ps4, H.264 only; mpv decodes in software when it is not taken). Changed while a file
     // plays, mpv switches the decoder in place (the player's A/B test).
     // byUser: chosen in the player. V7 then does not switch to software by itself for the rest of this file
     // (speed_watch.h).
     void setHardwareDecoding(bool on, bool byUser = false);
+    // NATIVE5-FIX6: from the next opened video on (the one playing keeps its decoder)
+    void setHardwareDecodingFromNextVideo(bool on) { hwdecRequested = on; }
 
     // 4K candidate, Validation only: play as NG28FIX1R did (mpv's default frame dropping for 4K too), the
     // "before" of the 4K steps; set before open(), cleared after the step
     void setNg28Fix1rFrameDrop(bool on) { ng28fix1rFrameDrop = on; }
+    // NEXT2 §3 EXPERIMENTAL (the Validation's play-4k-dci-gpu only): a 4096 wide picture halved on the graphics
+    // processor to 2048 wide instead of scaled on the processor (colour_plan.h plan wideFit; never with processing)
+#if V7_NATIVE
+    void outputChanged();   // HDR output switched on or off: the picture's plan again
+#endif
+    void setWideFit(bool on);
 
     bool hardwareDecoding() const { return hwdecWanted; }
 
     // V7's own video processing (player/enhance; what it does is set in enhance::Control): its filter is in mpv's
     // chain only when something is asked for. Applied at once while a file plays, and to every later file.
-    void setEnhancement(bool on);
+    // NATIVE5: sourceDependent: only Picture Restoration Auto asks for it (no smoothing, not Always): then a source
+    // Auto leaves alone (enhance::restorable(), Dolby Vision profile 5) gets no filter at all, so a 4K or deep picture
+    // is never made smaller or 8-bit for nothing
+    // NATIVE5-FIX4: restoreAlways: Picture Restoration Always is asked for. A source larger than 1080p (the processor
+    // decodes it) then keeps the filter for restoration only: when smoothing is not allowed for it, or went back to
+    // Original in this video (enhance::Control::largeOriginalNow()), it gets no filter unless Always asks for one, so
+    // the 4K picture goes to the screen whole and at its own rate
+    void setEnhancement(bool on, bool sourceDependent = false, bool restoreAlways = false);
+
+    // NATIVE5-FIX4: mpv's frame dropping lets the decoder skip pictures (4K candidate's "decoder+vo") now
+    bool decoderSkips() const { return decoderFrameDrop; }
 
     struct OpenOptions {
         // seconds (VOD resume), passed unchanged (millisecond precision) as mpv's per-file "start" option.
@@ -205,6 +238,9 @@ public:
 
     void setPaused(bool paused);
 
+    // §12: mpv's playback speed (0.25 to 4; the pitch is kept: audio-pitch-correction, mpv's default). mpv's result
+    int setSpeed(double speed);
+
     void seekRelative(double seconds);
 
     // keyframe seek to an absolute position (fast with software decoding)
@@ -248,6 +284,36 @@ public:
 
     // subtitle timing for this playback (mpv "sub-delay", seconds; positive = later). Every open starts at 0.
     void setSubtitleDelay(double seconds);
+#if V7_SMART_AUDIO
+    // EXPERIMENTAL Smart Audio Matching (player/smart_audio.h): a verified dub beside a local film is offered as an
+    // audio track, shifted by its offset while it plays
+    void setSmartAudio(bool on);
+
+    // EXPERIMENTAL Validation only (screens/console_audio_validation.cpp, src/sync/validation.h): what mpv uses, read
+    // without the drawing thread waiting for mpv: its audio-delay, avsync, speed, sub-speed, sub-delay, the selected
+    // tracks and playback-time, 4 times a second. Off again at every open; never on in playback.
+    // A value holds until mpv's next answer (2026-12-15: SYNC1VAL reset the tracks to "none" whenever it asked again,
+    // so a step that read them before the answer saw no track: the first dub switch's false "not selected").
+    struct SyncProbe {
+        bool known = false;                    // the values below came from mpv at least once
+        double subSpeed = 1, subDelay = 0, audioDelay = 0, speed = 1, position = -1;
+        int64_t aid = -1, sid = -1;            // mpv's selected tracks (-1: none)
+        // since resetWindow(): mpv's avsync, and how often each audio track was the one playing
+        double avMaxMs = 0;
+        unsigned avSamples = 0, avOver80 = 0;
+        std::map<long long, unsigned> aidSamples;
+        unsigned long long values = 0, lost = 0;   // answered batches, and batches never answered
+        void resetWindow() { avMaxMs = 0; avSamples = avOver80 = 0; aidSamples.clear(); }
+        // the share of the window's answers in which `track` was the audio playing (-1: no answers)
+        double aidShare(long long track) const { return v7sync::val::trackShare(aidSamples, track); }
+    };
+    void probeSync(bool on);
+    SyncProbe &syncProbe() { return probe; }
+    // the audio delay V7 means mpv to use now for the playing track (the user's, a matched dub's offset included)
+    double intendedAudioDelay() const { return dubAppliedDelay != 0 || dubDelayActive ? dubAppliedDelay : audioDelay / 1000.0; }
+    // a matched dub's offset by mpv track id (empty: none offered)
+    const std::map<int, double> &matchedDubs() const { return dubOffsets; }
+#endif
 
     double subtitleDelay() const { return subDelay; }
 
@@ -255,6 +321,7 @@ public:
     // milliseconds, positive = later). Applied to the playing file at once (its audio chain is rebuilt only when the
     // chain changes) and to every file after it. The chain follows the playing audio track's channels.
     void setAudioOptions(const audiofx::Options &options, int delayMs);
+    const audiofx::Options &audioOptions() const { return audioOpts; }
     const audiofx::Plan &audioPlan() const { return audioFx; }
     int audioDelayMs() const { return audioDelay; }
     // NG21 (Validation): level meters around the limiter (af-metadata), from the next file on. Peak / RMS in dBFS
@@ -320,7 +387,7 @@ public:
     // NG20: may a picture drawn now be shown? No while this file's colours are not known yet (a short wait at the
     // start: the event follows the first picture) or while a colour plan's filters are on their way (the pictures
     // before them may be mpv's error blue). The video texture keeps the previous picture meanwhile (player/colour_plan.h)
-    bool pictureReady() const { return !colour.waiting && colour.pendingSince < 0; }
+    bool pictureReady() const;
 
     // the video texture's render timing (reset with its frame counter): summarised per session in the log
     void setRenderTiming(const RenderTiming &timing);
@@ -379,6 +446,7 @@ private:
         audiowatch::Feed feed;          // the sound output's counters at the window's start
         long threadStarts = 0;          // sound threads already told in this file
     } rt;
+    double tpLogAt = 0;   // NEXT4 §5: the next true-peak stage line (every 30 s while it is on)
     void watchRealtime();
     void rememberSoftware();
     bool applyHardwareMode(bool on);
@@ -423,6 +491,11 @@ private:
     double firstFrameAt = -1;
     double lastStats = 0;
     StatPoll stats;
+    bufferpolicy::Kind bufferKind = bufferpolicy::Kind::Vod;   // §8
+    StabilityPreset bufferPreset = StabilityPreset::Balanced;
+    bufferpolicy::Adaptive bufferAdapt;
+    bufferpolicy::Cause loggedCause = bufferpolicy::Cause::None;
+    void applyBuffering(const StatValues &v);
     double lastProgress = -1;
     double lastPos = -1;
     double positionAt = -1;   // NG28FIX1K2 (positionTime)
@@ -432,6 +505,7 @@ private:
     std::string lastShader;
     std::string firstNetworkError;
     std::vector<tracks::Track> trackItems;
+    int demuxWidth = 0, demuxHeight = 0;   // NATIVE6: the video track's size the demuxer said (parseTracks; 0 = none)
     std::function<std::pair<int, int>(const std::vector<tracks::Track> &)> chooser;
     std::function<void()> loadedCallback;
     double subDelay = 0;
@@ -439,6 +513,31 @@ private:
     audiofx::Options audioOpts;
     audiofx::Plan audioFx;          // the chain of the playing file
     std::string appliedAf;          // mpv's "af" as V7 last set it ("" = none, as mpv starts)
+#if V7_SMART_AUDIO
+    long long smartDrops = 0;
+    bool smartAudio = false;
+    bool dubStarted = false, dubAddPending = false, dubDelayActive = false;
+    double dubPendingOffset = 0, dubAppliedDelay = 0, dubShift = 0;
+    std::map<int, double> dubOffsets;   // mpv audio track id -> offset (dub = film + offset)
+    void smartAudioUpdate();
+    void dubAdded(int error);
+    void dubDelayFor(int audioId);   // mpv's audio delay for this audio track (a matched dub's shift included)
+    std::string dubDelayCommand(int audioId) const;   // "" when the delay stays
+    void dubDelayDone(int audioId, int res);
+    // NEXT1-FIX1: a switch into a matched dub waits until the dub's sound begins (playback.cpp dubSwitchReady)
+    int dubSwitchPending = -1;   // the dub's track id while its switch waits (-1: none)
+    double dubSoundStart(int audioId) const;
+    bool dubSwitchReady(int audioId) const;
+    // Validation's probe (probeSync)
+    static constexpr uint64_t REPLY_PROBE = 1ULL << 61;   // | serial << 8 | question
+    bool probeOn = false;
+    SyncProbe probe;
+    uint64_t probeValueSerial = 0;
+    int probeValueOpen = 0;
+    double probeValueAt = -1;
+    void probeRequest();
+    void onProbeReply(const mpv_event *ev);
+#endif
     int audioDelay = 0;             // ms
     bool audioMeter = false;
     bool audioFromDecoder = false;  // NG21: the chain was corrected once from the decoder's channels (this file)
@@ -500,7 +599,7 @@ private:
     };
     std::vector<SubtitleBatch> subtitleBatches;
     uint64_t subtitleBatchSerial = 0;
-    static constexpr uint64_t REPLY_VF = 1, REPLY_SID = 2, REPLY_FRAMEDROP = 3;   // MPV_EVENT_SET_PROPERTY_REPLY userdata
+    static constexpr uint64_t REPLY_VF = 1, REPLY_SID = 2, REPLY_FRAMEDROP = 3, REPLY_BUFFER = 4;   // MPV_EVENT_SET_PROPERTY_REPLY userdata
     bool subTextProbe = false;
     std::vector<std::string> subTexts;
     // NG19-FIX1: per field on HD too (full motion of 1080i50 / 1080i60), stepped down to per frame once when mpv drops
@@ -509,9 +608,17 @@ private:
     long long deinterlaceDrops = 0;   // mpv's drop count at the start of the current window
 
     bool enhanceWanted = false, enhanceApplied = false, enhanceMissing = false;
+    bool enhanceSourceDependent = false;   // NATIVE5 setEnhancement
+    bool sourceRestorable() const;         // NATIVE5: the playing source is one Picture Restoration Auto works on
+    bool enhanceRestoreAlways = false;     // NATIVE5-FIX4 setEnhancement
+    bool largeSource() const {
+        return colour.in.known() && (colour.in.width > colourplan::MAP_MAX_WIDTH || colour.in.height > colourplan::MAP_MAX_HEIGHT);
+    }
+    bool processing() const;   // the filter is wanted for this source now
     // 4K candidate: mpv's framedrop is "decoder+vo" (applyFrameDrop), not its default "vo"
     bool decoderFrameDrop = false;
     bool ng28fix1rFrameDrop = false;   // setNg28Fix1rFrameDrop
+    bool wideFit = false;              // setWideFit (NEXT2 EXPERIMENTAL)
     // NG19: the console's mpv draws only the picture formats it has a precompiled shader for. When a file's format has
     // none (before its first picture), it is opened once more with the picture converted to 8-bit 4:2:0 on the
     // processor (FFmpeg's format filter ahead of the chain), the format that shader draws.
@@ -546,7 +653,10 @@ private:
     } colour;
     static constexpr double COLOUR_WAIT_MAX = 1.5, COLOUR_PENDING_MAX = 3.0, COLOUR_GPU_LOOK = 0.25,
                             COLOUR_JUDGE_MAX = 0.5,   // NG20-FIX2: a miss's source not complete: judged without it
-                            COLOUR_HOLD_MAX = 1.0;    // NG22
+                            COLOUR_HOLD_MAX = 1.0,    // NG22
+                            // NEXT2 §3: a picture made smaller waits for the smaller picture (the second VO setup:
+                            // ~0.93 s after loading in the NEXT1FIX1 2160p24 run, at the 1.0 s edge)
+                            COLOUR_HOLD_FIT_MAX = 2.5;
     void rendererMiss();                      // a missing shader that is the file's own (planned) picture's
     void judgeMiss();                         // NG20-FIX2: the miss being judged, once its source has been read
     void colourParams(const mpv_node *n);     // video-params

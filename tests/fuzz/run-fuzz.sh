@@ -21,29 +21,29 @@ build() {
     g++ "${ASAN[@]}" -o "$OUT/$name-asan" "$REPO/tests/fuzz/$name.cpp" "$REPO/tests/fuzz/replay_main.cpp" "$@"
 }
 build fuzz_stalker "$S/iptv/stalker.cpp" "$S/iptv/xtream.cpp" "$S/core/json.cpp" "$S/core/utf8.cpp" "$S/core/url.cpp" \
-    "$S/core/hash.cpp" "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/platform/log.cpp" \
+    "$S/core/hash.cpp" "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/i18n/strings_es.cpp" "$S/i18n/strings_fr.cpp" "$S/i18n/strings_de.cpp" "$S/i18n/strings_pt.cpp" "$S/i18n/strings_ru.cpp" "$S/platform/log.cpp" \
     "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp"
 build fuzz_redact "$S/platform/redact.cpp"
 build fuzz_keyboard "$S/platform/keyboard_logic.cpp" "$S/platform/input_actions.cpp" "$S/ui/keyboard_model.cpp" "$S/core/utf8.cpp" "$S/i18n/i18n.cpp" \
     "$S/platform/log.cpp" "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp" \
-    "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp"
+    "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/i18n/strings_es.cpp" "$S/i18n/strings_fr.cpp" "$S/i18n/strings_de.cpp" "$S/i18n/strings_pt.cpp" "$S/i18n/strings_ru.cpp"
 build fuzz_paths "$S/media/local_media.cpp" "$S/platform/fs.cpp" "$S/player/protocols.cpp"
 build fuzz_parsers "$S/iptv/m3u.cpp" "$S/iptv/xtream.cpp" "$S/core/json.cpp" "$S/core/utf8.cpp" "$S/core/url.cpp" \
-    "$S/core/hash.cpp" "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/platform/log.cpp" \
+    "$S/core/hash.cpp" "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/i18n/strings_es.cpp" "$S/i18n/strings_fr.cpp" "$S/i18n/strings_de.cpp" "$S/i18n/strings_pt.cpp" "$S/i18n/strings_ru.cpp" "$S/platform/log.cpp" \
     "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp" "$S/network/http_policy.cpp" \
     "$S/player/mpv_log_filter.cpp" "$S/iptv/catalog.cpp" "$S/iptv/search_index.cpp"
 build fuzz_media "$S/iptv/xmltv.cpp" "$S/iptv/epg.cpp" "$S/iptv/stalker.cpp" "$S/iptv/mediabrowser.cpp" "$S/iptv/stremio.cpp" "$S/iptv/stream_facts.cpp" "$S/iptv/archive_org.cpp" "$S/media/user_playlists.cpp" \
     "$S/platform/startup_state.cpp" "$S/storage/settings_store.cpp" "$S/storage/profile_store.cpp" \
     "$S/downloads/download_model.cpp" "$S/iptv/m3u.cpp" "$S/iptv/xtream.cpp" "$S/iptv/catalog.cpp" "$S/iptv/search_index.cpp" \
     "$S/core/json.cpp" "$S/core/utf8.cpp" "$S/core/url.cpp" "$S/core/hash.cpp" "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" \
-    "$S/i18n/strings_tr.cpp" "$S/platform/log.cpp" "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp" \
+    "$S/i18n/strings_tr.cpp" "$S/i18n/strings_es.cpp" "$S/i18n/strings_fr.cpp" "$S/i18n/strings_de.cpp" "$S/i18n/strings_pt.cpp" "$S/i18n/strings_ru.cpp" "$S/platform/log.cpp" "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp" \
     "$S/player/display.cpp" "$S/player/protocols.cpp" "$S/player/tracks.cpp" "$S/player/subtitle_style.cpp" "$S/player/audio_fx.cpp"
 build fuzz_subtitles "$S/player/subtitle_text.cpp" "$S/player/subtitle_files.cpp" "$S/player/external_subtitles.cpp" \
     "$S/player/subtitle_layers.cpp" \
     "$S/player/tracks.cpp" "$S/iptv/stream_quality.cpp" "$S/iptv/stremio.cpp" "$S/iptv/stream_facts.cpp" "$S/iptv/archive_org.cpp" "$S/iptv/m3u.cpp" "$S/iptv/xtream.cpp" \
     "$S/iptv/catalog.cpp" "$S/iptv/search_index.cpp" "$S/iptv/episode_query.cpp" "$S/media/local_media.cpp" "$S/player/protocols.cpp" \
     "$S/core/json.cpp" "$S/core/utf8.cpp" "$S/core/url.cpp" "$S/core/hash.cpp" "$S/core/format.cpp" \
-    "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/platform/log.cpp" \
+    "$S/i18n/i18n.cpp" "$S/i18n/strings_en.cpp" "$S/i18n/strings_tr.cpp" "$S/i18n/strings_es.cpp" "$S/i18n/strings_fr.cpp" "$S/i18n/strings_de.cpp" "$S/i18n/strings_pt.cpp" "$S/i18n/strings_ru.cpp" "$S/platform/log.cpp" \
     "$S/platform/redact.cpp" "$S/platform/fs.cpp" "$S/platform/clock.cpp"
 build fuzz_hwdec "$S/player/hwdec/hwdec_core.cpp"
 # seeds: the protocol's own shapes

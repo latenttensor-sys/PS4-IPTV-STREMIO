@@ -147,6 +147,19 @@ namespace mediabrowser {
         return base;
     }
 
+    std::string withoutLegacyPrefix(const std::string &base) {
+        const std::string l = lower(base);
+        for (const char *suffix: {"/emby", "/mediabrowser"}) {
+            const size_t n = std::char_traits<char>::length(suffix);
+            const size_t scheme = l.find("://");
+            if (l.size() > n && l.compare(l.size() - n, n, suffix) == 0 && scheme != std::string::npos
+                && l.size() - n > scheme + 3) {
+                return base.substr(0, base.size() - n);
+            }
+        }
+        return "";
+    }
+
     std::string deviceId(const std::string &profileId) {
         uint64_t h = 1469598103934665603ull;
         for (unsigned char c: "v7iptv:" + profileId) {
@@ -189,6 +202,8 @@ namespace mediabrowser {
 
     std::string streamUrl(const std::string &base, const std::string &token, const std::string &itemId) {
         std::string t = url::encode(token);
+        // both spellings of the token: Emby reads api_key; Jellyfin 12 reads only ApiKey (api_key and the X-Emby
+        // headers are disabled there by default). Measured against both servers: tests/mediaserver/run-real-it.sh
         return base + "/Videos/" + url::encode(itemId) + "/stream?static=true&api_key=" + t + "&ApiKey=" + t;
     }
 

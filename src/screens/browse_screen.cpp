@@ -239,6 +239,8 @@ namespace {
 
         const char *name() const override { return Traits::heading(); }
 
+        int topSection() const override { return (int) Traits::section(); }   // §15: L1 / R1 switch sections here
+
         void onPause() override {
             app.images().want(std::vector<ImageRequest>());
         }
@@ -314,31 +316,16 @@ namespace {
                     }
                     return;
                 case PadButton::L2:
-                case PadButton::R2: {
-                    int d = e.button == PadButton::L2 ? -1 : 1;
-                    if (focus == 0) {
-                        if (categoryList->moveSelection(d * categoryList->pageSize())) {
-                            selectCategory(categoryList->selected());
-                            moved(e.repeat);
-                        }
-                    } else if (grid->page(d)) {
-                        moved(e.repeat);
-                    }
-                    return;
-                }
-                case PadButton::L1:
-                case PadButton::R1: {
-                    int target = categoryList->selected() + (e.button == PadButton::L1 ? -1 : 1);
-                    if (target >= 0 && target < categoriesAdapter.count()) {
-                        categoryList->setSelected(target);
-                        selectCategory(target);
+                case PadButton::R2:
+                    // NEXT2 §5: the previous / next category whatever has the focus (L1 / R1 are the navigation's)
+                    if (categoryList->moveSelection(e.button == PadButton::L2 ? -1 : 1)) {
+                        selectCategory(categoryList->selected());
                         if (focus == 1 && visible.empty()) {
                             setFocus(0);
                         }
                         moved(e.repeat);
                     }
                     return;
-                }
                 case PadButton::Cross:
                     if (e.repeat) {
                         return;
@@ -859,12 +846,12 @@ namespace {
             categoryList->setFocused(focus == 0);
             grid->setFocused(focus == 1);
             if (focus == 0) {
-                hints->setHints({{A::Confirm, tr("common.open")}, {A::Tabs, tr("live.category")},
-                                 {A::Search, tr("home.search")}, {A::Options, tr("browse.options_hint")},
-                                 {A::Back, tr("common.back")}});
+                hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("live.category")},
+                                 {A::Tabs, tr("nav.sections")}, {A::Search, tr("home.search")},
+                                 {A::Options, tr("browse.options_hint")}, {A::Back, tr("common.back")}});
             } else {
                 hints->setHints({{A::Details, tr("browse.details")}, {A::Favorite, tr("common.favorite")},
-                                 {A::Tabs, tr("live.category")},
+                                 {A::Page, tr("live.category")}, {A::Tabs, tr("nav.sections")},
                                  {A::Options, tr("browse.options_hint")}, {A::Back, tr("live.categories")}});
             }
             categoryList->reload();   // rail texts step back while the grid has the focus

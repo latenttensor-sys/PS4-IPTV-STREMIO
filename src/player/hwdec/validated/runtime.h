@@ -24,6 +24,11 @@ void setRefreshHz(double hz);
 int64_t swapLeadUs();
 void rendered(uint64_t flags, int64_t targetTime, int64_t startTime, int64_t completeTime);
 void afterSwap();
+// NATIVE4: the native path shows a picture some time after the pass that drew it. What rendered() noted goes with the
+// picture (takeTicket) and is counted when it was on the screen: shown(), `clockUs` in hwi_clock()'s time.
+struct Ticket { bool pending = false, timed = false; int64_t targetInProcessUs = 0; uint32_t playback = 0; };
+Ticket takeTicket();
+void shown(const Ticket &ticket, int64_t clockUs);
 void stopServices();void shutdownClientService();
 void pump(); // GL/main owner only, outside mpv render
 void registerRender(mpv_render_context*);

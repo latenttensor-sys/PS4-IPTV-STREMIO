@@ -1,0 +1,75 @@
+# NEXT2 §6: the redesigned source sheet (PREVIEW_MANY_STREAMS=1, session.sh stremio): short rows and the focused row's
+# details panel (every field with where it comes from), a long release name, a stream that states nothing, a torrent,
+# the one preferences sheet (order + filter, applied at once), and the download sheet (torrents only)
+wait 7
+press up 1
+press right 2
+press x 1
+wait 6
+press right 1
+wait 1
+press x 1
+wait 5
+expect movie-detail
+press right 1
+wait 0.5
+press x 1
+wait 7
+expect source-sheet
+shot 01-sheet-automatic
+press down 1
+wait 0.5
+shot 02-first-stream
+press down 1
+wait 0.5
+shot 03-second-stream
+press down 3
+wait 0.5
+shot 04-fifth-stream
+press down 2
+wait 0.5
+shot 05-seventh-stream
+press r2 1
+wait 0.5
+shot 06-paged
+press options 1
+wait 1
+expect source-prefs
+shot 07-preferences
+press down 6
+press x 1
+wait 1
+shot 08-prefs-console-first
+press right 1
+press down 1
+press x 1
+wait 1
+shot 09-prefs-4k
+press o 1
+wait 1
+expect source-sheet
+shot 10-sheet-4k-only
+press options 1
+wait 1
+press right 1
+press up 8
+press x 1
+press left 1
+press up 8
+press x 1
+press o 1
+wait 1
+shot 11-back-to-all
+press o 1
+wait 1
+expect movie-detail
+press right 1
+wait 0.5
+press x 1
+wait 3
+expect source-sheet
+shot 12-download-sheet
+press down 1
+wait 0.5
+shot 13-download-torrent-row
+quit

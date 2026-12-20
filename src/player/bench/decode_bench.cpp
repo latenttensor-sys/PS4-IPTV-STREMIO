@@ -15,6 +15,8 @@ extern "C" {
 
 namespace bench {
 
+    static_assert(SKIP_LOOP_FILTER_ALL == AVDISCARD_ALL, "decode_bench.h's constant is FFmpeg's");
+
     namespace {
 
         std::string avError(const char *what, int code) {
@@ -126,6 +128,9 @@ namespace bench {
         }
         codec.c->pkt_timebase = s->time_base;
         codec.c->thread_count = std::max(1, std::min(16, r.threads));
+        if (r.skipLoopFilter > 0) {
+            codec.c->skip_loop_filter = (AVDiscard) r.skipLoopFilter;   // NATIVE5-FIX5
+        }
         if ((rc = avcodec_open2(codec.c, decoder, nullptr)) < 0) {
             out.error = avError("decoder", rc);
             return out;

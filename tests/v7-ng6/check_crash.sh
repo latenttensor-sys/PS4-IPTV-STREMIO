@@ -7,7 +7,8 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="${1:-$repo/build/v7-ng6-work/crash-check}"
 mkdir -p "$out"
 g++ -std=c++17 -O2 -g -Wall -Wextra -pthread -pie -fPIE -DV7_CRASH_HOOKS -Wl,--wrap=abort \
-    "$repo/tests/v7-ng6/test_crash.cpp" "$repo/src/platform/termination.cpp" "$repo/src/platform/thread_id.cpp" -o "$out/crash"
+    -I "$repo/src" "$repo/tests/v7-ng6/test_crash.cpp" "$repo/src/platform/termination.cpp" "$repo/src/platform/thread_id.cpp" \
+    "$repo/tests/v7-ng6/flush_stub.cpp" -o "$out/crash"
 python3 -I - "$repo/tests/v7-ng6/read_crash.py" "$out" <<'PY'
 import importlib.util, os, pathlib, signal, subprocess, sys, tempfile
 sys.dont_write_bytecode = True

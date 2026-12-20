@@ -8,12 +8,24 @@
 #include "platform/sdl_renderer_shutdown.h"
 
 #include "app/app.h"
+#include "app/diagnostics_export.h"
 #include "app/edition.h"
+#include "app/startup_report.h"
 #include "build_info.h"
+#if V7_NATIVE
+#if V7_NATIVE_TEST_TITLE
+#include "native/first_start.h"
+#endif
+#include "native/heap_ps4.h"
+#include "native/screen.h"
+#endif
+#include "player/enhance/motion.h"
 #include "platform/diag_retention.h"
+#include "platform/fs.h"
 #include "platform/log.h"
 #include "platform/startup_state.h"
 #include "platform/system_info.h"
+#include "platform/platform_caps.h"
 
 static void sdlLogOutput(void *, int category, SDL_LogPriority priority, const char *message) {
     diag::Level level = priority >= SDL_LOG_PRIORITY_ERROR ? diag::Level::Error
@@ -23,6 +35,12 @@ static void sdlLogOutput(void *, int category, SDL_LogPriority priority, const c
 }
 
 int main() {
+#if V7_NATIVE_TEST_TITLE
+    const native::firststart::Result imported = native::firststart::import("/data/PS4IPTV/", APP_DATA_DIR);
+#endif
+#if !V7_NATIVE
+    enhance::setSelectionEngine(false);   // NATIVE5: the classic configuration keeps NATIVE4's motion choice
+#endif
     // NG15: only this build's diagnostic files are kept (before the log turns log.txt into log.prev.txt)
     const diagkeep::Result kept = diagkeep::keepOnly(APP_DATA_DIR, BUILD_CHECKPOINT_ID);
     diag::init(APP_DATA_DIR "logs/");
@@ -36,6 +54,19 @@ int main() {
     if (!fs.ok) {
         LOG_E("storage", "log file %s not writable: %s", fs.path.c_str(), fs.detail.c_str());
     }
+#if V7_NATIVE
+    const V7HeapState &heap = v7_heap_state;
+    LOG_I("native", "heap: source %u, %llu MiB at %p, for the graphics processor: %s (0x%08x); direct memory %llu MiB; codes 0x%08x 0x%08x",
+          heap.source, (unsigned long long) (heap.bytes >> 20), heap.base, heap.gpuVisible ? "yes" : "no", (unsigned) heap.rcMapGpu,
+          (unsigned long long) (heap.directTotal >> 20), (unsigned) heap.rcAllocate, (unsigned) heap.rcMap);
+    if (heap.gpuVisible) {
+        native::screen::readable(heap.base, heap.bytes);
+    }
+#if V7_NATIVE_TEST_TITLE
+    LOG_I("native", "first start: %s, %d files copied from V7 Player's folder, %d not copied",
+          imported.tried ? "yes" : "no", imported.copied, imported.failed);
+#endif
+#endif
     LOG_I("app", "diagnostic files: %s; %d removed (%.1f MB), %d could not be removed, %d of the build before kept in "
           "logs/previous-build/ and reports/", kept.buildChanged ? "a new build" : "this build's, the newest kept",
           kept.removed, (double) kept.bytes / 1048576.0, kept.failed, kept.archived);
@@ -43,10 +74,23 @@ int main() {
     // process (no /mnt/usbN) from one that sees the console's mounts
     LOG_I("platform", "system software %s; file system: %s", sysinfo::firmwareVersion().c_str(),
           sysinfo::fileSystemView().c_str());
+    // NEXT2 §10: what this model and system software get (the gates' own decisions, nothing probed here)
+    LOG_I("platform", "%s; capabilities: %s", sysinfo::proConsole() ? "PS4 Pro" : "base PS4",
+          platformcaps::summary({sysinfo::firmwareVersion(), sysinfo::proConsole()}).c_str());
 
     // startup breadcrumbs (<data>/logs/startup.txt) + the crash guard for optional stages (platform/startup_state.h)
     startup::Tracker &boot = startup::tracker();
+    std::string stateBefore;   // next cycle P10: the failed start's state file, for the startup report
+    fs::readFile(APP_DATA_DIR "logs/startup.txt", stateBefore, 64 * 1024);
     boot.begin(APP_DATA_DIR "logs/", std::string(APP_VERSION) + "-" + BUILD_CHECKPOINT_ID);
+    // next cycle P10 (§19): the previous start of this build never reached its first screen: a report for the user to
+    // send (console + USB drive), before the failing stage runs again (app/startup_report.h)
+    if (startupreport::wanted(boot.verdict())) {
+        startupreport::run(APP_DATA_DIR, boot, stateBefore,
+                           {std::string(APP_VERSION) + "-" + BUILD_CHECKPOINT_ID, edition::name(),
+                            sysinfo::firmwareVersion(), sysinfo::proConsole(), sysinfo::fileSystemView()},
+                           report::usbRoots());
+    }
 
     // SDL's own messages (Piglet / OpenGL ES module load, pads, audio) go to the log from here on
     SDL_LogSetOutputFunction(sdlLogOutput, nullptr);

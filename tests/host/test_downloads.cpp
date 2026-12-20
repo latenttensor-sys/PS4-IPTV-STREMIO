@@ -1374,6 +1374,8 @@ namespace {
         it.torrent = "magnet:?xt=urn:btih:c9e15763f722f23e98a29decdfae341b98d53056&so=2&tr=udp%3A%2F%2Ft.example.org%3A80";
         it.torrentFile = 2;
         it.torrentName = "Film.2008.1080p.mkv";
+        it.sourceLabel = "1080p \xC2\xB7 H.264";            // §4: the source the viewer picked
+        it.sourceDetail = "Torrentio \xC2\xB7 2.1 GB";
         return it;
     }
 
@@ -1419,6 +1421,8 @@ TEST(downloads_torrent_completes_and_is_remembered) {
     CHECK(again.mgr->get(d.key, back));
     CHECK(back.isTorrent() && back.torrent == d.torrent && back.torrentFile == 2 && back.torrentName == d.torrentName
           && back.state == State::Completed);
+    // §4: the picked source's description stays with the download through a restart
+    CHECK(back.sourceLabel == "1080p \xC2\xB7 H.264" && back.sourceDetail == "Torrentio \xC2\xB7 2.1 GB");
     // deleted: the media, its subtitle files and the torrent's folder
     writeBytes(fs::join(fs::join(h.dir, "movies"), "movie_tt1.tur.srt"), 10);
     writeBytes(fs::join(fs::join(h.dir, "movies"), "movie_tt10.mkv"), 10);   // another download's: kept

@@ -124,6 +124,42 @@ TEST(resume_exact_position_movie_and_episode) {
     CHECK(lib.progressOf(ContentType::Series, "e13")->position == 1500.25);
 }
 
+// FIX1: a Local Media film's position goes to disk every 15 s while it plays (its own small file); next cycle §6.3: a
+// source's movie too (its playing.json; history.json itself still at stop / pause / end / exit)
+TEST(progress_disk_writes_while_playing) {
+    LibraryStore lib("unused");
+    lib.setProfile("p1");
+    for (int localFile = 0; localFile < 2; localFile++) {
+        VodItem m = movieItem("m9");
+        if (localFile) {
+            m.localMedia = true;
+            m.id = "local:0123456789abcdef";
+        }
+        VodProgress p(lib);
+        p.begin(m, true, 0);
+        int memory = 0, disk = 0;
+        double lastDiskAt = 0;
+        for (double t = 0.5; t <= 120; t += 1.0 / 60) {
+            p.observe(t, 6000, true, t);
+            const VodProgress::Due d = p.due(t);
+            if (d == VodProgress::Due::None) continue;
+            CHECK(p.record(t));
+            if (d == VodProgress::Due::Disk) {
+                CHECK(t - lastDiskAt <= VodProgress::DISK_EVERY + 0.05);
+                lastDiskAt = t;
+                disk++;
+            } else {
+                memory++;
+            }
+        }
+        CHECK(disk >= 7 && disk <= 8);         // every 15 s, both kinds
+        CHECK(memory >= 14 && memory <= 17);   // the 5 s updates between them
+        CHECK(p.record(121, 121));             // a final record: written at once, the disk timer restarts
+        CHECK(p.due(130) == VodProgress::Due::Memory);
+        CHECK(p.due(136.5) == VodProgress::Due::Disk);
+    }
+}
+
 TEST(resume_final_position_beats_periodic_sample) {
     LibraryStore lib("unused");
     lib.setProfile("p1");
@@ -768,4 +804,98 @@ TEST(library_concurrent_background_writes_and_snapshots) {
     const HistoryEntry *p = back.progressOf(ContentType::Movie, "m1");
     CHECK(p != nullptr && p->position == 2000);
     CHECK(fileText(fs::join(dir, "history.json")).find("\"m1\"") != std::string::npos);
+}
+
+// §6.3: a source's movie / episode that plays keeps its periodic position in playing.json (written in the background
+// with the small files); a process ended without notice (the PS4's close from the system menu) loses at most the
+// 15 s since. history.json is written at stop as before, and playing.json goes then.
+TEST(progress_playing_entry_survives_an_end_without_notice) {
+    const char *base = std::getenv("PS4IPTV_TEST_TMP");
+    const std::string dir = std::string(base ? base : ".") + "/playing-journal/";
+    CHECK(std::system(("rm -rf '" + dir + "'").c_str()) == 0);
+    fs::ensureDir(dir);
+    {
+        LibraryStore lib(dir);
+        CHECK(lib.load());
+        lib.setProfile("p1");
+        VodItem m = movieItem("m7");
+        VodProgress p(lib);
+        p.begin(m, true, 0);
+        p.observe(100, 6000, true, 1);
+        CHECK(p.record(1, 100));
+        CHECK(lib.save());                      // stopped once: history.json at 100 s, no playing.json
+        CHECK(!fs::exists(dir + LibraryStore::PLAYING_FILE));
+        p.begin(m, true, 2);                    // played again from 100 s
+        p.observe(1400.5, 6000, true, 20);
+        CHECK(p.due(20) == VodProgress::Due::Disk);
+        CHECK(p.record(20));
+        LibraryStore::Snapshot s;
+        CHECK(lib.snapshot(s, true));           // the periodic save: the small files only
+        CHECK(s.writePlaying && !s.writeHistory && !s.writeFavorites);
+        CHECK(s.playing.size() < 1024);
+        CHECK(lib.write(s));
+        CHECK(fs::exists(dir + LibraryStore::PLAYING_FILE));
+        LibraryStore::Snapshot again;
+        CHECK(!lib.snapshot(again, true));      // unchanged: nothing written again
+        // ... and the process ends here, without a stop (no history.json write)
+    }
+    {
+        LibraryStore lib(dir);
+        std::string warning;
+        CHECK(lib.load(&warning));
+        CHECK(warning.find(LibraryStore::PLAYING_FILE) != std::string::npos);
+        lib.setProfile("p1");
+        const HistoryEntry *e = lib.progressOf(ContentType::Movie, "m7");
+        CHECK(e != nullptr && e->position == 1400.5);   // not the 100 s of history.json
+        CHECK(!lib.continueWatching(10).empty() && lib.continueWatching(10)[0]->id == "m7");
+        CHECK(lib.save());                      // history.json now holds it: playing.json goes
+        CHECK(!fs::exists(dir + LibraryStore::PLAYING_FILE));
+    }
+    {
+        LibraryStore lib(dir);
+        CHECK(lib.load());
+        lib.setProfile("p1");
+        CHECK(lib.progressOf(ContentType::Movie, "m7")->position == 1400.5);
+    }
+}
+
+TEST(progress_stale_or_damaged_playing_entry_is_dropped) {
+    const char *base = std::getenv("PS4IPTV_TEST_TMP");
+    const std::string dir = std::string(base ? base : ".") + "/playing-stale/";
+    CHECK(std::system(("rm -rf '" + dir + "'").c_str()) == 0);
+    fs::ensureDir(dir);
+    std::string old;
+    {
+        LibraryStore lib(dir);
+        CHECK(lib.load());
+        lib.setProfile("p1");
+        HistoryEntry h;
+        h.type = ContentType::Movie;
+        h.id = "m8";
+        h.position = 50;
+        h.duration = 6000;
+        lib.updateProgress(h);
+        old = lib.serializePlaying();           // the playing entry at 50 s
+        h.position = 900;
+        lib.updateProgress(h);
+        CHECK(lib.save());                      // history.json at 900 s
+    }
+    CHECK(fs::writeFileAtomic(dir + LibraryStore::PLAYING_FILE, old));   // an older entry left behind
+    {
+        LibraryStore lib(dir);
+        std::string warning;
+        CHECK(lib.load(&warning));
+        CHECK(warning.empty());
+        lib.setProfile("p1");
+        CHECK(lib.progressOf(ContentType::Movie, "m8")->position == 900);   // the older entry never wins
+        CHECK(!fs::exists(dir + LibraryStore::PLAYING_FILE));               // and is gone
+    }
+    CHECK(fs::writeFileAtomic(dir + LibraryStore::PLAYING_FILE, "{\"version\":1,\"profile\":"));   // cut short
+    {
+        LibraryStore lib(dir);
+        CHECK(lib.load());
+        lib.setProfile("p1");
+        CHECK(lib.progressOf(ContentType::Movie, "m8")->position == 900);
+        CHECK(!fs::exists(dir + LibraryStore::PLAYING_FILE));
+    }
 }

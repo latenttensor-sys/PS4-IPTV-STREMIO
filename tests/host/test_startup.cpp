@@ -19,6 +19,7 @@
 #include "../../src/storage/settings_store.h"
 #include "../../src/platform/startup_state.h"
 #include "../../src/platform/system_info.h"
+#include "../../src/platform/platform_caps.h"
 
 using startup::Previous;
 using startup::State;
@@ -394,6 +395,38 @@ TEST(sysinfo_firmware_version_format) {
     CHECK_EQ(sysinfo::formatFirmware(0), std::string(""));
     CHECK_EQ(sysinfo::formatFirmware(0xFF000000u), std::string(""));
     CHECK_EQ(sysinfo::firmwareVersion(), std::string("host"));
+}
+
+// NEXT2 §10: the capability summary says what the gates decide: only a base PS4 on 13.02 gets hardware H.264 and the
+// GPU; a Pro, any other system software (the community's Slim on 12.52) or an unknown version get software, with the
+// reason; multichannel and passthrough audio are never offered as working, on any model
+TEST(platform_capabilities_follow_the_gates) {
+    using platformcaps::State;
+    auto state = [](const platformcaps::Console &c, const char *id) {
+        for (const auto &k: platformcaps::of(c)) {
+            if (std::string(k.id) == id) return k.state;
+        }
+        return State::NotVerified;
+    };
+    const platformcaps::Console base{"13.02", false}, slim1252{"12.52", false}, pro{"13.02", true}, unknown{"unknown", false},
+            newer{"13.52", false};
+    CHECK(state(base, "hw-h264") == State::Available);
+    CHECK(state(base, "gpu") == State::Available);
+    for (const auto &c: {slim1252, pro, unknown, newer}) {
+        CHECK(state(c, "hw-h264") == State::NotTested);
+        CHECK(state(c, "gpu") == State::NotTested);
+    }
+    for (const auto &c: {base, slim1252, pro, unknown}) {
+        CHECK(state(c, "audio-multichannel") == State::NotVerified);
+        CHECK(state(c, "audio-passthrough") == State::NotVerified);
+    }
+    const std::string s = platformcaps::summary(slim1252);
+    CHECK(s.find("hw-h264 not tested here") != std::string::npos);
+    CHECK(s.find("system software 12.52: only 13.02 was tested, software only") != std::string::npos);
+    CHECK(platformcaps::summary(pro).find("PS4 Pro: never tested on a Pro") != std::string::npos);
+    CHECK(platformcaps::summary(unknown).find("version is not known") != std::string::npos);
+    CHECK(platformcaps::summary(base).find("not verified") != std::string::npos);
+    CHECK(platformcaps::summary(base).find("available") != std::string::npos);
 }
 
 // Every file the app reads while it starts (profiles, Stalker sidecar, settings, favorites, history, the download

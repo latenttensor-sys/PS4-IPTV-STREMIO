@@ -35,6 +35,7 @@
 #include "source_types.h"
 #include "../iptv/models.h"
 #include "../iptv/stremio.h"
+#include "../iptv/stremio_catalog_order.h"
 #include "../network/jobs.h"
 
 class StremioService {
@@ -43,13 +44,23 @@ public:
 
     static constexpr const char *CACHE_MOVIES = "stremio_movies";
     static constexpr const char *CACHE_SERIES = "stremio_series";
-    static constexpr size_t MAX_ADDONS = 12;            // add-ons of the collection used together
+    // NEXT4 §8: 40 (was 12, catalog-only add-ons counted too: an account's 13th add-on, e.g. its torrent add-on after
+    // a dozen catalogs, was never asked). NATIVE6: 100, what the account's collection keeps (hub::HubData::MAX_ADDONS):
+    // nothing is left out before what an add-on offers is looked at. A title's sources ask every add-on whose manifest
+    // answers "stream" for its type and id (stremio-core's rule), on the job system's workers; the catalogs are read
+    // from the first MAX_CATALOG_ADDONS add-ons that list catalogs of the type
+    static constexpr size_t MAX_ADDONS = 100;           // add-ons of the collection used together
+    static constexpr size_t MAX_CATALOG_ADDONS = 40;    // NATIVE6: add-ons whose catalogs fill Movies / Series
     static constexpr int MAX_FAILURES = 3;              // unreachable this often: left out for the app session
 
     explicit StremioService(JobSystem &jobs);
 
     // the saved sources (App: the profile store); the Stremio ones form the collection. Unset: an add-on alone.
     void setCollection(std::function<std::vector<iptv::Profile>()> provider) { collectionOf = std::move(provider); }
+
+    // NEXT4 §9: called (main thread) when a title's streams of the Stremio source are asked for: the app checks that
+    // the account's add-ons are fresh enough (App::syncStremio, TitleOpened). The answer never waits for it.
+    void setOnTitleStreams(std::function<void()> f) { onTitleStreams = std::move(f); }
 
     struct Member;
 
@@ -61,6 +72,12 @@ public:
         sourceAddons = std::move(addons);
         libraryOf = std::move(library);
         keepManifest = std::move(manifestRead);
+    }
+
+    // 1.1.0: the Stremio source's board order, hidden catalogs and catalog names (its account's, as Stremio's apps
+    // show them; keyed "<add-on address>|<type>|<catalog id>"). Movies / Series follow it; empty: the add-ons' order
+    void setBoardOrder(std::function<std::map<std::string, stremio_order::Look>(const iptv::Profile &)> f) {
+        boardOf = std::move(f);
     }
 
     // the category id of the library of one type ("movie" / "series")
@@ -105,6 +122,7 @@ public:
             Failed        // unreachable, an error, an unreadable answer
         };
         std::string name;
+        std::string id;            // 1.1.0: the add-on's manifest id ("" when its manifest could not be read)
         State state = State::Asking;
         int streams = 0;           // playable
         int skipped = 0;           // YouTube, external links, Usenet / archives, streams needing other headers
@@ -115,6 +133,20 @@ public:
         std::vector<sources::StreamOption> options;   // every add-on's playable streams, add-ons in collection order
         std::vector<AddonState> addons;               // the add-ons asked (those answering "stream" for the title)
         bool done = false;                            // every add-on answered (the last update)
+        // NATIVE6: what the list was made from (the summary in the log; no address, no add-on name)
+        struct Tally {
+            size_t members = 0;        // add-ons of the collection that could answer (subtitles-only ones apart)
+            size_t notForTitle = 0;    // their manifests answer no "stream" for this type and id
+            size_t failed = 0;         // asked: unreachable, an error, an unreadable answer (or no manifest)
+            size_t nothing = 0;        // asked: answered with nothing playable
+            size_t received = 0;       // streams in the answers
+            size_t rejected = 0;       // of them never playable here: the four reasons below
+            size_t youtube = 0, external = 0, other = 0, headers = 0;
+            size_t overAddonBound = 0; // over MAX_STREAM_OPTIONS of one add-on
+            size_t duplicates = 0;     // an address its add-on listed twice (merged)
+            size_t shared = 0;         // 1.1.0: an address another add-on lists too (each keeps its row)
+            size_t overTotalBound = 0; // over streamchoice::MAX_OPTIONS together
+        } tally;
     };
 
     // asks every add-on answering "stream" for the title at once; onUpdate (main thread) after each answer, the last
@@ -122,7 +154,9 @@ public:
     CancelToken streams(const iptv::Profile &session, bool episode, const std::string &id,
                         std::function<void(const StreamsUpdate &)> onUpdate);
 
-    static constexpr size_t MAX_STREAM_OPTIONS = 60;
+    // NEXT4 §8: one add-on's playable streams kept (was 60: V7's own limit, not the add-on's). A memory bound only;
+    // over it, keepBalanced keeps a share of each resolution and the log names both counts.
+    static constexpr size_t MAX_STREAM_OPTIONS = 1000;
 
     // Asks the stream's server for its first bytes (or its playlist): available, refused or gone, its size, an
     // adaptive stream's variants. One small request, no retries; only on the user's request (the Source menu) or for
@@ -169,6 +203,7 @@ public:
         std::string base;
         stremio::Manifest manifest;
         std::string json;          // the manifest as read
+        std::string fromHub;       // NEXT4 §9: the saved manifest it was made from ("" = read from the add-on)
     };
 
     // one add-on of the collection as the jobs see it
@@ -188,7 +223,7 @@ private:
         std::string manifestUrl;
         std::string metaId;
         std::string videoId;          // the video to ask streams for
-        bool inlineStreams = false;   // the details list that video's streams: no other add-on is asked
+        bool inlineStreams = false;   // the details list that video's streams (NATIVE6: asked beside every add-on)
     };
 
     // manifests read in this app session, shared by the workers
@@ -206,8 +241,9 @@ private:
     static void notePlays(Manifests &m, const Addon &addon, const std::string &type, const std::string &metaId,
                           const stremio::MetaPlay &play);
 
-    static void readOptions(const stremio::Streams &streams, const Addon &addon, const std::string &name,
-                            std::vector<sources::StreamOption> &out);
+    // returns how many of the playable streams were left out over MAX_STREAM_OPTIONS (0 below it)
+    static size_t readOptions(const stremio::Streams &streams, const Addon &addon, const std::string &name,
+                              std::vector<sources::StreamOption> &out);
 
     static void noteFailure(Manifests &m, const std::string &manifestUrl);
 
@@ -233,9 +269,11 @@ private:
 
     JobSystem &jobs;
     std::function<std::vector<iptv::Profile>()> collectionOf;
+    std::function<void()> onTitleStreams;
     std::function<std::vector<Member>(const iptv::Profile &)> sourceAddons;
     std::function<void(std::vector<iptv::Movie> &, std::vector<iptv::Series> &)> libraryOf;
     std::function<void(const std::string &, const std::string &)> keepManifest;
+    std::function<std::map<std::string, stremio_order::Look>(const iptv::Profile &)> boardOf;
     std::shared_ptr<Manifests> manifests = std::make_shared<Manifests>();
 };
 

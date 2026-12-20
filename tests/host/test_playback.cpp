@@ -268,7 +268,8 @@ TEST(settings_stability_and_retry_roundtrip) {
     std::string err;
     CHECK(t.deserialize(text, &err));
     CHECK(t.get().stability == StabilityPreset::Balanced);   // NG15: one fixed buffering, whatever was stored
-    CHECK(!t.get().retryOnStall);
+    CHECK(t.get().retryOnStall);   // NATIVE6: reconnecting on a stall is fixed on (no row, not stored)
+    CHECK(text.find("retryOnStall") == std::string::npos);
     CHECK(t.get().streamFormat == StreamFormat::Hls);
     // a Checkpoint 1 settings.json (no new keys) keeps the new defaults
     CHECK(t.deserialize(R"({"version":1,"streamFormat":"ts","loadImages":false})", &err));

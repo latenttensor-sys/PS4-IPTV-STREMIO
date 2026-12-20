@@ -132,9 +132,11 @@ namespace stremio {
         out.id = v["id"].asString();
         out.name = v["name"].asString(out.id);
         out.version = v["version"].asString();
+        // NATIVE6: 256 entries (was 32: an add-on listing many id prefixes, "tt" after the 32nd, was never asked for a
+        // film or series) and 64 resources (was 16); a memory bound only
         auto strings = [](const json::Value &list, std::vector<std::string> &into) {
             for (const auto &t: list.items()) {
-                if (t.isString() && !t.asString().empty() && into.size() < 32) {
+                if (t.isString() && !t.asString().empty() && into.size() < 256) {
                     into.push_back(t.asString());
                 }
             }
@@ -144,7 +146,7 @@ namespace stremio {
         for (const auto &r: v["resources"].items()) {
             Resource res;
             res.name = r.isString() ? r.asString() : r["name"].asString();
-            if (res.name.empty() || out.resources.size() >= 16) {
+            if (res.name.empty() || out.resources.size() >= 64) {
                 continue;
             }
             if (!r.isString()) {
@@ -506,6 +508,9 @@ namespace stremio {
             e.title = v["title"].asString(v["name"].asString());
             e.image = v["thumbnail"].asString();
             e.plot = v["overview"].asString(v["description"].asString());
+            // NATIVE6: stremio-core's series_info needs both numbers; its release time when readable
+            e.stremioNumbered = v["season"].isNumber() && v["episode"].isNumber();
+            e.released = v["released"].isString() ? v["released"].asString() : "";
             iptv::Season &season = seasons[e.season];
             season.number = e.season;
             season.episodes.push_back(std::move(e));
