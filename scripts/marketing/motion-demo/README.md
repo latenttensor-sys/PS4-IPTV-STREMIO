@@ -59,3 +59,34 @@ All from the Blender Foundation, licensed Creative Commons Attribution 3.0. Cred
   the flowers.
 - Picture Restoration is deliberately gentle. On these encodes it changes 10–25% of pixels, mostly by one or two
   levels, so the difference shows in gradients and dark areas, not across the whole frame.
+
+## 1.1.x showcase (Patreon, GitHub)
+
+The same tools, run on the published 1.1.1 engine (its Motion Smoothing changed after 1.0.0; Picture Restoration
+and the audio chain did not). The work folder is `build/marketing-motion/v111/`, beside the 1.0.0 one.
+
+1. Build the renderer from the 1.1.1 source: run this folder's `build.sh` from a checkout of tag v1.1.1, with
+   `build/marketing-motion/v111` as its output folder. Link `dl-blender` into that folder.
+2. Run `render_shots.sh build/marketing-motion/v111 shots-1.1.txt`.
+   - These shots are fast camera moves, where 24 FPS judders most.
+3. Picture Restoration: encode Sintel 4:16 (4 s) as MPEG-2 at 8 Mbit/s, the `mpeg2` rate of
+   `tests/v7-ng18/make_encodes.sh` (older DVB / IPTV, no deblocking).
+   - Decode it to `v111/restore/m2market.y4m`, then run `v7_motion_render m2market.y4m m2market off 1`.
+   - On 2.5 Mbit/s x264 the change is real but too small to see in a compressed video. On MPEG-2 the blocking at
+     8-pixel edges drops from 2.7 to 1.2 levels in the region shown.
+4. Run `compose_premium_showcase.py build/marketing-motion <out> full` for `V7-Premium-Showcase-1080p60.mp4` (57 s:
+   all four features, with sound). Run it with `motion` instead of `full` for `V7-Premium-Motion-Smoothing-1080p60.mp4`
+   (21 s, Motion Smoothing only).
+   - What the viewer sees:
+     - real time, as a split screen;
+     - half speed, side by side: each refresh is shown twice, and a strip lights up for every new picture;
+     - voice and music meters (the clip's 5.1 channels at the downmix levels of `plan(6)`);
+     - a loudness meter (400 ms).
+   - Every frame is 1001/60000 s apart (MP4 timescale 60000). In the split section the 24 FPS half repeats 60% of
+     refreshes and V7's half repeats none.
+   - The slow motion survives a 30 FPS transcode, so the difference also shows on Patreon and on phones.
+5. Run `../make_premium_graphics_1_1.py build/marketing-motion <out>` for the pictures:
+   - the Motion Smoothing card: ten refreshes, plus the picture's position refresh by refresh;
+   - the Patreon product picture, with the holiday price and with the regular price;
+   - the video poster.
+6. Run `../make_store_logo.py <out>` for the PS4 Homebrew Store cover. It is drawn from the app's brand geometry.

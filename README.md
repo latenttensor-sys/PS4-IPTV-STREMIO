@@ -89,7 +89,7 @@ open-source program, and Premium installs beside Lite with the same sources and 
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/1.0.0/premium-motion-smoothing.png" alt="Motion Smoothing: five 60 Hz refreshes of a 24 FPS film; without it each film frame repeats, with it every refresh shows a new frame"></td>
+    <td width="50%"><img src="docs/screenshots/1.0.0/premium-motion-smoothing.png" alt="Motion Smoothing: ten 60 Hz refreshes of a 24 FPS film; without it the picture jumps and repeats, with it every refresh shows a new picture"></td>
     <td width="50%"><img src="docs/screenshots/1.0.0/premium-picture-restoration.png" alt="Picture Restoration: a low-bitrate stream before and after, at 3x zoom, with measured blocking and banding"></td>
   </tr>
   <tr>
@@ -98,11 +98,14 @@ open-source program, and Premium installs beside Lite with the same sources and 
   </tr>
 </table>
 
-**Demo videos from 1.0.0:** [Motion Smoothing, 24 vs 60 FPS](../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4)
-(1080p60, 47.5 MB) · [Picture & Sound, before and after](../../releases/download/v1.0.0/V7-Premium-Picture-and-Sound-1080p.mp4)
-(1080p, 74 s, 76 MB, with sound). Play them in a video player; a browser may not show all 60 frames a second.
+**Demo videos:** [Premium in one minute](../../releases/download/v1.1.1/V7-Premium-Showcase-1080p60.mp4)
+(1080p60, 57 s, 65.8 MB, with sound) · [Motion Smoothing, 24 vs 60 FPS](../../releases/download/v1.1.1/V7-Premium-Motion-Smoothing-1080p60.mp4)
+(1080p60, 21 s, 21.0 MB). Each shows the difference in real time and at half speed; play them in a video player for
+all 60 frames a second. 1.0.0 demos: [Motion Smoothing](../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4)
+· [Picture & Sound](../../releases/download/v1.0.0/V7-Premium-Picture-and-Sound-1080p.mp4).
 
-<sub>Demos and Premium pictures were made with V7 Player 1.0.0's own video and audio code on a PC, using open films by
+<sub>Demos and Premium pictures were made with V7 Player's own video and audio code (1.1.1 for the Motion Smoothing
+picture and the new videos, 1.0.0 for the rest) on a PC, using open films by
 the Blender Foundation (Sintel, Tears of Steel, Big Buck Bunny; CC BY 3.0). They are not PS4 recordings; the PS4 draws
 the same frames on its graphics processor. Details: [CREDITS.txt](docs/screenshots/1.0.0/CREDITS.txt),
 [motion-demo](scripts/marketing/motion-demo/README.md).</sub>

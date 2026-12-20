@@ -1,0 +1,8 @@
+# V7 Player 1.1.x showcase shots (compose_premium_showcase.py): fast camera moves, where 24 FPS judders most.
+# Render with the renderer built from the 1.1.1 source into <workdir>/v111: render_shots.sh <workdir>/v111 shots-1.1.txt
+# name  file (relative to the workdir)  start(s)  duration(s)
+tos-bridge    dl-blender/ToS-4k-1920.mov                 272.0  6
+sintel-market dl-blender/Sintel.2010.1080p.mkv           256.9  2.2
+tos-scope     dl-blender/ToS-4k-1920.mov                 85.9   5
+bbb-grass     dl-blender/big_buck_bunny_1080p_h264.mov   358.5  5
+bbb-credits   dl-blender/big_buck_bunny_1080p_h264.mov   541    4

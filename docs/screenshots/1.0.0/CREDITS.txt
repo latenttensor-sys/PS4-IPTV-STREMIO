@@ -25,8 +25,10 @@ V7 Player is not affiliated with or endorsed by the Blender Foundation.
 
 The Premium pictures show real results of V7 Player 1.0.0's own code, run on a PC
 (scripts/marketing/motion-demo/README.md); none of them is a PS4 capture.
-- premium-motion-smoothing.png: five consecutive 60 Hz refreshes of Tears of Steel, with Motion Smoothing off (the film
-  frame the screen shows) and on (the frames V7 Player makes). The PS4 draws the same frames on its graphics processor.
+- premium-motion-smoothing.png (remade for 1.1.1 by scripts/marketing/make_premium_graphics_1_1.py, with V7 Player
+  1.1.1's engine): ten consecutive 60 Hz refreshes of Tears of Steel, with Motion Smoothing off (the film frame the
+  screen shows; repeats dimmed) and on (the frames V7 Player makes), and the picture's measured movement refresh by
+  refresh. The PS4 draws the same frames on its graphics processor.
 - premium-picture-restoration.png: Sintel encoded like a crowded IPTV channel (H.264, 2.5 Mbit/s), shown at 3x
   zoom before and after Picture Restoration. The numbers are V7 Player's own picture measurement over 120 frames.
 - premium-dialogue-enhancement.png and premium-night-mode.png: Sintel's 5.1 soundtrack through V7 Player's audio

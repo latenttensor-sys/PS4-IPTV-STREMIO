@@ -1,5 +1,5 @@
 #!/bin/bash
-# render_shots.sh <workdir>: each shot of shots.txt through V7 Player's engine (v7_motion_render), Motion Smoothing
+# render_shots.sh <workdir> [shots file]: each shot of shots.txt (or the file given) through V7 Player's engine (v7_motion_render), Motion Smoothing
 # 60 FPS. Every shot starts PREROLL seconds early, as playback does after a seek; those pictures are cut afterwards.
 # Writes <workdir>/shots/<name>/{on,off}.y4m (the shot only, 60000/1001), on.txt and stats.txt.
 set -euo pipefail
@@ -27,4 +27,4 @@ while read -r name file start dur; do
     awk -v a=$((first + 1)) -v b=$((first + count)) 'NR >= a && NR <= b' "$d/on.txt" > "$d/shot.txt"
     echo "$name: first $first count $count made $(grep -c ' made ' "$d/shot.txt") source $(grep -c ' source ' "$d/shot.txt")" | tee "$d/done"
     rm -f "$d/in.y4m"
-done < "$here/shots.txt"
+done < "${2:-$here/shots.txt}"
