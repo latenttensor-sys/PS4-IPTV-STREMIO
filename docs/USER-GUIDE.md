@@ -112,8 +112,14 @@ console, up to 8 GB). Only play, download and share what you have the right to.
 - Exact resume positions, Continue Watching and Recently Watched
 - Next Episode card with automatic season-to-season playback (*Settings › Playback*)
 - Hardware H.264 decoding; HEVC, VP9, MPEG-2 and interlaced video in software
-- HDR10 / HLG: shown in HDR10 when the TV reports HDR10, otherwise tone-mapped to SDR (automatic, no setting);
-  Display-P3 colours converted. Dolby Vision is not decoded
+- 4K sources are decoded at full resolution and scaled once for 1080p on a base PS4. If a 4K HEVC film skips
+  frames, try the 1080p version. Motion Smoothing and Picture Restoration apply only up to 1080p.
+- V7 requests HDR10 automatically on compatible displays and tone-maps HDR10 and HLG to SDR otherwise.
+  SDR conversion has been tested on PS4. HDR10 output on an HDR TV remains unverified. V7 converts Display P3
+  colours. Choose an HDR10 or SDR alternative if a stream requires Dolby Vision.
+- Dolby Digital Plus (E-AC-3) and Dolby TrueHD 5.1 tracks play in stereo PCM. When a Dolby Digital Plus track
+  includes Atmos, you hear the underlying 5.1 mix in stereo. There is no Atmos height rendering or bitstream
+  passthrough. These playback options are available in both editions.
 - Multiple embedded audio and subtitle tracks; subtitle files from a USB drive; audio delay; subtitle timing in
   0.25 s steps
 - Playback speed with the normal pitch
@@ -209,9 +215,8 @@ Full details: [release notes](releases/v1.1.0.md#supported-configurations).
 
 ## Building from source
 
-Build and verification scripts are in `scripts/`, with PS4 toolchain files in `cmake/`. Each release publishes its
-complete corresponding source next to the package (`V7-Player-1.1.0-source.tar.xz`): this repository, pPlay, the
-source archive of every linked library and the build recipes. Library versions, the security fixes applied to them
+Build and verification scripts are in `scripts/`, with PS4 toolchain files in `cmake/`. The [v1.1.0 project code](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.0) is available on GitHub.
+The separate source bundle with third-party dependencies is pending upload. Library versions, the security fixes applied to them
 and what remains open: [docs/release-1.0.0/DEPENDENCY-SECURITY.md](release-1.0.0/DEPENDENCY-SECURITY.md).
 Step-by-step build instructions for both editions: [BUILDING.md](ng25/BUILDING.md).
 

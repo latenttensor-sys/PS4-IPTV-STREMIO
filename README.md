@@ -19,6 +19,38 @@
 </h3>
 <p align="center">Premium Holiday Launch Price: <strong>$4.99 through December 31, 2026</strong> ($9.99 from January 1, 2027)</p>
 
+## V7 Player 1.1.0 · What changed since 1.0.0
+
+**Play 4K sources from a USB drive, your home network or a stream.** V7 now decodes the full picture and scales it
+once for the display. Both **Lite and Premium** include the new video output, HDR handling and Dolby audio playback.
+
+| What you play | What you get on PS4 |
+|---|---|
+| **4K UHD and cinema 4K** | The base PS4 displays 4K sources at 1080p. A 4K HLG clip at 50 fps passed console testing. Demanding 10-bit HEVC films can still drop frames. |
+| **HDR10 and HLG** | V7 automatically requests HDR10 on compatible TVs. HDR-to-SDR conversion passed on PS4. Dolby Vision video decoding is unsupported. We still need to verify HDR10 output on an HDR TV. |
+| **Dolby Digital Plus and Dolby TrueHD** | V7 mixes multichannel sound to stereo PCM for your TV or headphones. TrueHD 5.1 and two Dolby Digital Plus tracks carrying Atmos passed console tests. |
+| **Dolby Atmos in Dolby Digital Plus** | You hear the underlying 5.1 mix in stereo. V7 does not render height effects or pass an Atmos bitstream to a receiver. |
+
+### Fixes you’ll notice
+
+- **Missing Stremio sources.** V7 now queries up to 100 eligible add-ons. Results appear as they arrive, in your
+  Stremio order. Audio and subtitle preferences no longer hide or reorder streams.
+- **No more guessing which stream will play.** Press **Play** to pick a source the first time. V7 remembers it
+  once playback starts and offers the list again if the source disappears or fails.
+- **Sign-in and sync.** V7 keeps you signed in after a restart and syncs at sign-in and every launch. It also reads
+  catalog order, hidden rows and custom names when your Stremio Premium account supplies them.
+- **Resuming after a long pause.** Fixed a crash when a server closed an idle connection. V7 can reconnect when
+  you press Play again. It also saves your position every 15 seconds.
+- **1080p Motion Smoothing.** V7 now tests each graphics feature instead of relying on a single firmware version. In Premium, a console that passes the
+  checks can use Motion Smoothing above 720p and Picture Restoration up to 1080p. No manual GPU setup is needed.
+- **Automatic decoder recovery.** After three consecutive hardware decoding failures, V7 switches temporarily to
+  software and retries hardware on its own.
+
+You can also play from **SMB 2/3 shares** on a PC or NAS, see how much video has buffered and choose audio and
+subtitle preferences for each source. The interface now supports seven languages.
+
+[Full 1.1.0 release notes](docs/releases/v1.1.0.md) · [Update instructions](#install) · [Compatibility](#compatibility)
+
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/1.0.0/home.jpg" alt="V7 Player Home with Continue Watching"></td>
@@ -30,21 +62,11 @@
   </tr>
 </table>
 
-V7 Player plays live TV, films and series from your own sources on a jailbroken PS4, with an interface built for the
-DualShock 4.
+## Watch your own media
 
-- **All your sources in one app.** Xtream Codes, M3U, Stalker / MAG, Jellyfin / Emby and Stremio side by side;
-  switch between them from Home.
-- **Stremio without typing.** Scan a code with your phone to sign in. Your add-ons, library, progress and catalog
-  order come along, and what you watch on the PS4 syncs back.
-- **Torrents built in.** Torrents from Stremio add-ons play while they download, with no paid service.
-- **Live TV over the picture.** Channel lists and the programme guide open while the channel keeps playing.
-- **Your sources, your order.** Stream lists keep your Stremio order, mark the one recommended for the PS4, and the
-  stream you pick is remembered for next time.
-- **Offline and local.** Download films and episodes, or play files from USB drives, internal storage and network
-  shares on a PC or NAS (SMB 2 / 3).
-- **Wide format support.** Hardware H.264, HEVC 10-bit in software, HDR10 output (or tone-mapped SDR), subtitles with
-  a live style editor, surround mixed to stereo. English, Turkish, German, Spanish, French, Portuguese and Russian.
+Use the DualShock 4 to switch between live TV, films and series. Open the programme guide over a live channel,
+scan a QR code to connect Stremio, stream torrents from your add-ons or download episodes for offline viewing.
+V7 also plays local files, IPTV, Jellyfin and Emby libraries. You can adjust subtitle styling during playback.
 
 > V7 Player is a player only. It provides no channels, subscriptions, add-ons, playlists, accounts or content, and is
 > not affiliated with any provider. You add your own lawful sources.
@@ -55,7 +77,7 @@ DualShock 4.
   <img src="docs/screenshots/1.0.0/lite-vs-premium.png" alt="V7 Player Lite is free; V7 Player Premium is a one-time purchase: Holiday Launch Price 4.99 US dollars through December 31, 2026, 9.99 US dollars from January 1, 2027" width="100%">
 </p>
 
-Lite is free and complete. Premium adds four features: **Motion Smoothing** (24 FPS films at 50 or 60 FPS),
+Lite is free. Premium adds **Motion Smoothing** (50 or 60 fps on compatible sources up to 1080p),
 **Picture Restoration** (less blocking and banding in low-bitrate streams), **Dialogue Enhancement** and
 **Night Mode**. It is a one-time purchase on [Patreon](https://www.patreon.com/V7Player/posts/v7-player-178023646)
 and includes every Premium 1.x update, with no subscription, DRM, account or activation. Both editions are the same
@@ -72,7 +94,7 @@ open-source program, and Premium installs beside Lite with the same sources and 
   </tr>
 </table>
 
-**Demo videos:** [Motion Smoothing, 24 vs 60 FPS](../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4)
+**Demo videos from 1.0.0:** [Motion Smoothing, 24 vs 60 FPS](../../releases/download/v1.0.0/V7-Motion-Smoothing-24-vs-60-1080p60.mp4)
 (1080p60, 47.5 MB) · [Picture & Sound, before and after](../../releases/download/v1.0.0/V7-Premium-Picture-and-Sound-1080p.mp4)
 (1080p, 74 s, 76 MB, with sound). Play them in a video player; a browser may not show all 60 frames a second.
 
@@ -81,7 +103,7 @@ the Blender Foundation (Sintel, Tears of Steel, Big Buck Bunny; CC BY 3.0). They
 the same frames on its graphics processor. Details: [CREDITS.txt](docs/screenshots/1.0.0/CREDITS.txt),
 [motion-demo](scripts/marketing/motion-demo/README.md).</sub>
 
-## Screenshots
+## Screenshots from 1.0.0
 
 <p align="center">
   <img src="docs/screenshots/1.0.0/source_types.jpg" alt="The five source types in Add Source" width="100%">
@@ -119,7 +141,7 @@ You need a PS4 that installs homebrew packages (for example with GoldHEN).
 
 It installs over V7 Player 1.0.0, v0.5.0 and V7 IPTV v0.4.0 and keeps your sources, accounts, settings, history and
 downloads. Premium installs the same way, as a second app, and Premium 1.1.0 installs over Premium 1.0.0. Data
-lives in `/data/PS4IPTV/`; source details stay on the console.
+lives in `/data/PS4IPTV/`. If you use both editions, update both. You may need to sign in to Stremio once after upgrading.
 
 ## Compatibility
 
@@ -152,8 +174,8 @@ Jellyfin / Emby, Stremio, network shares and torrents were tested against local 
 ## License
 
 Lite and Premium are free software under the GNU GPL version 3 ([LICENSE](LICENSE); third-party credits in
-[NOTICE](NOTICE)). Each release publishes its complete source next to the package
-(`V7-Player-1.1.0-source.tar.xz`): this repository, pPlay, every linked library and the build recipes. See
+[NOTICE](NOTICE)). [Project code at v1.1.0](https://github.com/realityofai32-stack/PS4-IPTV-STREMIO/tree/v1.1.0).
+The separate source bundle with third-party dependencies is pending upload. See
 [building](docs/ng25/BUILDING.md), [library security fixes](docs/release-1.0.0/DEPENDENCY-SECURITY.md) and
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
