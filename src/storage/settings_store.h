@@ -143,6 +143,9 @@ struct Settings {
     // none, so every source follows the global settings as before (nothing to set again). An older build reading a
     // file with it ignores it and drops it when it saves.
     std::map<std::string, SourceOverrides> sourceOverrides;
+    // Seerr (Overseerr / Jellyseerr) LAN companion (ADR-003): URL only; login reuses the linked Jellyfin profile.
+    std::string seerrUrl;                    // e.g. "http://192.168.1.224:5055" ("" = disabled)
+    std::string seerrJellyfinProfileId;      // optional when >1 Jellyfin profiles exist ("" = auto-select)
 
     // these settings as one source plays with them: its overrides over the global values ("" = the global settings)
     Settings forSource(const std::string &profileId) const {

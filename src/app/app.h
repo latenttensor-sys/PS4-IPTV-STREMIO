@@ -13,6 +13,7 @@
 #include "crash_guard.h"
 #include "home_nav.h"
 #include "m3u_service.h"
+#include "seerr_service.h"
 #include "source_service.h"
 #include "stremio_account.h"
 #include "stremio_sync_policy.h"
@@ -171,6 +172,9 @@ public:
 
     // NG27-FIX1: the Stremio source's account, add-ons and library (app/stremio_account.h)
     StremioAccount &stremio() { return stremioAccount; }
+
+    // Seerr (Overseerr / Jellyseerr) LAN companion (ADR-003, app/seerr_service.h)
+    SeerrService &seerr() { return seerrService; }
 
     // NEXT4 §9: the one place the Stremio account is asked (app/stremio_sync_policy.h): at most one request at a
     // time (a second caller waits for the same answer), automatic ones paced and backing off after failures. The
@@ -425,6 +429,7 @@ private:
     MediaBrowserService mediaService;
     StremioService stremioService;
     StremioAccount stremioAccount{jobSystem, APP_DATA_DIR};
+    SeerrService seerrService{jobSystem, settingsStore, profileStore};
     stremiosync::State stremioSyncState;
     std::vector<std::function<void(const StremioSyncResult &)>> stremioSyncWaiters;
     CancelToken stremioSyncToken;

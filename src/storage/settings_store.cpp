@@ -214,6 +214,12 @@ std::string SettingsStore::serialize() const {
         sources.set(e.first, std::move(v));
     }
     root.set("sourceSettings", std::move(sources));
+    if (!settings.seerrUrl.empty()) {
+        root.set("seerrUrl", json::Value::makeString(settings.seerrUrl));
+    }
+    if (!settings.seerrJellyfinProfileId.empty()) {
+        root.set("seerrJellyfinProfileId", json::Value::makeString(settings.seerrJellyfinProfileId));
+    }
     return json::write(root);
 }
 
@@ -386,6 +392,8 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
             s.sourceOverrides[e.first] = o;
         }
     }
+    s.seerrUrl = root["seerrUrl"].asString("");
+    s.seerrJellyfinProfileId = root["seerrJellyfinProfileId"].asString("");
     settings = s;
     return true;
 }
