@@ -10,7 +10,7 @@ namespace {
     // (src/joystick/ps4/SDL_sysjoystick.c @ bf797a5, verified for the playback test):
     // 0 cross, 1 circle, 2 square, 3 triangle, 4 options, 6 touchpad, 9 L1, 10 R1,
     // 11 up, 12 down, 13 left, 14 right, 15 L2, 16 R2; 7 L3, 8 R3 (PacBrew/SDL ps4 button_map); axes 0 LX, 1 LY.
-    const int SDL_INDEX[(int) PadButton::Count] = {11, 12, 13, 14, 0, 1, 2, 3, 9, 10, 15, 16, 4, 8};
+    const int SDL_INDEX[(int) PadButton::Count] = {11, 12, 13, 14, 0, 1, 2, 3, 9, 10, 15, 16, 4, 7, 8};
 }
 
 bool isRepeatable(PadButton b) {
@@ -32,7 +32,7 @@ bool isRepeatable(PadButton b) {
 
 const char *buttonName(PadButton b) {
     static const char *names[] = {"Up", "Down", "Left", "Right", "Cross", "Circle", "Square", "Triangle",
-                                  "L1", "R1", "L2", "R2", "Options", "R3"};
+                                  "L1", "R1", "L2", "R2", "Options", "L3", "R3"};
     return (int) b < (int) PadButton::Count ? names[(int) b] : "?";
 }
 

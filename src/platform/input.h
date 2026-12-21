@@ -22,6 +22,7 @@ enum class PadButton {
     L2,
     R2,
     Options,
+    L3,         // the left stick pressed (Library <-> Request (Seerr) toggle)
     R3,         // NG16-FIX1: the right stick pressed (Continue Watching: Details)
     Count
 };
