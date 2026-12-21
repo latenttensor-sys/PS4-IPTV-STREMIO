@@ -10,10 +10,10 @@
 # builds: PS4IPTV_ENGINEERING=OFF (no Validation suite, no test clips, no verbose log lines), V7_SMART_AUDIO=OFF (private
 # until its patent review). Every package is checked by tests/v7-ng25/verify_release.py. <new output directory> must
 # not exist: nothing is ever overwritten or deleted.
-# Usage: scripts/build-v7-release.sh <new output directory> <FFmpeg prefix> [lite|premium|both]
+# Usage: scripts/build-v7-release.sh <new output directory> <FFmpeg prefix> [lite|premium|both|seerr]
 set -euo pipefail
 export LC_ALL=C
-[[ $# == 2 || $# == 3 ]] || { echo "usage: $0 <new output directory> <FFmpeg prefix> [lite|premium|both]" >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo "usage: $0 <new output directory> <FFmpeg prefix> [lite|premium|both|seerr]" >&2; exit 2; }
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 tc="$repo/toolchain"
 which="${3:-both}"
@@ -21,7 +21,8 @@ case "$which" in
     lite) editions=(lite) ;;
     premium) editions=(premium) ;;
     both) editions=(lite premium) ;;
-    *) echo "edition must be lite, premium or both" >&2; exit 2 ;;
+    seerr) editions=(seerr) ;;
+    *) echo "edition must be lite, premium, both or seerr" >&2; exit 2 ;;
 esac
 out="$(realpath -m "$1")"
 ff="$(realpath "$2")"
@@ -44,18 +45,36 @@ printf '%s\n' "$id" > "$out/RELEASE-ID.txt"
 
 mkdir "$out/packages"
 for edition in "${editions[@]}"; do
-    name="$([[ "$edition" == lite ]] && echo Lite || echo Premium)"
-    title_id="$([[ "$edition" == lite ]] && echo IPTV00002 || echo IPTV00003)"
+    case "$edition" in
+        lite)
+            name="Lite"
+            title_id="IPTV00002"
+            cmake_edition="lite"
+            extra_cmake=()
+            ;;
+        premium)
+            name="Premium"
+            title_id="IPTV00003"
+            cmake_edition="premium"
+            extra_cmake=()
+            ;;
+        seerr)
+            name="Seerr"
+            title_id="SRPL00001"
+            cmake_edition="premium"
+            extra_cmake=(-DPS4IPTV_APP_TITLE_ID=SRPL00001 "-DPS4IPTV_APP_PKG_TITLE=V7 Player Seerr" -DPS4IPTV_APP_DATA_DIR=/data/V7SEERR/)
+            ;;
+    esac
     build="$out/$edition"
-    # each edition its own build identity: both keep their data in /data/PS4IPTV/, and the crash guards' records
-    # (Settings::guardBuild) belong to the build that made them
+    # each edition its own build identity: Lite and Premium keep their data in /data/PS4IPTV/, and the crash guards'
+    # records (Settings::guardBuild) belong to the build that made them
     edition_id="$id-$edition"
     "$tc/cmake/bin/cmake" -G Ninja -S "$repo" -B "$build" \
         -DCMAKE_MAKE_PROGRAM="$tc/ninja/ninja" -DCMAKE_TOOLCHAIN_FILE="$repo/cmake/ps4-linux.cmake" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DPS4IPTV_HWDEC=ON -DPS4IPTV_HWDEC_VALIDATED=ON -DPS4IPTV_ENGINEERING=OFF -DPS4IPTV_CONSOLE_TEST=OFF \
-        -DPS4IPTV_TEXT_TEST_AT_START=OFF -DV7_EDITION="$edition" -DPS4IPTV_RELEASE_ID="$edition_id" \
-        -DV7_NATIVE=ON -DV7_SMART_AUDIO=OFF \
+        -DPS4IPTV_TEXT_TEST_AT_START=OFF -DV7_EDITION="$cmake_edition" -DPS4IPTV_RELEASE_ID="$edition_id" \
+        -DV7_NATIVE=ON -DV7_SMART_AUDIO=OFF "${extra_cmake[@]}" \
         -DPS4IPTV_FFMPEG_PREFIX="$ff" -DPS4IPTV_MPV_LIBRARY="$out/libmpv/libmpv.a" > "$out/$edition.log" 2>&1 \
         || { tail -30 "$out/$edition.log"; exit 1; }
     "$tc/cmake/bin/cmake" --build "$build" --parallel "${V7_BUILD_JOBS:-4}" >> "$out/$edition.log" 2>&1 \

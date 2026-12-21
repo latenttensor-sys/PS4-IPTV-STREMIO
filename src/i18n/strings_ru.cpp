@@ -1121,7 +1121,7 @@ namespace i18n {
             {"playlist.https_warning.few", "{0} канала используют адреса потоков HTTPS, которые эта версия не может воспроизвести."},
             {"playlist.https_warning.many", "{0} каналов используют адреса потоков HTTPS, которые эта версия не может воспроизвести."},
             {"playlist.not_saved", "Источник не сохранён."},
-            {"playlist.error.url", "Введите адрес плейлиста, начинающийся с http:// или https://, или файл в /data/PS4IPTV/playlists/."},
+            {"playlist.error.url", "Введите адрес плейлиста, начинающийся с http:// или https://, или файл в {0}."},
             {"playlist.error.user_agent", "User-Agent может содержать только простые символы ASCII (не более 256)."},
             {"m3u.channels.one", "{0} канал"},
             {"m3u.channels.other", "{0} каналов"},

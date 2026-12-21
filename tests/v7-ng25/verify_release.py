@@ -8,9 +8,10 @@ tag and release identity, and the engine's parts (V7's FFmpeg filters and PS4 ha
 1.1.0: the native video path as a release - category "gd" with its memory attribute, the editions' titles and V7
 Player's own data folder (never the native test title VNPL00001 or its folder, no first-start copy), no Smart Audio
 Matching (private), the account's catalog order read (never written).
-Usage: verify_release.py <lite|premium> <release id> <version> <build dir> <pkg> <new output dir>
+Usage: verify_release.py <lite|premium|seerr> <release id> <version> <build dir> <pkg> <new output dir> [--title T] [--title-id ID] [--data-dir D]
 """
 
+import argparse
 import importlib.util
 from pathlib import Path
 import re
@@ -25,17 +26,33 @@ _spec.loader.exec_module(vp)
 require, digest, run = vp.require, vp.digest, vp.run
 
 EDITIONS = {
-    "lite": ("V7 Player Lite", "IPTV00002", "assets/icon0.png"),
-    "premium": ("V7 Player Premium", "IPTV00003", "assets/icon0-premium.png"),
+    "lite": ("V7 Player Lite", "IPTV00002", "assets/icon0.png", "lite", "/data/PS4IPTV/"),
+    "premium": ("V7 Player Premium", "IPTV00003", "assets/icon0-premium.png", "premium", "/data/PS4IPTV/"),
+    "seerr": ("V7 Player Seerr", "SRPL00001", "assets/icon0-premium.png", "premium", "/data/V7SEERR/"),
 }
 
 
 def main():
-    if len(sys.argv) != 7 or sys.argv[1] not in EDITIONS:
-        raise SystemExit(__doc__)
-    edition, release_id, version = sys.argv[1], sys.argv[2], sys.argv[3]
-    build, pkg, out = (Path(p).resolve() for p in sys.argv[4:7])
-    title, title_id, icon = EDITIONS[edition]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("edition", choices=tuple(EDITIONS))
+    parser.add_argument("release_id")
+    parser.add_argument("version")
+    parser.add_argument("build")
+    parser.add_argument("pkg")
+    parser.add_argument("out")
+    parser.add_argument("--title")
+    parser.add_argument("--title-id")
+    parser.add_argument("--data-dir")
+    args = parser.parse_args()
+    edition, release_id, version = args.edition, args.release_id, args.version
+    build, pkg, out = (Path(p).resolve() for p in (args.build, args.pkg, args.out))
+    title, title_id, icon, edition_tag, data_dir = EDITIONS[edition]
+    if args.title is not None:
+        title = args.title
+    if args.title_id is not None:
+        title_id = args.title_id
+    if args.data_dir is not None:
+        data_dir = args.data_dir
     major, minor, patch = (int(x) for x in version.split("."))
     app_ver = "%02d.%d%d" % (major, minor, patch)
     content_id = f"IV0001-{title_id}_00-{title_id}0002000"
@@ -44,7 +61,7 @@ def main():
     work_pkg = out / pkg.name
     shutil.copyfile(pkg, work_pkg)
     require(digest(work_pkg) == digest(pkg), "package copy failed")
-    env = dict(vp.os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+    env = dict(vp.os.environ, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1", DOTNET_ROLL_FORWARD="Major",
                LD_LIBRARY_PATH=str(vp.TOOLS / "openssl-1.1.1/lib"))
     pkg_tool = vp.TOOLS / "host-bin/PkgTool.Core"
 
@@ -93,22 +110,36 @@ def main():
     segments = vp.self_segments(self_bytes, oelf.read_bytes())
     missing = vp.find_missing_data(exe.read_bytes(), segments)
     require(not missing, f"initialized data lost in SELF conversion: {missing}")
-    other = "lite" if edition == "premium" else "premium"
-    require(f"V7-EDITION:{edition}".encode() + b"\0" in self_bytes, "edition tag missing")
+    other = "lite" if edition_tag == "premium" else "premium"
+    require(f"V7-EDITION:{edition_tag}".encode() + b"\0" in self_bytes, "edition tag missing")
     require(f"V7-EDITION:{other}".encode() + b"\0" not in self_bytes, "the other edition's tag is present")
     require(release_id.encode() + b"\0" in self_bytes, "release identity missing from the executable")
+    build_info_h = (build / "generated/build_info.h").read_text(encoding="utf-8", errors="replace")
+    m_hash = re.search(r'#define\s+BUILD_GIT_HASH\s+"([^"]+)"', build_info_h)
+    require(m_hash is not None and m_hash.group(1) != "unknown",
+            f"BUILD_GIT_HASH missing or unknown in build_info.h: {m_hash.group(1) if m_hash else None!r}")
+    git_hash = m_hash.group(1)
+    require(git_hash.encode() + b"\0" in self_bytes, f"BUILD_GIT_HASH {git_hash!r} missing from the executable")
     # NG27: no folder of the build machine in the executable (source paths recorded by __FILE__ are repository-relative)
     require(str(REPO).encode() not in self_bytes and (str(Path.home()) + "/").encode() not in self_bytes,
             "the build machine's folder names are in the executable")
     symbols = run(["nm", "-P", "--defined-only", exe], out / "symbols.txt")
     defined = {parts[0] for line in symbols.splitlines() if len(parts := line.split()) >= 2}
-    # 1.1.0: the native path, in V7 Player's own folder; nothing of the native test title, no Smart Audio Matching
+    # 1.1.0: the native path, in the package's own data folder; nothing of the native test title, no Smart Audio Matching
     require("v7_heap_state" in defined and any(d.startswith("_ZN6native6screen") for d in defined),
             "the native video path is not in the executable")
-    require(b"/data/PS4IPTV/\0" in self_bytes and b"/data/PS4IPTV/playlists/\0" in self_bytes,
-            "V7 Player's data folder is not the executable's")
+    require(data_dir.encode() + b"\0" in self_bytes
+            and (data_dir + "playlists/").encode() + b"\0" in self_bytes
+            and (data_dir + "hwdec").encode() + b"\0" in self_bytes,
+            f"expected data folder {data_dir!r} (and playlists/, hwdec) not found in the executable")
     require(b"V7NATIVE" not in self_bytes and b"VNPL00001" not in self_bytes,
             "the native test title or its folder is in a release package")
+    if edition == "seerr":
+        for forbidden in (b"/data/PS4IPTV/", b"/data/PS4IPTV/\0", b"/data/PS4IPTV/playlists/\0",
+                          b"/data/PS4IPTV/hwdec\0", b"IPTV00002", b"IPTV00003"):
+            require(forbidden not in self_bytes, f"isolation breach: {forbidden!r} found in Seerr executable")
+        for prefix, what in (("_ZN12SeerrService", "SeerrService"), ("_ZN5seerr", "seerr API")):
+            require(any(d.startswith(prefix) for d in defined), f"{what} symbols ({prefix}*) missing from Seerr executable")
     for name, what in (("_ZN6native10firststart", "the test title's first-start copy"),
                        ("_ZN10audiomatch", "Smart Audio Matching"), ("_ZN10smartaudio", "Smart Audio Matching")):
         found = sorted(d for d in defined if d.startswith(name))

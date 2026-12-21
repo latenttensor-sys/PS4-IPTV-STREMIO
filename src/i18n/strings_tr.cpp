@@ -1114,7 +1114,7 @@ namespace i18n {
             {"playlist.https_warning.one", "{0} kanal, bu sürümün oynatamadığı bir HTTPS yayın adresi kullanıyor."},
             {"playlist.https_warning.other", "{0} kanal, bu sürümün oynatamadığı HTTPS yayın adresleri kullanıyor."},
             {"playlist.not_saved", "Kaynak kaydedilmedi."},
-            {"playlist.error.url", "http:// veya https:// ile başlayan bir çalma listesi adresi ya da /data/PS4IPTV/playlists/ içindeki bir dosya girin."},
+            {"playlist.error.url", "http:// veya https:// ile başlayan bir çalma listesi adresi ya da {0} içindeki bir dosya girin."},
             {"playlist.error.user_agent", "User-Agent yalnızca düz ASCII karakterler içerebilir (en fazla 256)."},
             {"m3u.channels.one", "{0} kanal"},
             {"m3u.channels.other", "{0} kanal"},

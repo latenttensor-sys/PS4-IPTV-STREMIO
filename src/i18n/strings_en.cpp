@@ -1110,7 +1110,7 @@ namespace i18n {
             {"playlist.https_warning.one", "{0} channel uses an HTTPS stream address, which this version cannot play."},
             {"playlist.https_warning.other", "{0} channels use HTTPS stream addresses, which this version cannot play."},
             {"playlist.not_saved", "The source was not saved."},
-            {"playlist.error.url", "Enter a playlist address starting with http:// or https://, or a file in /data/PS4IPTV/playlists/."},
+            {"playlist.error.url", "Enter a playlist address starting with http:// or https://, or a file in {0}."},
             {"playlist.error.user_agent", "The User-Agent may only contain plain ASCII characters (at most 256)."},
             {"m3u.channels.one", "{0} channel"},
             {"m3u.channels.other", "{0} channels"},

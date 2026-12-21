@@ -1063,7 +1063,7 @@ namespace i18n {
             {"playlist.https_warning.one", "{0} Sender nutzt eine HTTPS-Stream-Adresse, die diese Version nicht abspielen kann."},
             {"playlist.https_warning.other", "{0} Sender nutzen HTTPS-Stream-Adressen, die diese Version nicht abspielen kann."},
             {"playlist.not_saved", "Die Quelle wurde nicht gespeichert."},
-            {"playlist.error.url", "Gib eine Playlist-Adresse ein, die mit http:// oder https:// beginnt, oder eine Datei in /data/PS4IPTV/playlists/."},
+            {"playlist.error.url", "Gib eine Playlist-Adresse ein, die mit http:// oder https:// beginnt, oder eine Datei in {0}."},
             {"playlist.error.user_agent", "Der User-Agent darf nur einfache ASCII-Zeichen enthalten (höchstens 256)."},
             {"m3u.channels.one", "{0} Sender"},
             {"m3u.channels.other", "{0} Sender"},

@@ -197,7 +197,7 @@ namespace {
             if (!local.empty()) {
                 location = local;
             } else if (!m3u::isHttpUrl(location)) {
-                return tr("playlist.error.url");
+                return tr("playlist.error.url", {m3u::LOCAL_PLAYLIST_DIR});
             }
             std::string ua = url::trim(profile.userAgent);
             if (!validUserAgent(ua)) {
