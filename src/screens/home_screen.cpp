@@ -534,7 +534,7 @@ namespace {
             seerrSignedInLoaded = signedIn;
             seerrToken.cancel();
             seerrToken = app.seerr().discoverTrending(
-                    1, "all", "week",
+                    1, "all", "week",   // i18n-exempt: API params
                     guardedArgs([this, curUrl](bool ok, const seerr::PagedMedia &res, const std::string &) {
                         if (app.settings().get().seerrUrl != curUrl) {
                             return;
