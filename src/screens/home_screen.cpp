@@ -64,7 +64,6 @@ namespace {
     const int RECENT_MAX = 10;
     const int RECENT_LIVE_MAX = 4;
     const int FAVORITES_MAX = 12;
-    const int SEERR_MAX = 12;
     const float HERO_ANCHOR = 0.30f;
 
     enum Zone {
@@ -90,16 +89,14 @@ namespace {
     enum class RailKind {
         Continue,
         Recent,
-        Favorites,
-        SeerrTrending
+        Favorites
     };
 
     enum class ItemKind {
         History,      // Continue Watching / Recently Watched entry
         Channel,      // favorite channel (index into the live catalog)
         Movie,        // favorite movie (index into the movie catalog)
-        Series,       // favorite series
-        Seerr         // trending Seerr item (index into seerrItems)
+        Series        // favorite series
     };
 
     struct RailItem {
@@ -161,7 +158,6 @@ namespace {
             }
             rails.push_back({RailKind::Recent});
             rails.push_back({RailKind::Favorites});
-            rails.push_back({RailKind::SeerrTrending});
             for (size_t i = 0; i < rails.size(); i++) {
                 buildRail(rails[i], L::RAILS_Y + (float) i * L::RAIL_PITCH);
             }
@@ -233,10 +229,6 @@ namespace {
             refresh();
         }
 
-        ~HomeScreen() override {
-            seerrToken.cancel();
-        }
-
         const char *name() const override { return "home"; }
 
         int topSection() const override { return (int) screens::Section::Home; }   // §15: L1 / R1 switch sections here
@@ -270,14 +262,12 @@ namespace {
         }
 
         void onResume() override {
-            maybeLoadSeerr();
             rebuildRows();
             refresh();
             requestImages();
         }
 
         void onEnter() override {
-            maybeLoadSeerr();
             requestImages();
         }
 
@@ -397,6 +387,11 @@ namespace {
                         }
                     }
                     return;
+                case PadButton::L3:
+                    if (!e.repeat) {
+                        app.push(screens::makeSeerrHome(app));
+                    }
+                    return;
                 case PadButton::Circle:
                     if (e.repeat) {
                         return;
@@ -454,8 +449,7 @@ namespace {
         void buildRail(Rail &r, float y) {
             r.y = y;
             const char *key = r.kind == RailKind::Continue ? "home.continue_watching"
-                              : r.kind == RailKind::Recent ? "home.recently_watched"
-                              : r.kind == RailKind::SeerrTrending ? "seerr.home.trending" : "home.favorites";
+                              : r.kind == RailKind::Recent ? "home.recently_watched" : "home.favorites";
             r.heading = ui::label(page, tr(key), theme::HEADING, theme::SAFE_X, y, ui::Weight::SemiBold);
             r.layer = new RectangleShape(FloatRect(theme::SAFE_X, y + L::RAIL_HEADING_H, theme::CONTENT_W, L::CARD_H));
             r.layer->setFillColor(theme::none());
@@ -464,7 +458,7 @@ namespace {
                                 theme::textMuted());
             r.empty->setMaxWidth(theme::CONTENT_W);
             r.empty->setMaxLines(2);
-            if (r.kind == RailKind::Continue || r.kind == RailKind::Recent || r.kind == RailKind::SeerrTrending) {
+            if (r.kind == RailKind::Continue || r.kind == RailKind::Recent) {
                 // a quiet chevron when more items lie off-screen (never accent): on the heading line, its right edge at
                 // the rail's right edge - inside the TV-safe area, never over a card
                 r.more = ui::label(page, "\xE2\x80\xBA", theme::DISPLAY, 0, 0, ui::Weight::Regular, theme::textMuted());
@@ -497,64 +491,6 @@ namespace {
             return homecards::isUpNext(h);
         }
 
-        static std::string seerrStatusText(seerr::MediaStatus st) {
-            switch (st) {
-                case seerr::MediaStatus::Available:
-                    return tr("seerr.status.available");
-                case seerr::MediaStatus::Pending:
-                    return tr("seerr.status.pending");
-                case seerr::MediaStatus::Processing:
-                    return tr("seerr.status.processing");
-                case seerr::MediaStatus::PartiallyAvailable:
-                    return tr("seerr.status.partial");
-                case seerr::MediaStatus::Deleted:
-                    return tr("seerr.status.deleted");
-                default:
-                    return tr("seerr.status.request");
-            }
-        }
-
-        void maybeLoadSeerr() {
-            const bool configured = app.seerr().configured();
-            const bool signedIn = app.seerr().signedIn();
-            const std::string curUrl = configured ? app.settings().get().seerrUrl : "";
-            if (!configured) {
-                seerrToken.cancel();
-                seerrItems.clear();
-                seerrUrlLoaded.clear();
-                seerrRequested = false;
-                seerrSignedInLoaded = false;
-                return;
-            }
-            if (seerrRequested && seerrUrlLoaded == curUrl && (seerrSignedInLoaded || !signedIn)) {
-                return;
-            }
-            seerrUrlLoaded = curUrl;
-            seerrRequested = true;
-            seerrSignedInLoaded = signedIn;
-            seerrToken.cancel();
-            seerrToken = app.seerr().discoverTrending(
-                    1, "all", "week",   // i18n-exempt: API params
-                    guardedArgs([this, curUrl](bool ok, const seerr::PagedMedia &res, const std::string &) {
-                        if (app.settings().get().seerrUrl != curUrl) {
-                            return;
-                        }
-                        seerrItems.clear();
-                        if (ok) {
-                            for (const seerr::MediaItem &m: res.results) {
-                                if ((int) seerrItems.size() >= SEERR_MAX) {
-                                    break;
-                                }
-                                seerrItems.push_back(m);
-                            }
-                        }
-                        rebuildRows();
-                        refresh();
-                        requestImages();
-                        redraw();
-                    }));
-        }
-
         void rebuildRows() {
             vodGen = app.vod().generation();
             libraryGen = app.library().generation();
@@ -581,27 +517,8 @@ namespace {
                     case RailKind::Favorites:
                         collectFavorites(r.items);
                         break;
-                    case RailKind::SeerrTrending:
-                        if (app.seerr().configured()) {
-                            for (size_t i = 0; i < seerrItems.size() && (int) r.items.size() < SEERR_MAX; i++) {
-                                RailItem it;
-                                it.kind = ItemKind::Seerr;
-                                it.index = (int) i;
-                                r.items.push_back(it);
-                            }
-                        }
-                        break;
                 }
                 buildCards(r);
-                if (r.kind == RailKind::SeerrTrending) {
-                    const bool show = !r.items.empty();
-                    r.heading->setVisibility(show ? Visibility::Visible : Visibility::Hidden);
-                    r.layer->setVisibility(show ? Visibility::Visible : Visibility::Hidden);
-                    r.empty->setVisibility(Visibility::Hidden);
-                    if (r.more && !show) {
-                        r.more->setVisibility(Visibility::Hidden);
-                    }
-                }
                 r.index = std::min(r.index, std::max(0, (int) r.items.size() - 1));
                 r.first = std::min(r.first, std::max(0, (int) r.items.size() - L::CARDS_VISIBLE));
             }
@@ -696,14 +613,6 @@ namespace {
                     image = s.cover;
                     return;
                 }
-                case ItemKind::Seerr: {
-                    const seerr::MediaItem &m = seerrItems[(size_t) it.index];
-                    title = m.title;
-                    second = tr(m.type == seerr::MediaType::Tv ? "home.kind_series" : "home.kind_movie");
-                    third = seerrStatusText(m.mediaInfo.status);
-                    image = m.posterPath.empty() ? "" : app.seerr().imageUrl(m.posterPath);
-                    return;
-                }
             }
         }
 
@@ -770,17 +679,13 @@ namespace {
                 r.cards.push_back(c);
                 bindCardImage(r.cards.back(), title);
             }
-            if (r.kind == RailKind::SeerrTrending) {
-                r.empty->setText("");
-            } else {
-                const char *emptyKey = r.kind == RailKind::Continue ? "home.continue_empty"
-                                       : r.kind == RailKind::Recent ? "home.recent_empty" : "home.favorites_empty";
-                // favorites exist but only movies / series whose section was not opened yet: say why they are missing
-                if (r.kind == RailKind::Favorites && r.items.empty() && favoritesTotal > 0) {
-                    emptyKey = "home.favorites_more";
-                }
-                r.empty->setText(r.items.empty() ? tr(emptyKey) : "");
+            const char *emptyKey = r.kind == RailKind::Continue ? "home.continue_empty"
+                                   : r.kind == RailKind::Recent ? "home.recent_empty" : "home.favorites_empty";
+            // favorites exist but only movies / series whose section was not opened yet: say why they are missing
+            if (r.kind == RailKind::Favorites && r.items.empty() && favoritesTotal > 0) {
+                emptyKey = "home.favorites_more";
             }
+            r.empty->setText(r.items.empty() ? tr(emptyKey) : "");
         }
 
         // movies / episodes: the grid poster, whose texture is exactly the card's poster area (1:1); channels: the
@@ -1259,12 +1164,6 @@ namespace {
                     case ItemKind::Series:
                         app.push(screens::makeSeriesDetail(app, app.vod().series().items()[(size_t) it.index]));
                         return;
-                    case ItemKind::Seerr: {
-                        const seerr::MediaItem &m = seerrItems[(size_t) it.index];
-                        app.push(screens::makeSeerrDetail(app, m.id, m.type == seerr::MediaType::Tv, m.title,
-                                                          m.posterPath, (int) m.mediaInfo.status));
-                        return;
-                    }
                 }
             }
         }
@@ -1534,10 +1433,8 @@ namespace {
             bool cw = zone >= RAIL && rails[(size_t) (zone - RAIL)].kind == RailKind::Continue;
             bool recent = zone >= RAIL && rails[(size_t) (zone - RAIL)].kind == RailKind::Recent
                           && !rails[(size_t) (zone - RAIL)].items.empty();
-            bool seerrRail = zone >= RAIL && rails[(size_t) (zone - RAIL)].kind == RailKind::SeerrTrending;
             bool resumeAction = cw || (zone == HERO && hero && heroIndex == 0);
-            h.push_back({A::Confirm, tr(seerrRail ? "seerr.hint.details"
-                                        : resumeAction ? "common.resume" : "common.open")});
+            h.push_back({A::Confirm, tr(resumeAction ? "common.resume" : "common.open")});
             if (cw) {
                 const Rail &r = rails[(size_t) (zone - RAIL)];
                 if (r.index < (int) r.items.size() && r.items[(size_t) r.index].kind == ItemKind::History
@@ -1548,6 +1445,7 @@ namespace {
             } else if (recent) {
                 h.push_back({A::Remove, tr("home.recent_remove")});   // DS4 Square / keyboard Del (input_actions)
             }
+            h.push_back({A::ToggleSeerr, tr("seerr.hint.toggle_mode")});
             h.push_back({A::Tabs, tr("nav.sections")});   // §15: App::switchSection
             h.push_back({A::Search, tr("home.search")});
             h.push_back({A::Options, tr("home.settings")});
@@ -1589,11 +1487,6 @@ namespace {
         std::shared_ptr<c2d::Texture> showcaseTexture;
         images::hero::Showcase showcaseShown;
         std::vector<Rail> rails;
-        std::vector<seerr::MediaItem> seerrItems;
-        CancelToken seerrToken;
-        bool seerrRequested = false;
-        bool seerrSignedInLoaded = false;
-        std::string seerrUrlLoaded;
         size_t favoritesTotal = 0;
         bool imagesDue = false;
         ui::HintBar *hints;

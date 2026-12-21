@@ -220,6 +220,9 @@ namespace screens {
     // Request (Seerr) view paired with Discover, Movies, or Series (keeps Library strictly separated).
     Screen *makeSeerrBrowse(App &app, SeerrBrowseMode mode);
 
+    // Seerr Home screen (Trending Movies + Trending TV).
+    Screen *makeSeerrHome(App &app);
+
     // Dedicated Seerr Detail screen (never mixes Play/Download controls onto unowned items).
     Screen *makeSeerrDetail(App &app, int64_t tmdbId, bool isTv, const std::string &title,
                             const std::string &posterPath = "", int initialStatus = 1);

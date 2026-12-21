@@ -11,13 +11,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <deque>
+#include <map>
 #include <set>
+#include <utility>
 
 #include "common.h"
 #include "../core/format.h"
 #include "../iptv/seerr_api.h"
 #include "../platform/clock.h"
+#include "../storage/seerr_meta_cache.h"
 
 using namespace c2d;
 
@@ -404,6 +409,386 @@ namespace {
         CancelToken discoverToken;
     };
 
+    // ------------------------------------------------------------------ Seerr Home Screen (Trending Movies + TV rails)
+    class SeerrHomeScreen final : public Screen {
+    public:
+        explicit SeerrHomeScreen(App &a) : Screen(a) {
+            ui::background(this);
+            screens::pageNav(this, screens::Section::Home);
+
+            float cx = theme::SAFE_X - ui::Chip::PAD;
+            chipLibrary = new ui::Chip(tr("seerr.tab.library"), cx, 152, 0, 48);
+            chipLibrary->setState(false, false);
+            add(chipLibrary);
+            cx += chipLibrary->width() + 12;
+            chipSeerr = new ui::Chip(tr("seerr.tab.request"), cx, 152, 0, 48);
+            chipSeerr->setState(true, false);
+            add(chipSeerr);
+
+            title = ui::label(this, "", theme::HEADING, theme::SAFE_X, 212, ui::Weight::SemiBold, theme::textStrong());
+            title->setMaxWidth(theme::CONTENT_W);
+            meta = ui::label(this, "", theme::LABEL, theme::SAFE_X, 252, ui::Weight::Regular, theme::textSecondary());
+            meta->setMaxWidth(theme::CONTENT_W);
+
+            const float panelLeft = theme::SAFE_X - PANEL_BLEED;
+            panel = new ui::ClipPanel(FloatRect(panelLeft, PANEL_Y, theme::CONTENT_W + PANEL_BLEED * 2, PANEL_H));
+            add(panel);
+
+            const char *headings[2] = {"seerr.home.trending_movies", "seerr.home.trending_tv"};
+            for (int r = 0; r < 2; r++) {
+                Rail &rail = rails[r];
+                rail.headingKey = headings[r];
+                rail.root = new RectangleShape(FloatRect(0, (float) r * ROW_PITCH, panel->getSize().x, ROW_PITCH));
+                rail.root->setFillColor(theme::none());
+                panel->add(rail.root);
+
+                rail.heading = ui::label(rail.root, tr(rail.headingKey), theme::BODY, PANEL_BLEED, 0,
+                                         ui::Weight::SemiBold, theme::textStrong());
+                rail.heading->setMaxWidth(theme::CONTENT_W);
+
+                for (int s = 0; s < SLOTS; s++) {
+                    auto *cell = new RectangleShape(FloatRect(0, POSTER_TOP, POSTER_W, POSTER_H));
+                    cell->setFillColor(theme::none());
+                    cell->setVisibility(Visibility::Hidden);
+                    rail.root->add(cell);
+
+                    auto *poster = new ui::PosterView(FloatRect(0, 0, POSTER_W, POSTER_H), theme::CAPTION);
+                    poster->setFocusScale(1.04f);
+                    cell->add(poster);
+
+                    auto *pill = new StatusPill(120, 26);
+                    pill->setPosition(POSTER_W - 128, 8);
+                    cell->add(pill);
+
+                    rail.cells.push_back(cell);
+                    rail.posters.push_back(poster);
+                    rail.pills.push_back(pill);
+                }
+            }
+
+            screens::bottomFade(this);
+            empty = new ui::EmptyState(FloatRect(theme::SAFE_X, 320, theme::CONTENT_W, 420));
+            add(empty);
+
+            spinner = new ui::Spinner(40);
+            spinner->setPosition(theme::SAFE_X, 340);
+            add(spinner);
+
+            screens::hintBar(this, {{A::Confirm, tr("seerr.hint.details")},
+                                    {A::Search, tr("seerr.search.title")},
+                                    {A::Options, tr("seerr.heading.discover")},
+                                    {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
+                                    {A::Back, tr("common.back")}});
+
+            reload();
+        }
+
+        ~SeerrHomeScreen() override {
+            moviesToken.cancel();
+            tvToken.cancel();
+        }
+
+        const char *name() const override { return "seerr-home"; }
+
+        int topSection() const override { return (int) screens::Section::Home; }
+
+        int navSection() const override { return (int) screens::Section::Home; }
+
+        bool animating() const override { return loadingMovies || loadingTv || moving(); }
+
+        void onEnter() override { requestImages(); }
+
+        void onResume() override {
+            requestImages();
+            if (needsRefresh && app.seerr().configured() && !loadingMovies && !loadingTv) {
+                needsRefresh = false;
+                reload();
+            }
+        }
+
+        void onPause() override { app.images().want(std::vector<ImageRequest>()); }
+
+        void tick(double now) override {
+            if (imageGen != app.images().generation()) {
+                imageGen = app.images().generation();
+                place();
+                redraw();
+            }
+            if (moving()) {
+                const double dt = lastTick > 0 ? now - lastTick : 0.016;
+                across.step((float) rails[focusRow].first, dt);
+                down.step(focusRow == 0 ? 0.0f : ROW_SCROLL_Y, dt);
+                place();
+                redraw();
+            }
+            lastTick = now;
+            if ((loadingMovies || loadingTv) && spinner->tick(now)) {
+                redraw();
+            }
+        }
+
+        void handleInput(const InputEvent &e) override {
+            if ((e.button == PadButton::Circle || e.button == PadButton::L3) && !e.repeat) {
+                app.pop();
+                return;
+            }
+            if (e.button == PadButton::Square && !e.repeat) {
+                app.push(screens::makeSeerrSearch(app));
+                return;
+            }
+            if ((e.button == PadButton::Options || e.button == PadButton::Triangle) && !e.repeat) {
+                app.push(screens::makeSeerrBrowse(app, screens::SeerrBrowseMode::Discover));
+                return;
+            }
+            if (!app.seerr().configured()) {
+                if (e.button == PadButton::Cross && !e.repeat) {
+                    app.push(screens::makeSeerrSettings(app));
+                }
+                return;
+            }
+
+            if ((e.button == PadButton::Up || e.button == PadButton::Down) && !e.repeat) {
+                const int nextRow = e.button == PadButton::Up ? 0 : 1;
+                if (nextRow != focusRow && !rails[nextRow].items.empty()) {
+                    focusRow = nextRow;
+                    Rail &r = rails[focusRow];
+                    r.focus = std::max(0, std::min(r.focus, (int) r.items.size() - 1));
+                    r.first = scroll::firstVisible(r.focus, r.first, VISIBLE_COLS, (int) r.items.size(), 1);
+                    across.snap((float) r.first);
+                    refresh();
+                }
+                return;
+            }
+
+            Rail &active = rails[focusRow];
+            if (active.items.empty()) {
+                return;
+            }
+            if (e.button == PadButton::Left || e.button == PadButton::Right) {
+                const int delta = e.button == PadButton::Left ? -1 : 1;
+                const int next = std::max(0, std::min((int) active.items.size() - 1, active.focus + delta));
+                if (next != active.focus) {
+                    active.focus = next;
+                    active.first = scroll::firstVisible(active.focus, active.first, VISIBLE_COLS,
+                                                        (int) active.items.size(), 1);
+                    refresh();
+                }
+                return;
+            }
+
+            if (e.button == PadButton::Cross && !e.repeat) {
+                const seerr::MediaItem &it = active.items[(size_t) active.focus];
+                needsRefresh = true;
+                app.push(screens::makeSeerrDetail(app, it.id, it.type == seerr::MediaType::Tv,
+                                                  it.title, it.posterPath, (int) it.mediaInfo.status));
+            }
+        }
+
+    private:
+        static constexpr float POSTER_W = 216.0f;
+        static constexpr float POSTER_H = 324.0f;
+        static constexpr float GAP = 24.0f;
+        static constexpr float POSTER_TOP = 38.0f;
+        static constexpr float ROW_PITCH = 380.0f;
+        static constexpr float ROW_SCROLL_Y = 90.0f;
+        static constexpr float PANEL_Y = 296.0f;
+        static constexpr float PANEL_H = 674.0f;
+        static constexpr float PANEL_BLEED = 16.0f;
+        static constexpr int VISIBLE_COLS = 7;
+        static constexpr int SLOTS = 9;
+
+        struct Rail {
+            const char *headingKey = "";
+            RectangleShape *root = nullptr;
+            ui::Label *heading = nullptr;
+            std::vector<RectangleShape *> cells;
+            std::vector<ui::PosterView *> posters;
+            std::vector<StatusPill *> pills;
+            std::vector<seerr::MediaItem> items;
+            int focus = 0;
+            int first = 0;
+        };
+
+        bool moving() const {
+            return std::abs(across.pos - (float) rails[focusRow].first) > 0.005f
+                   || std::abs(down.pos - (focusRow == 0 ? 0.0f : ROW_SCROLL_Y)) > 0.25f;
+        }
+
+        void reload() {
+            moviesToken.cancel();
+            tvToken.cancel();
+            if (!app.seerr().configured()) {
+                loadingMovies = false;
+                loadingTv = false;
+                spinner->setVisibility(Visibility::Hidden);
+                panel->setVisibility(Visibility::Hidden);
+                empty->set(tr("seerr.unconfigured.title"), tr("seerr.unconfigured.body"));
+                empty->setVisibility(Visibility::Visible);
+                title->setText(tr("seerr.tab.request"));
+                meta->setText("");
+                redraw();
+                return;
+            }
+            empty->setVisibility(Visibility::Hidden);
+            panel->setVisibility(Visibility::Visible);
+            loadingMovies = true;
+            loadingTv = true;
+            spinner->setVisibility(Visibility::Visible);
+
+            moviesToken = app.seerr().discoverTrending(1, "movie", "week",   // i18n-exempt: API enum
+                                                       guardedArgs([this](bool ok, const seerr::PagedMedia &res,
+                                                                          const std::string &err) {
+                loadingMovies = false;
+                if (ok) {
+                    rails[0].items = res.results;
+                    rails[0].focus = 0;
+                    rails[0].first = 0;
+                } else if (rails[0].items.empty()) {
+                    moviesErr = err;
+                }
+                onFetchDone();
+            }));
+
+            tvToken = app.seerr().discoverTrending(1, "tv", "week",   // i18n-exempt: API enum
+                                                   guardedArgs([this](bool ok, const seerr::PagedMedia &res,
+                                                                      const std::string &err) {
+                loadingTv = false;
+                if (ok) {
+                    rails[1].items = res.results;
+                    rails[1].focus = 0;
+                    rails[1].first = 0;
+                } else if (rails[1].items.empty()) {
+                    tvErr = err;
+                }
+                onFetchDone();
+            }));
+        }
+
+        void onFetchDone() {
+            if (!loadingMovies && !loadingTv) {
+                spinner->setVisibility(Visibility::Hidden);
+            }
+            if (rails[focusRow].items.empty() && !rails[1 - focusRow].items.empty()) {
+                focusRow = 1 - focusRow;
+            }
+            const bool any = !rails[0].items.empty() || !rails[1].items.empty();
+            if (!loadingMovies && !loadingTv && !any) {
+                panel->setVisibility(Visibility::Hidden);
+                const std::string &err = !moviesErr.empty() ? moviesErr : tvErr;
+                if (!err.empty()) {
+                    empty->set(tr("seerr.error.title"), err);
+                } else {
+                    empty->set(tr("seerr.empty.title"), tr("seerr.empty.body"));
+                }
+                empty->setVisibility(Visibility::Visible);
+            } else {
+                empty->setVisibility(Visibility::Hidden);
+                panel->setVisibility(Visibility::Visible);
+            }
+            across.snap((float) rails[focusRow].first);
+            down.snap(focusRow == 0 ? 0.0f : ROW_SCROLL_Y);
+            refresh();
+        }
+
+        void refresh() {
+            const Rail &r = rails[focusRow];
+            if (!r.items.empty() && r.focus >= 0 && r.focus < (int) r.items.size()) {
+                const auto &it = r.items[(size_t) r.focus];
+                title->setText(it.title);
+                std::string m = it.year > 0 ? std::to_string(it.year) : "";
+                if (it.rating > 0) {
+                    char buf[32];
+                    std::snprintf(buf, sizeof(buf), "%.1f", it.rating);
+                    m += (m.empty() ? "" : "  ·  ") + std::string("★ ") + buf;
+                }
+                m += (m.empty() ? "" : "  ·  ") + statusLabel(it.mediaInfo.status);
+                meta->setText(m);
+            } else {
+                title->setText(tr("seerr.tab.request"));
+                meta->setText("");
+            }
+            place();
+            requestImages();
+            redraw();
+        }
+
+        void place() {
+            for (int r = 0; r < 2; r++) {
+                Rail &rail = rails[r];
+                const bool current = (r == focusRow);
+                rail.root->setPosition(0, (float) r * ROW_PITCH - down.pos);
+                rail.heading->setColor(current ? theme::textStrong() : theme::textMuted());
+                if (rail.items.empty()) {
+                    for (auto *c: rail.cells) {
+                        c->setVisibility(Visibility::Hidden);
+                    }
+                    continue;
+                }
+                const float pos = current ? across.pos : (float) rail.first;
+                const int start = (int) std::floor(pos);
+                for (int s = 0; s < SLOTS; s++) {
+                    const int idx = start + s;
+                    const bool visible = idx >= 0 && idx < (int) rail.items.size();
+                    rail.cells[s]->setVisibility(visible ? Visibility::Visible : Visibility::Hidden);
+                    if (!visible) {
+                        continue;
+                    }
+                    rail.cells[s]->setPosition(PANEL_BLEED + ((float) idx - pos) * (POSTER_W + GAP), POSTER_TOP);
+                    const auto &it = rail.items[(size_t) idx];
+                    std::shared_ptr<Texture> tex;
+                    Vector2i sz;
+                    if (!it.posterPath.empty()) {
+                        const std::string u = app.seerr().imageUrl(it.posterPath);
+                        if (auto set = app.images().get(ImageKind::Poster, u)) {
+                            tex = set->at(0).texture;
+                            sz = set->at(0).size;
+                        }
+                    }
+                    rail.posters[s]->set(it.title, tex, sz);
+                    rail.posters[s]->setDimmed(!current);
+                    rail.posters[s]->setFocused(current && idx == rail.focus);
+                    rail.pills[s]->setStatus(it.mediaInfo.status);
+                }
+            }
+        }
+
+        void requestImages() {
+            std::vector<ImageRequest> reqs;
+            for (int r = 0; r < 2; r++) {
+                const Rail &rail = rails[r];
+                const int end = std::min((int) rail.items.size(), rail.first + SLOTS);
+                for (int i = std::max(0, rail.first - 1); i < end; i++) {
+                    const auto &it = rail.items[(size_t) i];
+                    if (!it.posterPath.empty()) {
+                        reqs.push_back({ImageKind::Poster, app.seerr().imageUrl(it.posterPath)});
+                    }
+                }
+            }
+            app.images().want(reqs);
+        }
+
+        ui::Chip *chipLibrary = nullptr;
+        ui::Chip *chipSeerr = nullptr;
+        ui::Label *title = nullptr;
+        ui::Label *meta = nullptr;
+        ui::ClipPanel *panel = nullptr;
+        ui::EmptyState *empty = nullptr;
+        ui::Spinner *spinner = nullptr;
+        Rail rails[2];
+        int focusRow = 0;
+        scroll::Smooth across;
+        scroll::Smooth down;
+        double lastTick = 0.0;
+        bool loadingMovies = false;
+        bool loadingTv = false;
+        bool needsRefresh = false;
+        std::string moviesErr;
+        std::string tvErr;
+        unsigned imageGen = 0;
+        CancelToken moviesToken;
+        CancelToken tvToken;
+    };
+
     // ------------------------------------------------------------------ Seerr Browse / Discover / Filter Screen
     class SeerrBrowseScreen final : public Screen {
     public:
@@ -423,9 +808,6 @@ namespace {
             chipSeerr = new ui::Chip(tr("seerr.tab.request"), x, 152, 0, 48);
             chipSeerr->setState(true, false);
             add(chipSeerr);
-            chipRequests = new ui::Chip(tr("seerr.requests.short"), 0, 152, 0, 48);
-            chipRequests->setState(false, false);
-            add(chipRequests);
             chipFilter = new ui::Chip(tr("seerr.filter.button"), 0, 152, 0, 48);
             chipFilter->setState(false, false);
             add(chipFilter);
@@ -456,7 +838,6 @@ namespace {
             screens::bottomFade(this);
             screens::hintBar(this, {{A::Confirm, tr("seerr.hint.details")},
                                     {A::Options, tr("seerr.hint.filter")},
-                                    {A::NextEpisode, tr("seerr.requests.short")},
                                     {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
                                     {A::Page, tr("seerr.hint.page")},
                                     {A::Back, tr("common.back")}});
@@ -474,6 +855,14 @@ namespace {
         }
 
         const char *name() const override { return "seerr-browse"; }
+
+        int topSection() const override {
+            return (int) (mode == screens::SeerrBrowseMode::Movies ? screens::Section::Movies
+                        : mode == screens::SeerrBrowseMode::Series ? screens::Section::Series
+                        : screens::Section::Discover);
+        }
+
+        int navSection() const override { return topSection(); }
 
         bool animating() const override { return loading || pendingPage > 0; }
 
@@ -531,10 +920,6 @@ namespace {
                 }
                 return;
             }
-            if (e.button == PadButton::R1 && !e.repeat) {
-                app.push(screens::makeSeerrRequests(app));
-                return;
-            }
             if ((e.button == PadButton::Triangle || e.button == PadButton::Options) && !e.repeat) {
                 openFilterMenu();
                 return;
@@ -552,6 +937,10 @@ namespace {
             int dx = e.button == PadButton::Left ? -1 : e.button == PadButton::Right ? 1 : 0;
             int dy = e.button == PadButton::Up ? -1 : e.button == PadButton::Down ? 1 : 0;
             if ((dx != 0 || dy != 0) && grid->navigate(dx, dy)) {
+                if (!loading && data.page < std::min(data.totalPages, 500)
+                    && grid->selected() >= (int) data.results.size() - 7) {
+                    loadPage(data.page + 1, true);
+                }
                 refreshHeader();
                 requestImages();
                 redraw();
@@ -573,6 +962,7 @@ namespace {
             RectangleShape *root = nullptr;
             ui::PosterView *poster = nullptr;
             StatusPill *pill = nullptr;
+            StatusPill *typeBadge = nullptr;
         };
 
         struct Adapter final : ui::GridView::Adapter {
@@ -586,6 +976,10 @@ namespace {
                 t.root->setFillColor(theme::none());
                 t.poster = new ui::PosterView(FloatRect(0, 0, w, h), theme::CAPTION);
                 t.root->add(t.poster);
+                t.typeBadge = new StatusPill(64, 24);
+                t.typeBadge->setPosition(8, 8);
+                t.typeBadge->setVisibility(Visibility::Hidden);
+                t.root->add(t.typeBadge);
                 t.pill = new StatusPill(120, 26);
                 t.pill->setPosition(w - 128, 8);
                 t.root->add(t.pill);
@@ -611,6 +1005,14 @@ namespace {
                     t.poster->set(it.title, tex, sz);
                     t.poster->setFocused(focused);
                     t.pill->setStatus(it.mediaInfo.status);
+                    if (screen->mode == screens::SeerrBrowseMode::Discover) {
+                        t.typeBadge->setVisibility(Visibility::Visible);
+                        t.typeBadge->setTextRaw(it.type == seerr::MediaType::Tv ? tr("seerr.badge.tv")
+                                                                                : tr("seerr.badge.movie"),
+                                                theme::surfaceElevated(), theme::textPrimary());
+                    } else {
+                        t.typeBadge->setVisibility(Visibility::Hidden);
+                    }
                 }
             }
 
@@ -632,7 +1034,7 @@ namespace {
             }));
         }
 
-        void loadPage(int page) {
+        void loadPage(int page, bool append = false) {
             page = std::max(1, std::min(page, 500));
             if (loading && page == loadingPage) {
                 return;
@@ -640,6 +1042,7 @@ namespace {
             pendingPage = 0;
             if (!app.seerr().configured()) {
                 loading = false;
+                loadingMore = false;
                 loadingPage = 0;
                 spinner->setVisibility(Visibility::Hidden);
                 grid->setVisibility(Visibility::Hidden);
@@ -650,22 +1053,50 @@ namespace {
                 return;
             }
             loading = true;
+            loadingMore = append;
             loadingPage = page;
-            empty->setVisibility(Visibility::Hidden);
-            spinner->setVisibility(Visibility::Visible);
+            if (!append) {
+                empty->setVisibility(Visibility::Hidden);
+                spinner->setVisibility(Visibility::Visible);
+            } else {
+                refreshHeader();
+                redraw();
+            }
             filter.page = page;
-            auto cb = guardedArgs([this](bool ok, const seerr::PagedMedia &res, const std::string &err) {
+            auto cb = guardedArgs([this, append](bool ok, const seerr::PagedMedia &res, const std::string &err) {
                 loading = false;
+                loadingMore = false;
                 loadingPage = 0;
                 spinner->setVisibility(Visibility::Hidden);
                 if (!ok) {
+                    if (append) {
+                        refreshHeader();
+                        redraw();
+                        return;
+                    }
                     grid->setVisibility(Visibility::Hidden);
                     empty->set(tr("seerr.error.title"), err);
                     empty->setVisibility(Visibility::Visible);
                     redraw();
                     return;
                 }
-                data = res;
+                if (append) {
+                    std::set<std::pair<int, int64_t>> seen;
+                    for (const auto &existing: data.results) {
+                        seen.insert({(int) existing.type, existing.id});
+                    }
+                    for (const auto &item: res.results) {
+                        if (seen.insert({(int) item.type, item.id}).second) {
+                            data.results.push_back(item);
+                        }
+                    }
+                    data.page = res.page;
+                    data.totalPages = res.totalPages;
+                    data.totalResults = res.totalResults;
+                } else {
+                    data = res;
+                    grid->setSelected(0);
+                }
                 grid->setVisibility(data.results.empty() ? Visibility::Hidden : Visibility::Visible);
                 if (data.results.empty()) {
                     empty->set(tr("seerr.empty.title"), tr("seerr.empty.body"));
@@ -757,8 +1188,6 @@ namespace {
             chipSort->setPosition(rx, 152);
             rx -= 12 + chipFilter->width();
             chipFilter->setPosition(rx, 152);
-            rx -= 12 + chipRequests->width();
-            chipRequests->setPosition(rx, 152);
         }
 
         void refreshHeader() {
@@ -782,8 +1211,12 @@ namespace {
             }
             const int shownPage = pendingPage > 0 ? pendingPage : data.page;
             const int shownTotal = std::max(1, std::min(data.totalPages, 500));
-            pageLabel->setText(data.totalPages > 0 ? std::to_string(shownPage) + " / " + std::to_string(shownTotal)
-                                                   : "");
+            if (loadingMore) {
+                pageLabel->setText(tr("seerr.browse.loading_more"));
+            } else {
+                pageLabel->setText(data.totalPages > 0 ? std::to_string(shownPage) + " / " + std::to_string(shownTotal)
+                                                       : "");
+            }
             chipSort->setText(filter.sortBy == "vote_average.desc" ? tr("seerr.filter.sort_rating")
                               : filter.sortBy.find("date") != std::string::npos ? tr("seerr.filter.sort_newest")   // i18n-exempt: API key
                               : mode == screens::SeerrBrowseMode::Discover ? tr("seerr.sort.trending")
@@ -808,7 +1241,6 @@ namespace {
         Adapter adapter{this};
         ui::Chip *chipLibrary = nullptr;
         ui::Chip *chipSeerr = nullptr;
-        ui::Chip *chipRequests = nullptr;
         ui::Chip *chipFilter = nullptr;
         ui::Chip *chipSort = nullptr;
         ui::Label *title = nullptr;
@@ -818,6 +1250,7 @@ namespace {
         ui::EmptyState *empty = nullptr;
         ui::Spinner *spinner = nullptr;
         bool loading = false;
+        bool loadingMore = false;
         bool needsRefresh = false;
         int loadingPage = 0;
         int pendingPage = 0;
@@ -1304,101 +1737,191 @@ namespace {
     public:
         explicit SeerrRequestsScreen(App &a) : Screen(a) {
             ui::background(this);
-            screens::header(this, tr("seerr.requests.title"), tr("seerr.requests.subtitle"), screens::Section::Settings);
+            screens::breadcrumb(this, screens::Section::Settings);
 
-            list = new ui::ListView(FloatRect(theme::SAFE_X, 224, theme::CONTENT_W, 712), 92, 6, &adapter);
-            add(list);
+            cachePath = std::string(APP_DATA_DIR) + "cache/seerr_meta.json";   // i18n-exempt: cache path
+            metaCache.load(cachePath);
 
-            empty = new ui::EmptyState(FloatRect(theme::SAFE_X, 300, theme::CONTENT_W, 400));
+            float cx = theme::SAFE_X - ui::Chip::PAD;
+            const char *chipKeys[3] = {"seerr.requests.all", "seerr.requests.movies", "seerr.requests.tv"};
+            for (int i = 0; i < 3; i++) {
+                filterChips[i] = new ui::Chip(tr(chipKeys[i]), cx, 152, 0, 48);
+                filterChips[i]->setState(i == 0, false);
+                add(filterChips[i]);
+                cx += filterChips[i]->width() + 12;
+            }
+
+            headingLabel = ui::label(this, tr("seerr.requests.title"), theme::LABEL, 0, 162, ui::Weight::SemiBold,
+                                     theme::textSecondary());
+            headingLabel->setAlign(ui::Align::Right, layout::SAFE_RIGHT);
+            headingLabel->setMaxWidth(420);
+
+            title = ui::label(this, "", theme::HEADING, theme::SAFE_X, 214, ui::Weight::SemiBold, theme::textStrong());
+            title->setMaxWidth(theme::CONTENT_W - 220);
+            meta = ui::label(this, "", theme::LABEL, theme::SAFE_X, 258, ui::Weight::Regular, theme::textSecondary());
+            meta->setMaxWidth(theme::CONTENT_W - 220);
+
+            countLabel = ui::label(this, "", theme::LABEL, 0, 224, ui::Weight::Regular, theme::textMuted());
+            countLabel->setAlign(ui::Align::Right, layout::SAFE_RIGHT);
+            countLabel->setMaxWidth(240);
+
+            grid = new ui::GridView(FloatRect(theme::SAFE_X, 304, theme::CONTENT_W, 648), 198, 297, 7, 2, &adapter, 1);
+            add(grid);
+
+            empty = new ui::EmptyState(FloatRect(theme::SAFE_X, 320, theme::CONTENT_W, 420));
             add(empty);
 
-            screens::hintBar(this, {{A::Confirm, tr("seerr.requests.actions")}, {A::Back, tr("common.back")}});
+            spinner = new ui::Spinner(40);
+            spinner->setPosition(theme::SAFE_X, 340);
+            add(spinner);
+
+            screens::bottomFade(this);
+            screens::hintBar(this, {{A::Confirm, tr("seerr.requests.actions")},
+                                    {A::Page, tr("seerr.requests.filter_hint")},
+                                    {A::Back, tr("common.back")}});
             reload();
         }
 
-        ~SeerrRequestsScreen() override { token.cancel(); }
+        ~SeerrRequestsScreen() override {
+            token.cancel();
+            cancelHydration();
+        }
 
         const char *name() const override { return "seerr-requests"; }
+
+        bool animating() const override { return loading; }
+
+        void onEnter() override { requestImages(); }
+
+        void onResume() override { requestImages(); }
+
+        void onPause() override { app.images().want(std::vector<ImageRequest>()); }
+
+        void tick(double now) override {
+            if (imageGen != app.images().generation()) {
+                imageGen = app.images().generation();
+                grid->reload();
+                redraw();
+            }
+            if (loading && spinner->tick(now)) {
+                redraw();
+            }
+        }
 
         void handleInput(const InputEvent &e) override {
             if (e.button == PadButton::Circle && !e.repeat) {
                 app.pop();
                 return;
             }
-            if (data.results.empty()) return;
-            if ((e.button == PadButton::Up || e.button == PadButton::Down)
-                && list->moveSelection(e.button == PadButton::Up ? -1 : 1)) {
+            if ((e.button == PadButton::L2 || e.button == PadButton::R2) && !e.repeat) {
+                const int delta = e.button == PadButton::L2 ? 2 : 1;
+                filterMode = (filterMode + delta) % 3;
+                for (int i = 0; i < 3; i++) {
+                    filterChips[i]->setState(i == filterMode, false);
+                }
+                applyFilter();
+                return;
+            }
+            if (filtered.empty()) {
+                if (e.button == PadButton::Cross && !e.repeat && !app.seerr().configured()) {
+                    app.push(screens::makeSeerrSettings(app));
+                }
+                return;
+            }
+            int dx = e.button == PadButton::Left ? -1 : e.button == PadButton::Right ? 1 : 0;
+            int dy = e.button == PadButton::Up ? -1 : e.button == PadButton::Down ? 1 : 0;
+            if ((dx != 0 || dy != 0) && grid->navigate(dx, dy)) {
+                refreshHeader();
+                requestImages();
                 redraw();
                 return;
             }
             if (e.button == PadButton::Cross && !e.repeat) {
-                const int idx = list->selected();
-                if (idx >= 0 && idx < (int) data.results.size()) {
-                    openActions(data.results[(size_t) idx]);
+                const int idx = grid->selected();
+                if (idx >= 0 && idx < (int) filtered.size()) {
+                    openActions(data.results[(size_t) filtered[(size_t) idx]]);
                 }
             }
         }
 
     private:
-        struct Row {
-            ui::RowFrame *bg = nullptr;
-            ui::Label *title = nullptr;
-            ui::Label *meta = nullptr;
+        struct Tile {
+            RectangleShape *root = nullptr;
+            ui::PosterView *poster = nullptr;
             StatusPill *pill = nullptr;
         };
 
-        struct Adapter final : ui::ListView::Adapter {
+        struct Adapter final : ui::GridView::Adapter {
             explicit Adapter(SeerrRequestsScreen *s) : screen(s) {}
 
-            int count() override { return (int) screen->data.results.size(); }
+            int count() override { return (int) screen->filtered.size(); }
 
-            C2DObject *createRow(float w, float h) override {
-                Row r;
-                r.bg = new ui::RowFrame(w, h, 0);
-                r.title = ui::label(r.bg, "", theme::BODY, 24, 16, ui::Weight::SemiBold, theme::textStrong());
-                r.title->setMaxWidth(w - 220);
-                r.meta = ui::label(r.bg, "", theme::CAPTION, 24, 52, ui::Weight::Regular, theme::textSecondary());
-                r.meta->setMaxWidth(w - 220);
-                r.pill = new StatusPill(150, 32);
-                r.pill->setPosition(w - 178, 30);
-                r.bg->add(r.pill);
-                rows.push_back(r);
-                return r.bg;
+            C2DObject *createCell(float w, float h) override {
+                Tile t;
+                t.root = new RectangleShape(FloatRect(0, 0, w, h));
+                t.root->setFillColor(theme::none());
+                t.poster = new ui::PosterView(FloatRect(0, 0, w, h), theme::CAPTION);
+                t.root->add(t.poster);
+                t.pill = new StatusPill(120, 26);
+                t.pill->setPosition(w - 128, 8);
+                t.root->add(t.pill);
+                tiles.push_back(t);
+                return t.root;
             }
 
-            void bindRow(C2DObject *obj, int index, bool selected, bool focused) override {
-                for (auto &r: rows) {
-                    if (r.bg != obj) continue;
-                    const auto &req = screen->data.results[(size_t) index];
-                    r.bg->setState(focused, selected);
-                    std::string kind = req.type == seerr::MediaType::Tv ? tr("home.kind_series") : tr("home.kind_movie");
-                    r.title->setText("#" + std::to_string(req.id) + "  ·  "
-                                     + tr("seerr.requests.tmdb", {kind, std::to_string(req.media.tmdbId)}));
-                    r.meta->setText(req.requestedByName + (req.createdAt.empty() ? "" : "  ·  " + req.createdAt.substr(0, 10)));
-                    r.pill->setStatus(req.media.status);
+            void bindCell(C2DObject *obj, int index, bool focused) override {
+                for (auto &t: tiles) {
+                    if (t.root != obj) {
+                        continue;
+                    }
+                    const auto &req = screen->data.results[(size_t) screen->filtered[(size_t) index]];
+                    const bool isTv = req.type == seerr::MediaType::Tv;
+                    const seerr::CachedMeta *cm = screen->metaCache.find(isTv, req.media.tmdbId);
+                    const std::string displayTitle = (cm && !cm->title.empty())
+                                                     ? cm->title
+                                                     : screen->fallbackTitle(req);
+                    std::shared_ptr<Texture> tex;
+                    Vector2i sz;
+                    if (cm && !cm->posterPath.empty()) {
+                        const std::string u = screen->app.seerr().imageUrl(cm->posterPath);
+                        if (auto set = screen->app.images().get(ImageKind::Poster, u)) {
+                            tex = set->at(0).texture;
+                            sz = set->at(0).size;
+                        }
+                    }
+                    t.poster->set(displayTitle, tex, sz);
+                    t.poster->setFocused(focused);
+                    t.pill->setStatus(req.media.status);
                 }
             }
 
             SeerrRequestsScreen *screen;
-            std::vector<Row> rows;
+            std::vector<Tile> tiles;
         };
 
+        std::string fallbackTitle(const seerr::MediaRequest &req) const {
+            const std::string kind = req.type == seerr::MediaType::Tv ? tr("home.kind_series") : tr("home.kind_movie");
+            return tr("seerr.requests.tmdb", {kind, std::to_string(req.media.tmdbId)});
+        }
+
         void openActions(const seerr::MediaRequest &req) {
+            const bool isTv = req.type == seerr::MediaType::Tv;
+            const seerr::CachedMeta *cm = metaCache.find(isTv, req.media.tmdbId);
+            const std::string displayTitle = (cm && !cm->title.empty()) ? cm->title : fallbackTitle(req);
+            const std::string posterPath = cm ? cm->posterPath : "";
+
             std::vector<std::string> opts = {
                     tr("seerr.requests.open_detail"),
                     tr("seerr.requests.approve"),
                     tr("seerr.requests.decline"),
                     tr("seerr.requests.delete")
             };
-            app.push(screens::makeMenu(app, "#" + std::to_string(req.id), opts, -1,
-                                       whileAlive([this, req](int c) {
+            app.push(screens::makeMenu(app, "#" + std::to_string(req.id) + " · " + displayTitle, opts, -1,
+                                       whileAlive([this, req, isTv, displayTitle, posterPath](int c) {
                                            if (c == 0) {
-                                               std::string kind = req.type == seerr::MediaType::Tv
-                                                                  ? tr("home.kind_series") : tr("home.kind_movie");
-                                               app.push(screens::makeSeerrDetail(app, req.media.tmdbId,
-                                                                                 req.type == seerr::MediaType::Tv,
-                                                                                 tr("seerr.requests.tmdb", {kind, std::to_string(req.media.tmdbId)}),
-                                                                                 "", (int) req.media.status));
+                                               app.push(screens::makeSeerrDetail(app, req.media.tmdbId, isTv,
+                                                                                 displayTitle, posterPath,
+                                                                                 (int) req.media.status));
                                            } else if (c == 1 || c == 2) {
                                                token.cancel();
                                                token = app.seerr().decideRequest(
@@ -1423,39 +1946,197 @@ namespace {
         }
 
         void reload() {
+            cancelHydration();
             if (!app.seerr().configured()) {
-                list->setVisibility(Visibility::Hidden);
+                loading = false;
+                spinner->setVisibility(Visibility::Hidden);
+                grid->setVisibility(Visibility::Hidden);
                 empty->set(tr("seerr.unconfigured.title"), tr("seerr.unconfigured.body"));
                 empty->setVisibility(Visibility::Visible);
+                refreshHeader();
+                redraw();
                 return;
             }
+            loading = true;
             empty->setVisibility(Visibility::Hidden);
+            spinner->setVisibility(Visibility::Visible);
             token.cancel();
             token = app.seerr().listRequests(50, 0, "all",   // i18n-exempt: API filter
                                              guardedArgs([this](bool ok, const seerr::RequestPage &res,
                                                                 const std::string &err) {
+                loading = false;
+                spinner->setVisibility(Visibility::Hidden);
                 if (!ok) {
-                    list->setVisibility(Visibility::Hidden);
+                    grid->setVisibility(Visibility::Hidden);
                     empty->set(tr("seerr.error.title"), err);
                     empty->setVisibility(Visibility::Visible);
+                    refreshHeader();
                     redraw();
                     return;
                 }
                 data = res;
-                list->setVisibility(data.results.empty() ? Visibility::Hidden : Visibility::Visible);
-                list->reload();
-                if (data.results.empty()) {
-                    empty->set(tr("seerr.requests.empty"), tr("seerr.empty.body"));
-                    empty->setVisibility(Visibility::Visible);
-                }
-                redraw();
+                queueMissingHydration();
+                applyFilter();
             }));
         }
 
+        void applyFilter() {
+            filtered.clear();
+            for (int i = 0; i < (int) data.results.size(); i++) {
+                const auto &req = data.results[(size_t) i];
+                if (filterMode == 1 && req.type != seerr::MediaType::Movie) continue;
+                if (filterMode == 2 && req.type != seerr::MediaType::Tv) continue;
+                filtered.push_back(i);
+            }
+            grid->setSelected(0);
+            grid->setVisibility(filtered.empty() ? Visibility::Hidden : Visibility::Visible);
+            if (filtered.empty() && app.seerr().configured()) {
+                empty->set(tr("seerr.requests.empty"), tr("seerr.empty.body"));
+                empty->setVisibility(Visibility::Visible);
+            } else if (!filtered.empty()) {
+                empty->setVisibility(Visibility::Hidden);
+            }
+            grid->reload();
+            refreshHeader();
+            requestImages();
+            redraw();
+        }
+
+        void refreshHeader() {
+            const int idx = grid->selected();
+            if (!filtered.empty() && idx >= 0 && idx < (int) filtered.size()) {
+                const auto &req = data.results[(size_t) filtered[(size_t) idx]];
+                const bool isTv = req.type == seerr::MediaType::Tv;
+                const seerr::CachedMeta *cm = metaCache.find(isTv, req.media.tmdbId);
+                std::string t = (cm && !cm->title.empty()) ? cm->title : fallbackTitle(req);
+                if (cm && cm->year > 0) {
+                    t += " (" + std::to_string(cm->year) + ")";
+                }
+                title->setText(t);
+
+                std::string m = "#" + std::to_string(req.id);
+                if (!req.requestedByName.empty()) {
+                    m += "  ·  " + req.requestedByName;
+                }
+                if (!req.createdAt.empty()) {
+                    m += "  ·  " + req.createdAt.substr(0, 10);
+                }
+                m += "  ·  " + statusLabel(req.media.status);
+                meta->setText(m);
+                countLabel->setText(std::to_string(idx + 1) + " / " + std::to_string(filtered.size()));
+            } else {
+                title->setText(tr("seerr.requests.title"));
+                meta->setText(tr("seerr.requests.subtitle"));
+                countLabel->setText("");
+            }
+        }
+
+        void requestImages() {
+            std::vector<ImageRequest> reqs;
+            for (int rawIdx: filtered) {
+                const auto &req = data.results[(size_t) rawIdx];
+                const bool isTv = req.type == seerr::MediaType::Tv;
+                if (const seerr::CachedMeta *cm = metaCache.find(isTv, req.media.tmdbId)) {
+                    if (!cm->posterPath.empty()) {
+                        reqs.push_back({ImageKind::Poster, app.seerr().imageUrl(cm->posterPath)});
+                    }
+                }
+            }
+            app.images().want(reqs);
+        }
+
+        void cancelHydration() {
+            pendingHydrate.clear();
+            for (auto &t: detailTokens) {
+                t.cancel();
+            }
+            detailTokens.clear();
+            inFlightHydrate = 0;
+            dirtyCacheCount = 0;
+        }
+
+        void queueMissingHydration() {
+            cancelHydration();
+            std::set<std::pair<bool, int64_t>> seen;
+            for (const auto &req: data.results) {
+                if (req.media.tmdbId <= 0) continue;
+                const bool isTv = req.type == seerr::MediaType::Tv;
+                if (metaCache.find(isTv, req.media.tmdbId) != nullptr) {
+                    continue;
+                }
+                if (seen.insert({isTv, req.media.tmdbId}).second) {
+                    pendingHydrate.push_back({isTv, req.media.tmdbId});
+                }
+            }
+            pumpHydration();
+        }
+
+        void pumpHydration() {
+            while (inFlightHydrate < 2 && !pendingHydrate.empty()) {
+                const auto next = pendingHydrate.front();
+                pendingHydrate.pop_front();
+                const bool isTv = next.first;
+                const int64_t tmdbId = next.second;
+                inFlightHydrate++;
+
+                if (isTv) {
+                    CancelToken t = app.seerr().tvDetails(
+                            tmdbId, guardedArgs([this, tmdbId](bool ok, const seerr::TvDetails &det,
+                                                               const std::string &) {
+                        onHydrateDone(true, tmdbId, ok, det.item.title, det.item.year, det.item.posterPath);
+                    }));
+                    detailTokens.push_back(t);
+                } else {
+                    CancelToken t = app.seerr().movieDetails(
+                            tmdbId, guardedArgs([this, tmdbId](bool ok, const seerr::MovieDetails &det,
+                                                               const std::string &) {
+                        onHydrateDone(false, tmdbId, ok, det.item.title, det.item.year, det.item.posterPath);
+                    }));
+                    detailTokens.push_back(t);
+                }
+            }
+        }
+
+        void onHydrateDone(bool isTv, int64_t tmdbId, bool ok, const std::string &itemTitle, int year,
+                           const std::string &posterPath) {
+            if (inFlightHydrate > 0) {
+                inFlightHydrate--;
+            }
+            if (ok && !itemTitle.empty()) {
+                metaCache.put(isTv, tmdbId, {itemTitle, year, posterPath, clockx::unixNow()});
+                dirtyCacheCount++;
+                grid->reload();
+                refreshHeader();
+                requestImages();
+                redraw();
+            }
+            pumpHydration();
+            if (dirtyCacheCount >= 5 || (pendingHydrate.empty() && inFlightHydrate == 0 && dirtyCacheCount > 0)) {
+                metaCache.save(cachePath);
+                dirtyCacheCount = 0;
+            }
+        }
+
         seerr::RequestPage data;
+        std::vector<int> filtered;
+        seerr::MetaCache metaCache;
+        std::string cachePath;
+        std::deque<std::pair<bool, int64_t>> pendingHydrate;
+        std::vector<CancelToken> detailTokens;
+        int inFlightHydrate = 0;
+        int dirtyCacheCount = 0;
+        int filterMode = 0;
         Adapter adapter{this};
-        ui::ListView *list = nullptr;
+        ui::Chip *filterChips[3] = {nullptr, nullptr, nullptr};
+        ui::Label *headingLabel = nullptr;
+        ui::Label *title = nullptr;
+        ui::Label *meta = nullptr;
+        ui::Label *countLabel = nullptr;
+        ui::GridView *grid = nullptr;
         ui::EmptyState *empty = nullptr;
+        ui::Spinner *spinner = nullptr;
+        bool loading = false;
+        unsigned imageGen = 0;
         CancelToken token;
     };
 }
@@ -1464,6 +2145,10 @@ namespace screens {
 
     Screen *makeSeerrSettings(App &app) {
         return new SeerrSettingsScreen(app);
+    }
+
+    Screen *makeSeerrHome(App &app) {
+        return new SeerrHomeScreen(app);
     }
 
     Screen *makeSeerrBrowse(App &app, SeerrBrowseMode mode) {

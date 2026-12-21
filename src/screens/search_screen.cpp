@@ -38,7 +38,24 @@ namespace {
 
     const float CHIP_GAP = 12;
 
-    const char *FILTER_KEYS[] = {"search.filter_all", "home.movies", "home.series", "home.live_tv"};
+    const char *FILTER_KEYS[] = {"search.filter_all", "home.movies", "home.series", "home.live_tv", "seerr.tab.request"};
+
+    std::string seerrStatusText(seerr::MediaStatus st) {
+        switch (st) {
+            case seerr::MediaStatus::Available:
+                return tr("seerr.status.available");
+            case seerr::MediaStatus::Pending:
+                return tr("seerr.status.pending");
+            case seerr::MediaStatus::Processing:
+                return tr("seerr.status.processing");
+            case seerr::MediaStatus::PartiallyAvailable:
+                return tr("seerr.status.partial");
+            case seerr::MediaStatus::Deleted:
+                return tr("seerr.status.deleted");
+            default:
+                return tr("seerr.status.request");
+        }
+    }
 
     // seconds after the last key before the add-ons are asked (NG28: 1.0, was 0.7: on the controller's keyboard a
     // key takes longer than 0.7 s, so every key asked the add-ons; an answer in flight is cancelled by the next)
@@ -52,15 +69,16 @@ namespace {
         bool remote = false;   // from the add-ons' search, not in the lists
         int season = 0;        // an episode shortcut: the series opened on this season / episode
         int episode = 0;
+        bool seerr = false;    // from Seerr search (index into seerrResults)
     };
 
     class SearchScreen : public Screen, public ui::ListView::Adapter {
     public:
         int navSection() const override { return (int) screens::Section::Search; }   // NEXT1-FIX1
         SearchScreen(App &a, int initialFilter) : Screen(a), keyboard("", 120, KeyboardModel::Layout::Search),
-                                                  filter(initialFilter < 0 || initialFilter > 3 ? 0 : initialFilter) {
+                                                  filter(initialFilter < 0 || initialFilter > 4 ? 0 : initialFilter) {
             playlist = app.session().profile.isPlaylist();
-            filters = playlist ? std::vector<int>{0, 3} : std::vector<int>{0, 1, 2, 3};
+            filters = playlist ? std::vector<int>{0, 3, 4} : std::vector<int>{0, 1, 2, 3, 4};
             if (std::find(filters.begin(), filters.end(), filter) == filters.end()) {
                 filter = 0;
             }
@@ -100,7 +118,7 @@ namespace {
             }
 
             // filters + results
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < 5; i++) {
                 chips[i] = new ui::Chip(tr(FILTER_KEYS[i]), L::RESULTS_X, L::CHIPS_Y, 0, L::CHIP_H);
                 bool has = std::find(filters.begin(), filters.end(), i) != filters.end();
                 chips[i]->setVisibility(has ? Visibility::Visible : Visibility::Hidden);
@@ -121,6 +139,7 @@ namespace {
 
         ~SearchScreen() override {
             remoteToken.cancel();
+            seerrToken.cancel();
         }
 
         const char *name() const override { return "search"; }
@@ -225,11 +244,23 @@ namespace {
                 }
                 r.bg->setState(focused);
                 r.title->setColor(focused ? theme::textStrong() : theme::textPrimary());
-                bool live = res.type == ContentType::Live;
+                bool live = !res.seerr && res.type == ContentType::Live;
                 r.poster->setVisibility(live ? Visibility::Hidden : Visibility::Visible);
                 r.logo->setVisibility(live ? Visibility::Visible : Visibility::Hidden);
                 std::string sep = " \xC2\xB7 ";
-                if (live) {
+                if (res.seerr) {
+                    const seerr::MediaItem &m = seerrResults[(size_t) res.index];
+                    std::string posterUrl = m.posterPath.empty() ? "" : app.seerr().imageUrl(m.posterPath);
+                    std::shared_ptr<ImageSet> img = posterUrl.empty() ? nullptr : app.images().get(ImageKind::Poster, posterUrl);
+                    r.poster->set(m.title, img ? img->at(0).texture : nullptr, img ? img->at(0).size : Vector2i());
+                    r.title->setText(m.title);
+                    std::string meta = tr(m.type == seerr::MediaType::Tv ? "seerr.badge.tv" : "seerr.badge.movie");
+                    if (m.year > 0) {
+                        meta += sep + std::to_string(m.year);
+                    }
+                    meta += sep + seerrStatusText(m.mediaInfo.status);
+                    r.meta->setText(meta);
+                } else if (live) {
                     const LiveChannel &c = app.session().live.channels()[(size_t) res.index];
                     std::shared_ptr<ImageSet> img = app.images().get(ImageKind::Logo, c.icon);
                     r.logo->set(c.name, img ? img->at(0).texture : nullptr, img ? img->at(0).size : Vector2i());
@@ -310,6 +341,11 @@ namespace {
                         if (to >= 0 && to < n) {
                             setFilter(filters[(size_t) to]);
                         }
+                    }
+                    return;
+                case PadButton::L3:
+                    if (!e.repeat) {
+                        setFilter(filter == 4 ? 0 : 4);
                     }
                     return;
                 case PadButton::Options:
@@ -438,6 +474,15 @@ namespace {
 
         void setFilter(int f) {
             filter = f;
+            if (filter != 4) {
+                seerrToken.cancel();
+                seerrBusy = false;
+            } else {
+                const std::string q = currentQuery();
+                if (!search::normalize(q).empty() && app.seerr().configured() && q != seerrFor) {
+                    runSeerrSearch(q);
+                }
+            }
             buildShown();
             list->setSelected(0);
             if (zone == 1 && shown.empty()) {
@@ -540,6 +585,16 @@ namespace {
                 remotePending = query;
                 remoteDueAt = app.now() + REMOTE_DELAY;
             }
+            if (search::normalize(query).empty()) {
+                seerrToken.cancel();
+                seerrResults.clear();
+                seerrFor.clear();
+                seerrBusy = false;
+                seerrError.clear();
+                totals[4] = 0;
+            } else if (filter == 4 && app.seerr().configured() && query != seerrFor) {
+                runSeerrSearch(query);
+            }
             double ms = (clockx::monotonic() - t0) * 1000;
             LOG_V("search", "query of %d chars: %d movies, %d series, %d live in %.1f ms", (int) query.size(),
                   totals[1], totals[2], totals[3], ms);
@@ -555,6 +610,16 @@ namespace {
 
         void buildShown() {
             shown.clear();
+            if (filter == 4) {
+                for (size_t i = 0; i < seerrResults.size(); i++) {
+                    Result r;
+                    r.type = seerrResults[i].type == seerr::MediaType::Tv ? ContentType::Series : ContentType::Movie;
+                    r.index = (int) i;
+                    r.seerr = true;
+                    shown.push_back(r);
+                }
+                return;
+            }
             for (const auto &r: all) {
                 if (filter == 0 || (filter == 1 && r.type == ContentType::Movie)
                     || (filter == 2 && r.type == ContentType::Series) || (filter == 3 && r.type == ContentType::Live)) {
@@ -565,6 +630,12 @@ namespace {
 
         void open(int index) {
             const Result &r = shown[(size_t) index];
+            if (r.seerr) {
+                const seerr::MediaItem &m = seerrResults[(size_t) r.index];
+                app.push(screens::makeSeerrDetail(app, m.id, m.type == seerr::MediaType::Tv, m.title, m.posterPath,
+                                                  (int) m.mediaInfo.status));
+                return;
+            }
             if (r.type == ContentType::Live) {
                 // zap context: the live results of this search
                 std::vector<int> liveResults;
@@ -636,7 +707,12 @@ namespace {
             int last = std::min((int) shown.size(), first + list->visibleCount() + 2);
             for (int i = std::max(0, first - 1); i < last; i++) {
                 const Result &r = shown[(size_t) i];
-                if (r.type == ContentType::Live) {
+                if (r.seerr) {
+                    const seerr::MediaItem &m = seerrResults[(size_t) r.index];
+                    if (!m.posterPath.empty()) {
+                        req.push_back({ImageKind::Poster, app.seerr().imageUrl(m.posterPath)});
+                    }
+                } else if (r.type == ContentType::Live) {
                     req.push_back({ImageKind::Logo, app.session().live.channels()[(size_t) r.index].icon});
                 } else if (r.type == ContentType::Movie) {
                     req.push_back({ImageKind::Poster, movieOf(r).icon});
@@ -696,38 +772,64 @@ namespace {
             // chips fitted to their text, in the order this source has them
             float cx = L::RESULTS_X - ui::Chip::PAD;   // the first tab's text starts at the column's edge
             for (int f: filters) {
-                chips[f]->setText(searched ? tr(FILTER_KEYS[f]) + "  " + countText(totals[f]) : tr(FILTER_KEYS[f]));
+                const bool showCount = searched && (f != 4 || (app.seerr().configured() && !seerrBusy && seerrError.empty() && seerrFor == currentQuery()));
+                chips[f]->setText(showCount ? tr(FILTER_KEYS[f]) + "  " + countText(totals[f]) : tr(FILTER_KEYS[f]));
                 chips[f]->setState(f == filter, false);
                 chips[f]->setPosition(cx, L::CHIPS_Y);
                 cx += chips[f]->width() + CHIP_GAP;
             }
-            int n = searched ? totals[filter] : 0;
-            if (!searched) {
-                summary->setText("");
-            } else {
-                std::string text = filter == 0 ? tr(n == 1 ? "search.summary.one" : "search.summary.other", {countText(n), lastQuery})
-                                               : tr(n == 1 ? "search.summary_in.one" : "search.summary_in.other",
-                                                    {countText(n), lastQuery, tr(FILTER_KEYS[filter])});
-                if ((int) shown.size() < n) {
-                    text += "  " + tr("search.best_shown", {countText((int) shown.size())});
+            if (filter == 4) {
+                if (!app.seerr().configured()) {
+                    summary->setText("");
+                    empty->set(tr("seerr.unconfigured.title"), tr("seerr.unconfigured.body"));
+                } else if (!searched) {
+                    summary->setText("");
+                    empty->set(tr("seerr.search.prompt_title"), tr("seerr.search.prompt_body"));
+                } else if (seerrBusy) {
+                    summary->setText(tr("seerr.browse.loading_more"));
+                    empty->set("", "");
+                } else if (!seerrError.empty()) {
+                    summary->setText("");
+                    empty->set(tr("seerr.error.title"), seerrError);
+                } else {
+                    int n = totals[4];
+                    summary->setText(tr(n == 1 ? "search.summary_in.one" : "search.summary_in.other",
+                                        {countText(n), lastQuery, tr(FILTER_KEYS[4])}));
+                    if (shown.empty()) {
+                        empty->set(tr("seerr.empty.title"), tr("seerr.empty.body"));
+                    } else {
+                        empty->set("", "");
+                    }
                 }
-                if (remoteBusy || remoteDueAt > 0) {
-                    text += "  " + tr("search.asking_addons");
-                }
-                summary->setText(text);
-            }
-            const SectionStatus &ms = app.vod().movieStatus();
-            const SectionStatus &ss = app.vod().seriesStatus();
-            bool loading = !playlist && (ms.status == CatalogStatus::Loading || ss.status == CatalogStatus::Loading
-                                         || ms.status == CatalogStatus::NotLoaded || ss.status == CatalogStatus::NotLoaded);
-            if (!searched) {
-                empty->set(tr("empty.search_intro_title"), tr("search.intro"));
-            } else if (shown.empty()) {
-                empty->set(filter != 0 && totals[0] > 0 ? tr("search.no_results_in", {lastQuery, tr(FILTER_KEYS[filter])})
-                                                        : tr("search.no_results", {lastQuery}),
-                           loading ? tr("search.still_loading") : tr("empty.search_none_hint"));
             } else {
-                empty->set("", "");
+                int n = searched ? totals[filter] : 0;
+                if (!searched) {
+                    summary->setText("");
+                } else {
+                    std::string text = filter == 0 ? tr(n == 1 ? "search.summary.one" : "search.summary.other", {countText(n), lastQuery})
+                                                   : tr(n == 1 ? "search.summary_in.one" : "search.summary_in.other",
+                                                        {countText(n), lastQuery, tr(FILTER_KEYS[filter])});
+                    if ((int) shown.size() < n) {
+                        text += "  " + tr("search.best_shown", {countText((int) shown.size())});
+                    }
+                    if (remoteBusy || remoteDueAt > 0) {
+                        text += "  " + tr("search.asking_addons");
+                    }
+                    summary->setText(text);
+                }
+                const SectionStatus &ms = app.vod().movieStatus();
+                const SectionStatus &ss = app.vod().seriesStatus();
+                bool loading = !playlist && (ms.status == CatalogStatus::Loading || ss.status == CatalogStatus::Loading
+                                             || ms.status == CatalogStatus::NotLoaded || ss.status == CatalogStatus::NotLoaded);
+                if (!searched) {
+                    empty->set(tr("empty.search_intro_title"), tr("search.intro"));
+                } else if (shown.empty()) {
+                    empty->set(filter != 0 && totals[0] > 0 ? tr("search.no_results_in", {lastQuery, tr(FILTER_KEYS[filter])})
+                                                            : tr("search.no_results", {lastQuery}),
+                               loading ? tr("search.still_loading") : tr("empty.search_none_hint"));
+                } else {
+                    empty->set("", "");
+                }
             }
             std::string sep = "   \xC2\xB7   ";
             std::string channels = app.session().liveLoaded
@@ -746,13 +848,55 @@ namespace {
                 // filters on L2 / R2, the navigation on L1 / R1
                 hints->setHints({{A::Type, tr("keyboard.hint_type")}, {A::TextBackspace, tr("common.delete")},
                                  {A::TextSpace, tr("keyboard.hint_space")}, {A::Page, tr("search.filter")},
-                                 {A::Options, tr("seerr.search.title")},
+                                 {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
                                  {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             } else {
                 hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("search.filter")},
-                                 {A::Options, tr("seerr.search.title")},
+                                 {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
                                  {A::Tabs, tr("nav.sections")}, {A::Back, tr("search.keyboard")}});
             }
+        }
+
+        std::string currentQuery() const {
+            epquery::Query eq = epquery::parse(keyboard.text());
+            return eq.season > 0 ? eq.title : keyboard.text();
+        }
+
+        void runSeerrSearch(const std::string &q) {
+            seerrToken.cancel();
+            seerrFor = q;
+            seerrBusy = true;
+            seerrError.clear();
+            seerrResults.clear();
+            totals[4] = 0;
+            seerrToken = app.seerr().search(q, 1, guardedArgs([this, q](bool ok, const seerr::PagedMedia &res,
+                                                                        const std::string &err) {
+                if (seerrFor != q) {
+                    return;
+                }
+                seerrBusy = false;
+                seerrResults.clear();
+                if (!ok) {
+                    seerrError = err;
+                } else {
+                    for (const auto &it: res.results) {
+                        if (it.type != seerr::MediaType::Person) {
+                            seerrResults.push_back(it);
+                        }
+                    }
+                }
+                totals[4] = (int) seerrResults.size();
+                if (filter == 4) {
+                    buildShown();
+                    list->setSelected(0);
+                    if (zone == 1 && shown.empty()) {
+                        setZone(0);
+                    }
+                    refresh();
+                    requestImages();
+                    redraw();
+                }
+            }));
         }
 
         KeyboardModel keyboard;
@@ -766,23 +910,28 @@ namespace {
         int remoteAsked = 0;
         CancelToken remoteToken;
         std::shared_ptr<bool> remoteAlive = std::make_shared<bool>(true);
+        std::vector<seerr::MediaItem> seerrResults;
+        std::string seerrFor;
+        bool seerrBusy = false;
+        std::string seerrError;
+        CancelToken seerrToken;
         int filter;
         bool playlist = false;
-        std::vector<int> filters;   // the filters this source has (0 All, 1 Movies, 2 Series, 3 Live TV)
+        std::vector<int> filters;   // the filters this source has (0 All, 1 Movies, 2 Series, 3 Live TV, 4 Seerr)
         unsigned liveGen = 0;
         int zone = 0;            // 0 keyboard, 1 results
         double dueAt = 0;        // debounced search time (0 = none waiting)
         std::string lastQuery;   // what the results are for
         std::vector<Result> all;
         std::vector<Result> shown;
-        int totals[4] = {0, 0, 0, 0};
+        int totals[5] = {0, 0, 0, 0, 0};
         unsigned vodGen = 0;
         unsigned imageGen = 0;
         RectangleShape *field;
         ui::Label *queryText;
         std::vector<std::vector<KeyView>> keys;
         screens::HeaderContext *context;
-        ui::Chip *chips[4];
+        ui::Chip *chips[5];
         ui::Label *summary;
         ui::ListView *list;
         ui::EmptyState *empty;

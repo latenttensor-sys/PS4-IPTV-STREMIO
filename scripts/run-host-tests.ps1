@@ -31,8 +31,9 @@ $cl += " /I`"$RepoRoot\third_party\stb`" /I`"$RepoRoot\external\pplay-reference\
 function Invoke-TestBuild([string] $name, [string[]] $sources) {
     $obj = Join-Path $Out "obj-$name"
     New-Item -ItemType Directory -Force $obj | Out-Null
-    $src = ($sources | ForEach-Object { "`"$_`"" }) -join ' '
-    cmd /c "$env_prefix && $cl /Fe`"$Out\$name.exe`" /Fo`"$obj\\`" $src"
+    $rsp = Join-Path $Out "$name.rsp"
+    ($sources | ForEach-Object { "`"$($_.Replace('\', '\\'))`"" }) | Set-Content -Encoding UTF8 $rsp
+    cmd /c "$env_prefix && $cl /Fe`"$Out\$name.exe`" /Fo`"$obj\\`" @`"$rsp`""
     if ($LASTEXITCODE -ne 0) { throw "$name build failed" }
 }
 
@@ -54,11 +55,11 @@ Invoke-TestBuild 'app_tests' (@(
     "$h\test_search.cpp", "$h\test_progress.cpp", "$h\test_catalog.cpp", "$h\test_downloads.cpp", "$h\test_i18n.cpp", "$h\test_display.cpp",
     "$h\test_m3u.cpp", "$h\test_theme.cpp", "$h\test_layout.cpp", "$h\test_image_fit.cpp", "$h\test_clock.cpp", "$h\test_autonext.cpp", "$h\stb_impl.cpp",
     "$h\test_https.cpp", "$h\test_keyboard.cpp", "$h\test_stalker.cpp", "$h\test_localmedia.cpp", "$h\test_subtitles.cpp", "$h\test_http_policy.cpp",
-    "$h\test_hints.cpp", "$h\test_continue.cpp", "$h\test_playback_progress.cpp", "$h\test_hero_art.cpp", "$h\test_ux_pass.cpp", "$h\test_grid_binding.cpp", "$h\test_home_rails.cpp", "$h\test_startup.cpp", "$h\test_epg.cpp", "$h\test_live_nav.cpp", "$h\test_xmltv.cpp", "$h\test_user_playlists.cpp", "$h\test_mediabrowser.cpp", "$h\test_seerr.cpp", "$h\test_lan_discovery.cpp", "$h\test_stremio.cpp", "$h\test_user_groups.cpp", "$h\test_brand.cpp", "$h\test_data_recovery.cpp", "$h\test_native.cpp", "$s\native\first_start.cpp", "$h\test_privacy.cpp", "$h\test_external_subtitles.cpp", "$h\test_mkv_subscan.cpp", "$h\test_subtitle_check.cpp", "$h\test_edition.cpp", "$h\test_subtitle_layers.cpp", "$h\test_stream_quality.cpp", "$h\test_torrent.cpp", "$h\test_ng27.cpp", "$h\test_addons.cpp", "$h\test_hwdec.cpp", "$h\test_discovery.cpp", "$h\test_sources.cpp",
+    "$h\test_hints.cpp", "$h\test_continue.cpp", "$h\test_playback_progress.cpp", "$h\test_hero_art.cpp", "$h\test_ux_pass.cpp", "$h\test_grid_binding.cpp", "$h\test_home_rails.cpp", "$h\test_startup.cpp", "$h\test_epg.cpp", "$h\test_live_nav.cpp", "$h\test_xmltv.cpp", "$h\test_user_playlists.cpp", "$h\test_mediabrowser.cpp", "$h\test_seerr.cpp", "$h\test_seerr_meta_cache.cpp", "$h\test_lan_discovery.cpp", "$h\test_stremio.cpp", "$h\test_user_groups.cpp", "$h\test_brand.cpp", "$h\test_data_recovery.cpp", "$h\test_native.cpp", "$s\native\first_start.cpp", "$h\test_privacy.cpp", "$h\test_external_subtitles.cpp", "$h\test_mkv_subscan.cpp", "$h\test_subtitle_check.cpp", "$h\test_edition.cpp", "$h\test_subtitle_layers.cpp", "$h\test_stream_quality.cpp", "$h\test_torrent.cpp", "$h\test_ng27.cpp", "$h\test_addons.cpp", "$h\test_hwdec.cpp", "$h\test_discovery.cpp", "$h\test_sources.cpp",
     "$s\core\utf8.cpp", "$s\core\json.cpp", "$s\core\url.cpp", "$s\iptv\xtream.cpp", "$s\iptv\catalog.cpp",
     "$s\iptv\m3u.cpp",
     "$s\iptv\search_index.cpp", "$s\app\vod_progress.cpp", "$s\app\playback_progress.cpp", "$s\app\series_plan.cpp",
-    "$s\storage\library_store.cpp", "$s\storage\catalog_cache.cpp",
+    "$s\storage\library_store.cpp", "$s\storage\catalog_cache.cpp", "$s\storage\seerr_meta_cache.cpp",
     "$s\platform\fs.cpp", "$s\platform\redact.cpp", "$s\platform\log.cpp", "$s\network\jobs.cpp",
     "$s\storage\profile_store.cpp", "$s\storage\settings_store.cpp", "$s\ui\keyboard_model.cpp",
     "$s\platform\input_logic.cpp", "$s\ui\scroll_math.cpp", "$s\ui\image_fit.cpp", "$s\platform\clock.cpp", "$s\player\stability.cpp",
