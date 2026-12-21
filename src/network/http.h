@@ -41,9 +41,11 @@ namespace http {
         std::function<bool(const char *data, size_t size)> sink;
         // receive speed cap in bytes per second (0 = none): a big background download leaves the stream room
         long maxBytesPerSecond = 0;
-        // POST with this body (the Content-Type goes in `headers`); "" with post = false: GET. A POST is never
-        // redirected (Error::Redirect): the caller posts to the address a GET already resolved.
+        // POST with this body (the Content-Type goes in `headers`); "" with post = false: GET.
+        // `method` overrides both when set ("GET", "POST", "PUT", "DELETE", "PATCH").
+        // Non-GET requests are never redirected (Error::Redirect) or retried: resolve redirects with a GET first.
         bool post = false;
+        std::string method;
         std::string body;
         // NG25: a byte range of the answer ("0-524287"): an HTTP Range request (CURLOPT_RANGE). Not a header line, so a
         // request for part of a file follows redirects to another host as a whole-file request does (a provider's
@@ -80,6 +82,10 @@ namespace http {
         size_t streamed = 0;             // bytes handed to Request::sink
         int64_t rangeTotal = 0;          // the file's size from Content-Range (a Range request; 0 = not given)
         std::string finalUrl;            // the address answered after the redirects that were followed
+        std::vector<std::string> setCookies;   // raw Set-Cookie header values (may carry session tokens: never logged)
+
+        // value of the named cookie from setCookies (e.g. "connect.sid"), "" when absent
+        std::string cookieValue(const std::string &name) const;
 
         bool ok() const { return error == Error::None && status >= 200 && status < 300; }
     };

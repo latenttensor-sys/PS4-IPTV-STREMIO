@@ -172,18 +172,48 @@ namespace http {
             }
         }
 
-        // Content-Range: "bytes 0-1023/123456"
+        struct HeaderCapture {
+            int64_t *rangeTotal = nullptr;
+            std::vector<std::string> *setCookies = nullptr;
+        };
+
+        std::string requestMethod(const Request &req) {
+            if (!req.method.empty()) {
+                std::string m = req.method;
+                for (char &ch: m) {
+                    ch = (char) (ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
+                }
+                return m;
+            }
+            return req.post ? "POST" : "GET";
+        }
+
+        // Content-Range: "bytes 0-1023/123456" and Set-Cookie: "connect.sid=...; Path=/; HttpOnly"
         size_t onHeader(char *data, size_t size, size_t count, void *user) {
-            std::string line(data, size * count);
+            auto *cap = (HeaderCapture *) user;
+            const size_t total = size * count;
+            std::string raw(data, total);
+            std::string line = raw;
             for (char &ch: line) {
                 ch = (char) (ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
             }
             size_t slash = line.rfind('/');
             if (line.compare(0, 14, "content-range:") == 0 && slash != std::string::npos) {
                 long long n = strtoll(line.c_str() + slash + 1, nullptr, 10);
-                *(int64_t *) user = n > 0 ? (int64_t) n : 0;
+                *cap->rangeTotal = n > 0 ? (int64_t) n : 0;
+            } else if (line.compare(0, 11, "set-cookie:") == 0 && cap->setCookies != nullptr) {
+                std::string val = raw.substr(11);
+                while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) {
+                    val.erase(val.begin());
+                }
+                while (!val.empty() && (val.back() == '\r' || val.back() == '\n' || val.back() == ' ')) {
+                    val.pop_back();
+                }
+                if (!val.empty()) {
+                    cap->setCookies->push_back(std::move(val));
+                }
             }
-            return size * count;
+            return total;
         }
 
         // one attempt: the request and the redirects the policy allows, each hop checked before it is made
@@ -217,14 +247,22 @@ namespace http {
                     r.detail = "time budget used up";
                     break;
                 }
+                const std::string method = requestMethod(req);
+                const bool isGet = method == "GET";
                 curl_easy_setopt(c, CURLOPT_URL, url.c_str());
                 if (req.maxBytesPerSecond > 0) {
                     curl_easy_setopt(c, CURLOPT_MAX_RECV_SPEED_LARGE, (curl_off_t) req.maxBytesPerSecond);
                 }
-                if (req.post) {
+                if (method == "POST") {
                     curl_easy_setopt(c, CURLOPT_POST, 1L);
                     curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long) req.body.size());
                     curl_easy_setopt(c, CURLOPT_POSTFIELDS, req.body.c_str());
+                } else if (!isGet) {
+                    curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method.c_str());
+                    if (!req.body.empty()) {
+                        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long) req.body.size());
+                        curl_easy_setopt(c, CURLOPT_POSTFIELDS, req.body.c_str());
+                    }
                 }
                 if (!req.range.empty()) {
                     curl_easy_setopt(c, CURLOPT_RANGE, req.range.c_str());   // NG25 (copied by libcurl)
@@ -243,8 +281,10 @@ namespace http {
                 curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, onWrite);
                 curl_easy_setopt(c, CURLOPT_WRITEDATA, &t);
                 r.rangeTotal = 0;
+                r.setCookies.clear();
+                HeaderCapture cap{&r.rangeTotal, &r.setCookies};
                 curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, onHeader);
-                curl_easy_setopt(c, CURLOPT_HEADERDATA, &r.rangeTotal);
+                curl_easy_setopt(c, CURLOPT_HEADERDATA, &cap);
                 curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, onProgress);
                 curl_easy_setopt(c, CURLOPT_XFERINFODATA, &t);
                 curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
@@ -282,9 +322,9 @@ namespace http {
                     break;
                 }
                 std::string next = location;
-                if (req.post) {
+                if (!isGet) {
                     r.error = Error::Redirect;
-                    r.detail = "a POST is not redirected: " + originOf(url) + " -> " + originOf(next);
+                    r.detail = "a " + method + " is not redirected: " + originOf(url) + " -> " + originOf(next);
                     break;
                 }
                 if (hop >= httppolicy::MAX_REDIRECTS) {
@@ -336,6 +376,17 @@ namespace http {
         return g_userAgent;
     }
 
+    std::string Response::cookieValue(const std::string &name) const {
+        const std::string prefix = name + "=";
+        for (const std::string &line: setCookies) {
+            if (line.compare(0, prefix.size(), prefix) == 0) {
+                size_t semi = line.find(';');
+                return line.substr(prefix.size(), semi == std::string::npos ? std::string::npos : semi - prefix.size());
+            }
+        }
+        return "";
+    }
+
     const std::string &caBundle() {
         return g_caBundle;
     }
@@ -349,7 +400,8 @@ namespace http {
             r.attempts = 0;
             return r;
         }
-        int maxRetries = req.retries < 0 ? 0 : req.retries > httppolicy::MAX_RETRIES ? httppolicy::MAX_RETRIES : req.retries;
+        const bool isGet = requestMethod(req) == "GET";
+        int maxRetries = !isGet ? 0 : req.retries < 0 ? 0 : req.retries > httppolicy::MAX_RETRIES ? httppolicy::MAX_RETRIES : req.retries;
         for (int retry = 0;; retry++) {
             r = attempt(req, started);
             r.attempts = retry + 1;
