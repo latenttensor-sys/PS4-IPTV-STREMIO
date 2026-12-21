@@ -192,7 +192,7 @@ namespace {
                 if (focus == 0) {
                     app.push(screens::makeKeyboard(app, tr("seerr.settings.url_label"),
                                                    app.settings().get().seerrUrl, false,
-                                                   whileAlive([this](const std::string &v) {
+                                                   guardedArgs([this](const std::string &v) {
                                                        app.settings().get().seerrUrl = v;
                                                        std::string serr;
                                                        if (!app.settings().save(&serr)) {
@@ -730,7 +730,8 @@ namespace {
                 app.pop();
                 return;
             }
-            if ((e.button == PadButton::L1 || e.button == PadButton::R1) && isTv && !seasons.empty() && !e.repeat) {
+            if ((e.button == PadButton::L1 || e.button == PadButton::R1) && isTv
+                && app.seerr().publicSettings().partialRequestsEnabled && !seasons.empty() && !e.repeat) {
                 pickSeasons();
                 return;
             }
@@ -1261,8 +1262,9 @@ namespace {
             }
             empty->setVisibility(Visibility::Hidden);
             token.cancel();
-            token = app.seerr().listRequests(50, 0, "all", guardedArgs([this](bool ok, const seerr::RequestPage &res,
-                                                                              const std::string &err) {   // i18n-exempt: API filter
+            token = app.seerr().listRequests(50, 0, "all",   // i18n-exempt: API filter
+                                             guardedArgs([this](bool ok, const seerr::RequestPage &res,
+                                                                const std::string &err) {
                 if (!ok) {
                     list->setVisibility(Visibility::Hidden);
                     empty->set(tr("seerr.error.title"), err);

@@ -282,6 +282,16 @@ CancelToken SeerrService::call(const seerr::Endpoint &endpoint, std::function<vo
                                        return true;
                                    }
                                }
+                               seerr::ServerStatus st;
+                               seerr::PublicSettings ps;
+                               http::Response rs = sendOnce(base, seerr::statusEndpoint(), "", token);
+                               if (rs.ok()) {
+                                   seerr::parseStatus(rs.body, st);
+                               }
+                               http::Response rp = sendOnce(base, seerr::publicSettingsEndpoint(), "", token);
+                               if (rp.ok()) {
+                                   seerr::parsePublicSettings(rp.body, ps);
+                               }
                                seerr::User u;
                                std::string lerr;
                                if (!loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token,
@@ -294,6 +304,8 @@ CancelToken SeerrService::call(const seerr::Endpoint &endpoint, std::function<vo
                                }
                                state.base = base;
                                state.sessionCookie = cookieOut;
+                               if (!st.version.empty()) state.status = st;
+                               if (ps.initialized) state.pub = ps;
                                state.user = u;
                                state.authenticated = true;
                                return true;
