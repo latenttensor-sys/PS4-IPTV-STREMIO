@@ -831,6 +831,8 @@ namespace {
                     empty->set("", "");
                 }
             }
+            const SectionStatus &ms = app.vod().movieStatus();
+            const SectionStatus &ss = app.vod().seriesStatus();
             std::string sep = "   \xC2\xB7   ";
             std::string channels = app.session().liveLoaded
                                    ? tr("search.channels.count", {countText((int) app.session().live.providerCount())})
