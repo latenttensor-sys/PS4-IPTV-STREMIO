@@ -73,6 +73,7 @@ namespace actions {
         ChannelList,    // the live player: d-pad left opens the channel list (in it: the group list)
         Guide,          // the live player: d-pad right opens the playing channel's guide
         OpenDetails,    // NG16-FIX1: R3 on a Continue Watching item opens its movie / series page
+        ToggleSeerr,    // L3 toggles between Library and Request (Seerr) on Discover / Movies / Series
         Count
     };
 

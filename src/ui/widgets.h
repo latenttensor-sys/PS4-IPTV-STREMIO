@@ -49,6 +49,7 @@ namespace ui {
         DPad,
         DPadLeft,     // one direction of the d-pad: a round cap with an arrow head
         DPadRight,
+        L3,
         R3
     };
 

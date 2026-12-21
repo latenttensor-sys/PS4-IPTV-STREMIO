@@ -474,9 +474,14 @@ CancelToken SeerrService::call(const seerr::Endpoint &endpoint, std::function<vo
                            out->body = std::move(r.body);
                            out->ok = r.ok();
                            if (!out->ok) {
+                               const std::string apiErr = extractApiError(out->body);
                                out->error = r.error == http::Error::None && r.status == 401
                                             ? "Seerr session expired — check Jellyfin login"
-                                            : http::describe(r);
+                                            : formatHttpError(r);
+                               if (r.error != http::Error::Canceled) {
+                                   LOG_W("seerr", "HTTP %ld on Seerr API: %s", r.status,
+                                         apiErr.empty() ? http::describe(r).c_str() : apiErr.c_str());
+                               }
                            }
                        },
                        [out, callback]() {

@@ -85,10 +85,14 @@ namespace screens {
         // lead: stronger part (the open category), rest: quieter part after it (counts, order)
         void set(const std::string &lead, const std::string &rest = "");
 
+        // shift the leading context right of other controls on the same line (e.g. Library | Request chips)
+        void setMinX(float x);
+
     private:
         ui::Label *title;
         ui::Label *lead;
         ui::Label *rest;
+        float minX = 0;
     };
 
     // a status on the page line, right-aligned at the safe edge ("Refreshing...", "Saved list")

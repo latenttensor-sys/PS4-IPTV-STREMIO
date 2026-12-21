@@ -122,8 +122,8 @@ namespace ui {
                 remove(cap);
                 delete cap;
                 const char *txt = glyph == Glyph::L1 ? "L1" : glyph == Glyph::R1 ? "R1" : glyph == Glyph::L2 ? "L2"
-                                  : glyph == Glyph::R2 ? "R2" : glyph == Glyph::R3 ? "R3" : glyph == Glyph::DPad ? "D-PAD"
-                                  : "OPTIONS";
+                                  : glyph == Glyph::R2 ? "R2" : glyph == Glyph::L3 ? "L3" : glyph == Glyph::R3 ? "R3"
+                                  : glyph == Glyph::DPad ? "D-PAD" : "OPTIONS";
                 const bool small = glyph == Glyph::Options || glyph == Glyph::DPad;
                 const unsigned ts = (unsigned) std::round(s * (small ? 0.36f : 0.42f));
                 auto *l = new Label(txt, ts, Weight::SemiBold, fg);
@@ -180,6 +180,8 @@ namespace ui {
                     return Glyph::R2;
                 case PadButton::Options:
                     return Glyph::Options;
+                case PadButton::L3:
+                    return Glyph::L3;
                 case PadButton::R3:
                     return Glyph::R3;
                 case PadButton::Left:

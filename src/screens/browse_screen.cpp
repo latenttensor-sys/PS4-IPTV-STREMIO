@@ -207,7 +207,16 @@ namespace {
         explicit BrowseScreen(App &a) : Screen(a), categoriesAdapter(this), gridAdapter(this) {
             ui::background(this);
             ui::Label *title = screens::header(this, tr(Traits::headingKey()), "", Traits::section());
+            float cx = theme::SAFE_X - ui::Chip::PAD;
+            chipLibrary = new ui::Chip(tr("seerr.tab.library"), cx, 152, 0, 48);
+            chipLibrary->setState(true, false);
+            add(chipLibrary);
+            cx += chipLibrary->width() + 12;
+            chipSeerr = new ui::Chip(tr("seerr.tab.request"), cx, 152, 0, 48);
+            chipSeerr->setState(false, false);
+            add(chipSeerr);
             context = new screens::HeaderContext(this, title);
+            context->setMinX(chipSeerr->getPosition().x + chipSeerr->width() + 28);
             statusLabel = screens::headerStatus(this);
 
             categoryList = new ui::ListView(FloatRect(layout::RAIL_X, L::GRID_Y, layout::RAIL_W, L::RAIL_H),
@@ -313,6 +322,14 @@ namespace {
                         }
                     } else if (grid->navigate(1, 0)) {
                         moved(e.repeat);
+                    }
+                    return;
+                case PadButton::L3:
+                    if (!e.repeat) {
+                        app.push(screens::makeSeerrBrowse(
+                                app, Traits::TYPE == ContentType::Series
+                                     ? screens::SeerrBrowseMode::Series
+                                     : screens::SeerrBrowseMode::Movies));
                     }
                     return;
                 case PadButton::L2:
@@ -853,11 +870,14 @@ namespace {
             grid->setFocused(focus == 1);
             if (focus == 0) {
                 hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("live.category")},
+                                 {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
                                  {A::Tabs, tr("nav.sections")}, {A::Search, tr("home.search")},
                                  {A::Options, tr("browse.options_hint")}, {A::Back, tr("common.back")}});
             } else {
                 hints->setHints({{A::Details, tr("browse.details")}, {A::Favorite, tr("common.favorite")},
-                                 {A::Page, tr("live.category")}, {A::Tabs, tr("nav.sections")},
+                                 {A::Page, tr("live.category")},
+                                 {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
+                                 {A::Tabs, tr("nav.sections")},
                                  {A::Options, tr("browse.options_hint")}, {A::Back, tr("live.categories")}});
             }
             categoryList->reload();   // rail texts step back while the grid has the focus
@@ -934,6 +954,8 @@ namespace {
         GridAdapter gridAdapter;
         ui::ListView *categoryList;
         ui::GridView *grid;
+        ui::Chip *chipLibrary = nullptr;
+        ui::Chip *chipSeerr = nullptr;
         screens::HeaderContext *context;
         ui::Label *statusLabel;
         ui::Label *stateText;

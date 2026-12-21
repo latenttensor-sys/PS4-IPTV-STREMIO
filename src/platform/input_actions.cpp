@@ -87,6 +87,7 @@ namespace actions {
                     pad(PadButton::Left, named(K::Left)),                                         // ChannelList
                     pad(PadButton::Right, named(K::Right)),                                       // Guide
                     pad(PadButton::R3, letter('i')),                                              // OpenDetails
+                    pad(PadButton::L3, letter('g')),                                              // ToggleSeerr
             };
             return rows;
         }
@@ -95,7 +96,8 @@ namespace actions {
                 "Confirm", "Back", "Navigate", "Change", "Tabs", "Page", "Options", "Search", "Details", "Favorite",
                 "Remove", "DeleteItem", "Edit", "Download", "PauseResume", "MoreOptions", "Refresh", "Restart", "Info",
                 "PlayPause", "Seek", "SeekMinute", "NextEpisode", "PreviousEpisode", "PlayNow", "WatchCredits", "Type",
-                "TextBackspace", "TextSpace", "TextShift", "TextDone", "ChannelList", "Guide", "OpenDetails"};
+                "TextBackspace", "TextSpace", "TextShift", "TextDone", "ChannelList", "Guide", "OpenDetails",
+                "ToggleSeerr"};
 
         char lower(char c) {
             return c >= 'A' && c <= 'Z' ? (char) (c - 'A' + 'a') : c;

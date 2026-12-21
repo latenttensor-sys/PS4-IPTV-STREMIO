@@ -181,6 +181,10 @@ namespace screens {
                          theme::textSecondary());
     }
 
+    void HeaderContext::setMinX(float x) {
+        minX = x;
+    }
+
     void HeaderContext::set(const std::string &l, const std::string &r) {
         lead->setText(l);
         rest->setText(r);
@@ -190,6 +194,9 @@ namespace screens {
         lead->setCharSize(asTitle ? PAGE : theme::BODY);
         lead->setPosition(0, asTitle ? layout::HEADER_Y : onTitleBaseline(theme::BODY));
         float x = titled ? title->getPosition().x + title->width() + layout::HEADER_CONTEXT_GAP : theme::SAFE_X;
+        if (minX > x) {
+            x = minX;
+        }
         // leaves room for a status at the right end of the line
         const float limit = layout::SAFE_RIGHT - 340;
         lead->setPosition(std::round(x), lead->getPosition().y);

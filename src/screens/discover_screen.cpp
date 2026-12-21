@@ -30,10 +30,18 @@ namespace {
         explicit DiscoverScreen(App &a) : Screen(a) {
             ui::background(this);
             screens::breadcrumb(this, screens::Section::Discover);   // the page's name stays small: the focused title leads
-            title = ui::label(this, "", theme::DISPLAY, theme::SAFE_X, D::TITLE_Y, ui::Weight::SemiBold,
+            float cx = theme::SAFE_X - ui::Chip::PAD;
+            chipLibrary = new ui::Chip(tr("seerr.tab.library"), cx, 152, 0, 48);
+            chipLibrary->setState(true, false);
+            add(chipLibrary);
+            cx += chipLibrary->width() + 12;
+            chipSeerr = new ui::Chip(tr("seerr.tab.request"), cx, 152, 0, 48);
+            chipSeerr->setState(false, false);
+            add(chipSeerr);
+            title = ui::label(this, "", theme::HEADING, theme::SAFE_X, 214, ui::Weight::SemiBold,
                               theme::textStrong());
             title->setMaxWidth(theme::CONTENT_W);
-            meta = ui::label(this, "", theme::BODY, theme::SAFE_X, D::META_Y, ui::Weight::Regular,
+            meta = ui::label(this, "", theme::LABEL, theme::SAFE_X, 258, ui::Weight::Regular,
                              theme::textSecondary());
             meta->setMaxWidth(theme::CONTENT_W);
             // the panel reaches the right screen edge: a shelf's next poster shows there
@@ -66,8 +74,11 @@ namespace {
             spinner = new ui::Spinner(40);
             spinner->setPosition(theme::SAFE_X, 330);
             add(spinner);
-            screens::hintBar(this, {{A::Confirm, tr("browse.details")}, {A::Search, tr("seerr.tab.request")},
-                                    {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
+            screens::hintBar(this, {{A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
+                                    {A::Page, tr("seerr.hint.page")},
+                                    {A::Confirm, tr("browse.details")},
+                                    {A::Tabs, tr("nav.sections")},
+                                    {A::Back, tr("common.back")}});
             if (app.session().profile.hasVod()) {
                 app.vod().openMovies(app.session().profile);
                 app.vod().openSeries(app.session().profile);
@@ -114,6 +125,10 @@ namespace {
         void handleInput(const InputEvent &e) override {
             if (e.button == PadButton::Circle && !e.repeat) {
                 app.pop();
+                return;
+            }
+            if (e.button == PadButton::L3 && !e.repeat) {
+                app.push(screens::makeSeerrBrowse(app, screens::SeerrBrowseMode::Discover));
                 return;
             }
             if ((e.button == PadButton::Triangle || e.button == PadButton::Options) && !e.repeat) {
@@ -327,6 +342,8 @@ namespace {
             app.images().want(req);
         }
 
+        ui::Chip *chipLibrary = nullptr;
+        ui::Chip *chipSeerr = nullptr;
         ui::Label *title;
         ui::Label *meta;
         ui::ClipPanel *panel;

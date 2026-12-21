@@ -17,6 +17,7 @@
 #include "common.h"
 #include "../core/format.h"
 #include "../iptv/seerr_api.h"
+#include "../platform/clock.h"
 
 using namespace c2d;
 
@@ -456,7 +457,8 @@ namespace {
             screens::hintBar(this, {{A::Confirm, tr("seerr.hint.details")},
                                     {A::Options, tr("seerr.hint.filter")},
                                     {A::NextEpisode, tr("seerr.requests.short")},
-                                    {A::Page, tr("seerr.hint.switch_mode")},
+                                    {A::ToggleSeerr, tr("seerr.hint.toggle_mode")},
+                                    {A::Page, tr("seerr.hint.page")},
                                     {A::Back, tr("common.back")}});
 
             if (mode != screens::SeerrBrowseMode::Discover) {
@@ -473,7 +475,7 @@ namespace {
 
         const char *name() const override { return "seerr-browse"; }
 
-        bool animating() const override { return loading; }
+        bool animating() const override { return loading || pendingPage > 0; }
 
         void onEnter() override { requestImages(); }
 
@@ -488,6 +490,13 @@ namespace {
         void onPause() override { app.images().want(std::vector<ImageRequest>()); }
 
         void tick(double now) override {
+            if (pendingPage > 0 && clockx::monotonic() >= pageDebounceAt) {
+                const int target = pendingPage;
+                pendingPage = 0;
+                if (!loading || target != loadingPage) {
+                    loadPage(target);
+                }
+            }
             if (imageGen != app.images().generation()) {
                 imageGen = app.images().generation();
                 grid->reload();
@@ -503,17 +512,22 @@ namespace {
                 app.pop();
                 return;
             }
-            if (e.button == PadButton::L2 && !e.repeat) {
-                if (data.page > 1) {
-                    loadPage(data.page - 1);
-                } else {
-                    app.pop();
-                }
+            if (e.button == PadButton::L3 && !e.repeat) {
+                app.pop();
                 return;
             }
-            if (e.button == PadButton::R2 && !e.repeat) {
-                if (data.page < data.totalPages) {
-                    loadPage(data.page + 1);
+            if ((e.button == PadButton::L2 || e.button == PadButton::R2) && !e.repeat) {
+                const int base = pendingPage > 0 ? pendingPage : (data.page > 0 ? data.page : 1);
+                const int maxPage = std::max(1, std::min(data.totalPages, 500));
+                const int delta = e.button == PadButton::L2 ? -1 : 1;
+                const int target = std::max(1, std::min(maxPage, base + delta));
+                if (target != base) {
+                    pendingPage = target;
+                    pageDebounceAt = clockx::monotonic() + 0.18;
+                    pageLabel->setText(data.totalPages > 0
+                                       ? std::to_string(target) + " / " + std::to_string(maxPage)
+                                       : "");
+                    redraw();
                 }
                 return;
             }
@@ -619,8 +633,14 @@ namespace {
         }
 
         void loadPage(int page) {
+            page = std::max(1, std::min(page, 500));
+            if (loading && page == loadingPage) {
+                return;
+            }
+            pendingPage = 0;
             if (!app.seerr().configured()) {
                 loading = false;
+                loadingPage = 0;
                 spinner->setVisibility(Visibility::Hidden);
                 grid->setVisibility(Visibility::Hidden);
                 empty->set(tr("seerr.unconfigured.title"), tr("seerr.unconfigured.body"));
@@ -630,11 +650,13 @@ namespace {
                 return;
             }
             loading = true;
+            loadingPage = page;
             empty->setVisibility(Visibility::Hidden);
             spinner->setVisibility(Visibility::Visible);
             filter.page = page;
             auto cb = guardedArgs([this](bool ok, const seerr::PagedMedia &res, const std::string &err) {
                 loading = false;
+                loadingPage = 0;
                 spinner->setVisibility(Visibility::Hidden);
                 if (!ok) {
                     grid->setVisibility(Visibility::Hidden);
@@ -758,7 +780,9 @@ namespace {
                                : tr("seerr.heading.discover"));
                 meta->setText(tr("seerr.tab.request"));
             }
-            pageLabel->setText(data.totalPages > 0 ? std::to_string(data.page) + " / " + std::to_string(data.totalPages)
+            const int shownPage = pendingPage > 0 ? pendingPage : data.page;
+            const int shownTotal = std::max(1, std::min(data.totalPages, 500));
+            pageLabel->setText(data.totalPages > 0 ? std::to_string(shownPage) + " / " + std::to_string(shownTotal)
                                                    : "");
             chipSort->setText(filter.sortBy == "vote_average.desc" ? tr("seerr.filter.sort_rating")
                               : filter.sortBy.find("date") != std::string::npos ? tr("seerr.filter.sort_newest")   // i18n-exempt: API key
@@ -795,6 +819,9 @@ namespace {
         ui::Spinner *spinner = nullptr;
         bool loading = false;
         bool needsRefresh = false;
+        int loadingPage = 0;
+        int pendingPage = 0;
+        double pageDebounceAt = 0.0;
         unsigned imageGen = 0;
         CancelToken token;
         CancelToken genreToken;
