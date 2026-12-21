@@ -11,6 +11,7 @@
 
 #include "check.h"
 #include "data_v040_fixture.h"
+#include "../../src/app/edition.h"
 #include "../../src/downloads/download_manager.h"
 #include "../../src/media/user_playlists.h"
 #include "../../src/platform/fs.h"
@@ -337,7 +338,7 @@ TEST(data_directory_in_place_of_a_file) {
     std::string w;
     SettingsStore settings(dir);
     settings.load(&w);
-    CHECK_EQ(settings.get().accentColor, std::string("white"));   // defaults: the loading screen is V7 White
+    CHECK_EQ(settings.get().accentColor, std::string(edition::CURRENT == edition::Kind::Premium ? "gold" : "white"));
     std::string err;
     CHECK(!settings.save(&err));
     CHECK(err.find("is a directory") != std::string::npos);

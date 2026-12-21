@@ -22,6 +22,7 @@ int clampNextCardSeconds(int seconds) {
     }
     return best;
 }
+#include "../app/edition.h"
 #include "../core/json.h"
 #include "../i18n/i18n.h"
 #include "../platform/fs.h"
@@ -29,8 +30,9 @@ int clampNextCardSeconds(int seconds) {
 #include "../ui/palette.h"
 
 namespace {
-    // the interface design the file was written with (1: the V7 design, design-references/)
-    constexpr int UI_DESIGN = 2;   // 1: the V7 design (NG16, Coral); 2: V7 White the default (NG16-FIX1)
+    // the interface design the file was written with:
+    // 1: NG16 (Coral), 2: NG16-FIX1 (White), 3: Premium Champagne Gold default
+    constexpr int UI_DESIGN = 3;
 }
 
 namespace {
@@ -180,8 +182,9 @@ std::string SettingsStore::serialize() const {
     root.set("language", json::Value::makeString(i18n::code(i18n::fromCode(settings.language))));   // §10: a known code, else "en"
     root.set("keyboardLayout", json::Value::makeString(settings.keyboardLayout == "us" || settings.keyboardLayout == "tr"
                                                        ? settings.keyboardLayout : "auto"));
+    const int defAccent = edition::CURRENT == edition::Kind::Premium ? palette::GOLD_ACCENT : palette::DEFAULT_ACCENT;
     int accent = palette::accentIndex(settings.accentColor.c_str());
-    root.set("accentColor", json::Value::makeString(palette::ACCENTS[accent < 0 ? palette::DEFAULT_ACCENT : accent].key));
+    root.set("accentColor", json::Value::makeString(palette::ACCENTS[accent < 0 ? defAccent : accent].key));
     root.set("uiDesign", json::Value::makeInt(UI_DESIGN));
     json::Value orders = json::Value::makeObject();
     for (const auto &o: settings.sortOrders) {
@@ -332,16 +335,20 @@ bool SettingsStore::deserialize(const std::string &text, std::string *error) {
     s.language = i18n::code(i18n::fromCode(lang));   // §10: the seven UI languages; anything else is English
     std::string layout = root["keyboardLayout"].asString("auto");
     s.keyboardLayout = layout == "us" || layout == "tr" ? layout : "auto";
-    // optional (added with V7 IPTV): missing or unknown -> the default accent
+    // optional (added with V7 IPTV): missing or unknown -> the edition default accent
+    const int defAccent = edition::CURRENT == edition::Kind::Premium ? palette::GOLD_ACCENT : palette::DEFAULT_ACCENT;
     int accent = palette::accentIndex(root["accentColor"].asString("").c_str());
-    // the defaults of earlier designs become today's, V7 White, once: V7 Blue of files written before the V7 design (no
-    // uiDesign), V7 Coral of NG16's (uiDesign 1, where Coral was the default). A colour the user picked (anything
-    // else) stays; Blue or Coral picked after the update stays.
+    // the defaults of earlier designs become today's default once: V7 Blue of files written before the V7 design (no
+    // uiDesign), V7 Coral of NG16's (uiDesign 1, where Coral was the default), and V7 White of NG16-FIX1 (uiDesign 2)
+    // on Premium builds. A colour the user picked (anything else) stays; a previous default picked after the update stays.
     const int64_t design = root["uiDesign"].asInt(0);
     if ((accent == palette::PREVIOUS_DEFAULT_ACCENT && design < 1) || (accent == palette::CORAL_ACCENT && design < 2)) {
         accent = palette::DEFAULT_ACCENT;
     }
-    s.accentColor = palette::ACCENTS[accent < 0 ? palette::DEFAULT_ACCENT : accent].key;
+    if (edition::CURRENT == edition::Kind::Premium && accent == palette::DEFAULT_ACCENT && design < 3) {
+        accent = palette::GOLD_ACCENT;
+    }
+    s.accentColor = palette::ACCENTS[accent < 0 ? defAccent : accent].key;
     for (const auto &o: root["sortOrders"].members()) {
         std::string key = o.second.asString();
         if (o.first.size() <= 80 && iptv::sortModeFromKey(key) != iptv::SortMode::Provider) {

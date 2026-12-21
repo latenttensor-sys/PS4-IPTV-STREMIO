@@ -1,11 +1,13 @@
 // Renders the V7 Player package images from the app's own brand geometry (src/ui/brand_art.h) as binary PPM files;
 // assets/make_brand.sh turns them into the PNGs the PKG carries:
-//   pic1.ppm   1920 x 1080: the system's start image: a neutral page and monogram (no accent colour)
-//   icon0.ppm  512 x 512:   the home-screen icon (V7 White): V7 Player Lite's
-//   icon0-premium.ppm       V7 Player Premium's (champagne gold, a gold rule under the monogram)
+//   pic1.ppm          1920 x 1080: the system's start image: a neutral page and monogram (no accent colour)
+//   pic1-premium.ppm  1920 x 1080: V7 Player Premium's start image (champagne gold glow, monogram, and rule)
+//   icon0.ppm         512 x 512:   the home-screen icon (V7 White): V7 Player Lite's
+//   icon0-premium.ppm              V7 Player Premium's (champagne gold, a gold rule under the monogram)
 //   preview-<accent>.ppm  (with --previews) the loading screen's first frame in every accent, for review only
 // Usage: brand_render <output dir> [--previews]
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -45,6 +47,22 @@ int main(int argc, char **argv) {
     brandart::Mesh splash;
     brandart::splash::startImage(splash);
     if (!writePpm(out + "/pic1.ppm", brandraster::render(splash, 1920, 1080, blue.background, 3, true))) {
+        return 1;
+    }
+    // V7 Player Premium's champagne gold start image: soft gold glows, monogram, and matching horizontal rule
+    const brandart::Colors gold = brandart::icon::premiumColors();
+    brandart::Mesh splashPremium;
+    brandart::splash::background(splashPremium, gold);
+    brandart::splash::logo(splashPremium, gold);
+    {
+        const float ruleW = 140.0f;
+        const float ruleH = 4.0f;
+        const float ruleY = std::round(brandart::splash::LOGO_CY + brandart::splash::LOGO_H / 2 + 48.0f);
+        brandart::addRect(splashPremium, std::round(brandart::splash::W / 2 - ruleW / 2), ruleY, ruleW, ruleH,
+                          gold.hi, gold.mid);
+    }
+    if (!writePpm(out + "/pic1-premium.ppm",
+                  brandraster::render(splashPremium, 1920, 1080, gold.background, 3, true))) {
         return 1;
     }
     brandart::Mesh icon;

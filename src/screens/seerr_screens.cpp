@@ -161,21 +161,23 @@ namespace {
             detailLine->setMaxWidth(w);
             detailLine->setMaxLines(4);
 
-            const char *caps[4] = {"seerr.settings.edit_url", "seerr.settings.connect", "seerr.settings.pick_jf",
-                                   "seerr.requests.title"};
             for (int i = 0; i < 4; i++) {
-                buttons[i] = new ui::Button(tr(caps[i]), FloatRect(0, 0, 280, 62), i == 1);
+                buttons[i] = new ui::Button("", FloatRect(0, 0, 280, 62), i == 1);
                 add(buttons[i]);
             }
-            screens::layoutButtons(buttons, 4, x, 580, theme::CONTENT_W);
 
             screens::hintBar(this, {{A::Confirm, tr("common.select")}, {A::Back, tr("common.back")}});
             refresh();
         }
 
-        ~SeerrSettingsScreen() override { token.cancel(); }
+        ~SeerrSettingsScreen() override {
+            token.cancel();
+            discoverToken.cancel();
+        }
 
         const char *name() const override { return "seerr-settings"; }
+
+        void onResume() override { refresh(); }
 
         void handleInput(const InputEvent &e) override {
             if (e.button == PadButton::Circle && !e.repeat) {
@@ -184,42 +186,113 @@ namespace {
             }
             if (e.button == PadButton::Left || e.button == PadButton::Right) {
                 const int d = e.button == PadButton::Right ? 1 : -1;
-                focus = std::max(0, std::min(3, focus + d));
+                focus = std::max(0, std::min(buttonCount - 1, focus + d));
                 refresh();
                 return;
             }
-            if (e.button == PadButton::Cross && !e.repeat) {
-                if (focus == 0) {
-                    app.push(screens::makeKeyboard(app, tr("seerr.settings.url_label"),
-                                                   app.settings().get().seerrUrl, false,
-                                                   guardedArgs([this](const std::string &v) {
-                                                       app.settings().get().seerrUrl = v;
-                                                       std::string serr;
-                                                       if (!app.settings().save(&serr)) {
-                                                           app.toast(tr("settings.save_failed"), ToastKind::Error);
-                                                       }
-                                                       app.seerr().clearSession();
-                                                       refresh();
-                                                   })));
-                } else if (focus == 1) {
-                    busy = true;
-                    statusLine->setText(tr("seerr.settings.connecting"));
-                    redraw();
-                    token.cancel();
-                    token = app.seerr().connect(guardedArgs([this](const SeerrService::ConnectOutcome &o) {
-                        busy = false;
-                        app.toast(o.message, o.ok ? ToastKind::Success : ToastKind::Error);
-                        refresh();
-                    }));
-                } else if (focus == 2) {
-                    pickJellyfinProfile();
-                } else if (focus == 3) {
-                    app.push(screens::makeSeerrRequests(app));
-                }
+            if (e.button == PadButton::Cross && !e.repeat && focus < buttonCount) {
+                runAction(actions[focus]);
             }
         }
 
     private:
+        enum BtnAct {
+            ActEditUrl,
+            ActConnect,
+            ActDiscover,
+            ActPickJf
+        };
+
+        void runAction(BtnAct act) {
+            if (act == ActEditUrl) {
+                app.push(screens::makeKeyboard(app, tr("seerr.settings.url_label"),
+                                               app.settings().get().seerrUrl, false,
+                                               guardedArgs([this](const std::string &v) {
+                                                   discoverToken.cancel();
+                                                   discovering = false;
+                                                   app.settings().get().seerrUrl = v;
+                                                   std::string serr;
+                                                   if (!app.settings().save(&serr)) {
+                                                       app.toast(tr("settings.save_failed"), ToastKind::Error);
+                                                   }
+                                                   app.seerr().clearSession();
+                                                   refresh();
+                                               })));
+            } else if (act == ActConnect) {
+                startConnect();
+            } else if (act == ActDiscover) {
+                startDiscover();
+            } else if (act == ActPickJf) {
+                pickJellyfinProfile();
+            }
+        }
+
+        void startConnect() {
+            discovering = false;
+            discoverToken.cancel();
+            busy = true;
+            statusLine->setText(tr("seerr.settings.connecting"));
+            redraw();
+            token.cancel();
+            token = app.seerr().connect(guardedArgs([this](const SeerrService::ConnectOutcome &o) {
+                busy = false;
+                app.toast(o.message, o.ok ? ToastKind::Success : ToastKind::Error);
+                refresh();
+            }));
+        }
+
+        void applyDiscoveredUrl(const std::string &url, bool toastFound) {
+            app.settings().get().seerrUrl = url;
+            std::string serr;
+            if (!app.settings().save(&serr)) {
+                app.toast(tr("settings.save_failed"), ToastKind::Error);
+            }
+            app.seerr().clearSession();
+            if (toastFound) {
+                app.toast(tr("seerr.discover.found_one", {url}), ToastKind::Success);
+            }
+            startConnect();
+        }
+
+        void startDiscover() {
+            busy = false;
+            token.cancel();
+            discovering = true;
+            statusLine->setText(tr("seerr.discover.searching"));
+            detailLine->setText("");
+            redraw();
+            discoverToken.cancel();
+            discoverToken = app.seerr().discoverLan(
+                    "", true,
+                    guardedArgs([this](const std::vector<landisc::SeerrServer> &list) {
+                        discovering = false;
+                        if (list.empty()) {
+                            app.toast(tr("seerr.discover.none"), ToastKind::Info);
+                            refresh();
+                            return;
+                        }
+                        if (list.size() == 1) {
+                            applyDiscoveredUrl(list[0].url, true);
+                            return;
+                        }
+                        std::vector<std::string> labels;
+                        labels.reserve(list.size());
+                        for (const auto &s: list) {
+                            labels.push_back(s.version.empty()
+                                             ? s.url
+                                             : tr("seerr.discover.item_version", {s.url, s.version}));
+                        }
+                        refresh();
+                        app.push(screens::makeChoicePicker(
+                                app, tr("seerr.discover.pick_title"), labels, 0,
+                                whileAlive([this, list](int idx) {
+                                    if (idx >= 0 && idx < (int) list.size()) {
+                                        applyDiscoveredUrl(list[(size_t) idx].url, false);
+                                    }
+                                })));
+                    }));
+        }
+
         void pickJellyfinProfile() {
             std::vector<std::string> ids = {""};
             std::vector<std::string> labels = {tr("seerr.settings.auto_jf")};
@@ -253,6 +326,13 @@ namespace {
             urlText->setText(u.empty() ? "http://example.com:8080" : u);
             urlText->setColor(u.empty() ? theme::textMuted() : theme::textStrong());
 
+            int jfCount = 0;
+            for (const iptv::Profile &p: app.profiles().profiles()) {
+                if (p.isMediaServer()) {
+                    jfCount++;
+                }
+            }
+
             bool multi = false;
             const iptv::Profile *jf = app.seerr().linkedJellyfinProfile(&multi);
             if (jf) {
@@ -263,7 +343,10 @@ namespace {
                 jfLine->setText(tr("seerr.settings.no_jf"));
             }
 
-            if (busy) {
+            if (discovering) {
+                statusLine->setText(tr("seerr.discover.searching"));
+                detailLine->setText("");
+            } else if (busy) {
                 statusLine->setText(tr("seerr.settings.connecting"));
             } else if (app.seerr().signedIn()) {
                 const auto st = app.seerr().serverStatus();
@@ -280,9 +363,28 @@ namespace {
                 detailLine->setText(tr("seerr.settings.desc"));
             }
 
+            buttonCount = 0;
+            actions[buttonCount] = ActEditUrl;
+            buttons[buttonCount]->setText(tr("seerr.settings.edit_url"));
+            buttonCount++;
+            actions[buttonCount] = ActConnect;
+            buttons[buttonCount]->setText(tr("seerr.settings.connect"));
+            buttonCount++;
+            actions[buttonCount] = ActDiscover;
+            buttons[buttonCount]->setText(tr("seerr.discover.find_button"));
+            buttonCount++;
+            if (jfCount > 1) {
+                actions[buttonCount] = ActPickJf;
+                buttons[buttonCount]->setText(tr("seerr.settings.pick_jf"));
+                buttonCount++;
+            }
+
+            focus = std::max(0, std::min(buttonCount - 1, focus));
             for (int i = 0; i < 4; i++) {
+                buttons[i]->setVisibility(i < buttonCount ? Visibility::Visible : Visibility::Hidden);
                 buttons[i]->setFocused(i == focus);
             }
+            screens::layoutButtons(buttons, buttonCount, theme::SAFE_X, 580, theme::CONTENT_W);
             redraw();
         }
 
@@ -292,9 +394,13 @@ namespace {
         ui::Label *statusLine = nullptr;
         ui::Label *detailLine = nullptr;
         ui::Button *buttons[4] = {};
+        BtnAct actions[4] = {};
+        int buttonCount = 0;
         int focus = 0;
         bool busy = false;
+        bool discovering = false;
         CancelToken token;
+        CancelToken discoverToken;
     };
 
     // ------------------------------------------------------------------ Seerr Browse / Discover / Filter Screen
@@ -307,7 +413,7 @@ namespace {
                                          : screens::Section::Discover;
             screens::breadcrumb(this, sec);
 
-            // Top sub-tab bar matching approved mockups (Library | Request (Seerr) + Filter + Sort)
+            // Top sub-tab bar matching approved mockups (Library | Request (Seerr) + Requests + Filter + Sort)
             float x = theme::SAFE_X - ui::Chip::PAD;
             chipLibrary = new ui::Chip(tr("seerr.tab.library"), x, 152, 0, 48);
             chipLibrary->setState(false, false);
@@ -316,12 +422,16 @@ namespace {
             chipSeerr = new ui::Chip(tr("seerr.tab.request"), x, 152, 0, 48);
             chipSeerr->setState(true, false);
             add(chipSeerr);
-            chipFilter = new ui::Chip(tr("seerr.filter.button"), 1360, 152, 0, 48);
+            chipRequests = new ui::Chip(tr("seerr.requests.short"), 0, 152, 0, 48);
+            chipRequests->setState(false, false);
+            add(chipRequests);
+            chipFilter = new ui::Chip(tr("seerr.filter.button"), 0, 152, 0, 48);
             chipFilter->setState(false, false);
             add(chipFilter);
-            chipSort = new ui::Chip(tr("seerr.sort.button"), 1576, 152, 0, 48);
+            chipSort = new ui::Chip(tr("seerr.sort.button"), 0, 152, 0, 48);
             chipSort->setState(false, false);
             add(chipSort);
+            layoutTopChips();
 
             title = ui::label(this, "", theme::HEADING, theme::SAFE_X, 214, ui::Weight::SemiBold, theme::textStrong());
             title->setMaxWidth(theme::CONTENT_W - 220);
@@ -345,6 +455,7 @@ namespace {
             screens::bottomFade(this);
             screens::hintBar(this, {{A::Confirm, tr("seerr.hint.details")},
                                     {A::Options, tr("seerr.hint.filter")},
+                                    {A::NextEpisode, tr("seerr.requests.short")},
                                     {A::Page, tr("seerr.hint.switch_mode")},
                                     {A::Back, tr("common.back")}});
 
@@ -404,6 +515,10 @@ namespace {
                 if (data.page < data.totalPages) {
                     loadPage(data.page + 1);
                 }
+                return;
+            }
+            if (e.button == PadButton::R1 && !e.repeat) {
+                app.push(screens::makeSeerrRequests(app));
                 return;
             }
             if ((e.button == PadButton::Triangle || e.button == PadButton::Options) && !e.repeat) {
@@ -614,6 +729,16 @@ namespace {
                                                })));
         }
 
+        void layoutTopChips() {
+            float rx = layout::SAFE_RIGHT;
+            rx -= chipSort->width();
+            chipSort->setPosition(rx, 152);
+            rx -= 12 + chipFilter->width();
+            chipFilter->setPosition(rx, 152);
+            rx -= 12 + chipRequests->width();
+            chipRequests->setPosition(rx, 152);
+        }
+
         void refreshHeader() {
             const int idx = grid->selected();
             if (!data.results.empty() && idx >= 0 && idx < (int) data.results.size()) {
@@ -639,6 +764,7 @@ namespace {
                               : filter.sortBy.find("date") != std::string::npos ? tr("seerr.filter.sort_newest")   // i18n-exempt: API key
                               : mode == screens::SeerrBrowseMode::Discover ? tr("seerr.sort.trending")
                               : tr("seerr.filter.sort_popular"));
+            layoutTopChips();
         }
 
         void requestImages() {
@@ -658,6 +784,7 @@ namespace {
         Adapter adapter{this};
         ui::Chip *chipLibrary = nullptr;
         ui::Chip *chipSeerr = nullptr;
+        ui::Chip *chipRequests = nullptr;
         ui::Chip *chipFilter = nullptr;
         ui::Chip *chipSort = nullptr;
         ui::Label *title = nullptr;

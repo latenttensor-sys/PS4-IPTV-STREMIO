@@ -16,6 +16,7 @@
 #ifndef PS4IPTV_UI_THEME_H
 #define PS4IPTV_UI_THEME_H
 
+#include "../app/edition.h"
 #include "cross2d/c2d.h"
 #include "layout.h"
 #include "palette.h"
@@ -86,14 +87,18 @@ namespace theme {
     inline c2d::Color color(palette::Rgba v) { return {v.r, v.g, v.b, v.a}; }
 
     // ---------------------------------------------------------------- accent (Settings > Appearance)
+    inline int defaultAccentIndex() {
+        return edition::CURRENT == edition::Kind::Premium ? palette::GOLD_ACCENT : palette::DEFAULT_ACCENT;
+    }
+
     inline int &accentSlot() {
-        static int index = palette::DEFAULT_ACCENT;
+        static int index = defaultAccentIndex();
         return index;
     }
 
-    // out-of-range values fall back to the default (V7 Coral)
+    // out-of-range values fall back to the edition default (Champagne Gold on Premium, V7 White on Lite)
     inline void setAccent(int index) {
-        accentSlot() = index >= 0 && index < palette::ACCENT_COUNT ? index : palette::DEFAULT_ACCENT;
+        accentSlot() = index >= 0 && index < palette::ACCENT_COUNT ? index : defaultAccentIndex();
     }
 
     inline int accentIndex() { return accentSlot(); }

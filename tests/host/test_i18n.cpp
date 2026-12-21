@@ -620,7 +620,8 @@ TEST(i18n_branding_is_v7_player) {
     // every accent preset has a name in both languages
     for (const char *key: {"appearance.accent.blue", "appearance.accent.cyan", "appearance.accent.teal",
                            "appearance.accent.green", "appearance.accent.purple", "appearance.accent.magenta",
-                           "appearance.accent.red", "appearance.accent.orange", "appearance.accent.white"}) {
+                           "appearance.accent.red", "appearance.accent.orange", "appearance.accent.white",
+                           "appearance.accent.gold"}) {
         for (Language l: i18n::languages()) {
             CHECK(!i18n::lookup(l, key).empty());
         }

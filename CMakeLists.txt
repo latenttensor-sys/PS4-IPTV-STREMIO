@@ -61,14 +61,17 @@ if (V7_NATIVE_TEST_TITLE)
     set(APP_TITLE_ID "VNPL00001")   # beside V7 Player, never over it
     set(APP_PKG_TITLE "V7 Player Native")
     set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon0.png")
+    set(APP_PIC1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/pic1.png")
 elseif (V7_EDITION STREQUAL "premium" AND NOT PS4IPTV_CHECKPOINT)
     set(APP_TITLE_ID "IPTV00003")   # V7 Player Premium
     set(APP_PKG_TITLE "V7 Player Premium")
     set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon0-premium.png")
+    set(APP_PIC1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/pic1-premium.png")
 else ()
     set(APP_TITLE_ID "IPTV00002")   # unique: not PPLA00001 (pPlay), IPTV00001 (old experiment), IPTT00001 (test)
     set(APP_PKG_TITLE "V7 Player Lite")
     set(APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon0.png")
+    set(APP_PIC1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/pic1.png")
 endif ()
 set(PS4IPTV_APP_TITLE_ID "" CACHE STRING "Optional override for PS4 TITLE_ID (4 uppercase letters + 5 digits)")
 set(PS4IPTV_APP_PKG_TITLE "" CACHE STRING "Optional override for PS4 package TITLE")
@@ -406,7 +409,7 @@ file(GLOB_RECURSE PKG_PPLAY_INPUTS CONFIGURE_DEPENDS LIST_DIRECTORIES false
         "${PPLAY_DIR}/data/ps4/romfs/sce_module/*" "${PPLAY_DIR}/data/ps4/romfs/sce_sys/about/*")
 set(PKG_INPUTS ${PKG_PPLAY_INPUTS}
         "${APP_ICON}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/assets/pic1.png"
+        "${APP_PIC1}"
         "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/SOURCE.txt"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf"
@@ -421,9 +424,9 @@ add_custom_target(${PROJECT_NAME}_data
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${PPLAY_DIR}/data/ps4/romfs/sce_module" "${PKG_ROMFS}/sce_module"
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${PPLAY_DIR}/data/ps4/romfs/sce_sys/about" "${PKG_ROMFS}/sce_sys/about"
         # the home-screen icon and the system's start image (assets/make_brand.sh renders both from the app's own
-        # brand geometry; pic1 is the neutral start image)
+        # brand geometry; Premium carries the champagne gold start image, Lite the neutral one)
         COMMAND ${CMAKE_COMMAND} -E copy "${APP_ICON}" "${PKG_ROMFS}/sce_sys/icon0.png"
-        COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/assets/pic1.png" "${PKG_ROMFS}/sce_sys/pic1.png"
+        COMMAND ${CMAKE_COMMAND} -E copy "${APP_PIC1}" "${PKG_ROMFS}/sce_sys/pic1.png"
         COMMAND ${CMAKE_COMMAND} -E copy
                 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/inter/Inter-Regular.ttf"
                 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/inter/Inter-SemiBold.ttf"

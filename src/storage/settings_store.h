@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../app/crash_guard.h"
+#include "../app/edition.h"
 #include "../iptv/sorting.h"
 #include "../iptv/stream_quality.h"
 #include "../player/display.h"
@@ -127,9 +128,10 @@ struct Settings {
     // provider or region. Files written before format version 2 had no language choice: they get English.
     std::string language = "en";
     // Settings > Appearance > Accent color: a palette::ACCENTS key. Files without it (written before V7 IPTV)
-    // and unknown values get the default, V7 White; nothing else in the file changes meaning. The defaults of earlier
-    // designs (V7 Blue without "uiDesign", V7 Coral with uiDesign 1) become V7 White once.
-    std::string accentColor = "white";
+    // and unknown values get the edition default (Champagne Gold on Premium, V7 White on Lite); nothing else in the
+    // file changes meaning. Earlier defaults migrate once (V7 Blue without uiDesign, V7 Coral with uiDesign 1, and
+    // V7 White with uiDesign 2 on Premium).
+    std::string accentColor = edition::CURRENT == edition::Kind::Premium ? "gold" : "white";
     // Settings > Language > Keyboard layout of a physical USB / Bluetooth keyboard: "auto" (Turkish Q when the UI
     // is Turkish, else US), "us" or "tr". Files without it get "auto".
     std::string keyboardLayout = "auto";

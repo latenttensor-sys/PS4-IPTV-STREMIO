@@ -183,9 +183,10 @@ TEST(layout_settings) {
     CHECK(SECTION_Y + 32 * 1.25f < LIST_Y);
     CHECK_EQ(listRows(LIST_H, ROW_H, 0), 9);
     CHECK(LIST_Y + LIST_H <= CONTENT_BOTTOM);
-    // the accent presets fill the palette grid exactly (2 x 5: V7 White, V7 Coral and the earlier presets, whole names)
-    CHECK_EQ(palette::ACCENT_COUNT % PALETTE_COLUMNS, 0);
-    CHECK_EQ(palette::ACCENT_COUNT / PALETTE_COLUMNS, 5);
+    // the accent presets fit the palette grid (2 columns, partial last row allowed: 11 presets = 6 rows)
+    const int paletteRows = (palette::ACCENT_COUNT + PALETTE_COLUMNS - 1) / PALETTE_COLUMNS;
+    CHECK(paletteRows >= 5 && paletteRows <= 6);
+    CHECK(paletteRows + 1 <= listRows(LIST_H, ROW_H, 0));   // palette rows + Load images fit without scrolling
     // nine categories fit the rail without scrolling
     CHECK(listRows(CONTENT_BOTTOM - CONTENT_TOP, CAT_ROW_H, RAIL_ROW_GAP) >= 9);
 }

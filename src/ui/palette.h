@@ -80,12 +80,15 @@ namespace palette {
             {"purple", "appearance.accent.purple", rgb(160, 120, 255), rgb(196, 172, 255), rgb(43, 40, 52), rgb(40, 38, 48), D, rgb(228, 170, 255)},
             {"magenta", "appearance.accent.magenta", rgb(232, 90, 170), rgb(255, 150, 210), rgb(48, 38, 47), rgb(43, 37, 44), D, rgb(255, 158, 232)},
             {"red", "appearance.accent.red", rgb(240, 84, 84), rgb(255, 140, 138), rgb(48, 38, 42), rgb(43, 36, 40), D, rgb(255, 140, 146)},
-            {"orange", "appearance.accent.orange", rgb(255, 146, 52), rgb(255, 184, 112), rgb(49, 42, 40), rgb(44, 39, 39), D, rgb(255, 218, 110)}};
+            {"orange", "appearance.accent.orange", rgb(255, 146, 52), rgb(255, 184, 112), rgb(49, 42, 40), rgb(44, 39, 39), D, rgb(255, 218, 110)},
+            // Premium Champagne Gold (matches brandart::icon::premiumColors())
+            {"gold", "appearance.accent.gold", rgb(214, 184, 128), rgb(232, 206, 150), rgb(48, 44, 38), rgb(44, 40, 36), D, rgb(255, 236, 190)}};
 
     constexpr int ACCENT_COUNT = (int) (sizeof(ACCENTS) / sizeof(ACCENTS[0]));
     constexpr int DEFAULT_ACCENT = 0;            // V7 White (NG16-FIX1)
     constexpr int CORAL_ACCENT = 1;              // V7 Coral: NG16's default (settings migration, uiDesign 1)
     constexpr int PREVIOUS_DEFAULT_ACCENT = 2;   // V7 Blue: the default before the V7 design (settings migration)
+    constexpr int GOLD_ACCENT = 10;              // Champagne Gold: Premium edition default (uiDesign 3)
 
     // index of a settings key, -1 when unknown
     inline int accentIndex(const char *key) {

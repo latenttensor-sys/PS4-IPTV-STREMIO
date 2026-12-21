@@ -26,9 +26,9 @@ _spec.loader.exec_module(vp)
 require, digest, run = vp.require, vp.digest, vp.run
 
 EDITIONS = {
-    "lite": ("V7 Player Lite", "IPTV00002", "assets/icon0.png", "lite", "/data/PS4IPTV/"),
-    "premium": ("V7 Player Premium", "IPTV00003", "assets/icon0-premium.png", "premium", "/data/PS4IPTV/"),
-    "seerr": ("V7 Player Seerr", "SRPL00001", "assets/icon0-premium.png", "premium", "/data/V7SEERR/"),
+    "lite": ("V7 Player Lite", "IPTV00002", "assets/icon0.png", "assets/pic1.png", "lite", "/data/PS4IPTV/"),
+    "premium": ("V7 Player Premium", "IPTV00003", "assets/icon0-premium.png", "assets/pic1-premium.png", "premium", "/data/PS4IPTV/"),
+    "seerr": ("V7 Player Seerr", "SRPL00001", "assets/icon0-premium.png", "assets/pic1-premium.png", "premium", "/data/V7SEERR/"),
 }
 
 
@@ -46,7 +46,7 @@ def main():
     args = parser.parse_args()
     edition, release_id, version = args.edition, args.release_id, args.version
     build, pkg, out = (Path(p).resolve() for p in (args.build, args.pkg, args.out))
-    title, title_id, icon, edition_tag, data_dir = EDITIONS[edition]
+    title, title_id, icon, pic1, edition_tag, data_dir = EDITIONS[edition]
     if args.title is not None:
         title = args.title
     if args.title_id is not None:
@@ -98,7 +98,7 @@ def main():
     require(fields.get("ATTRIBUTE") == 536870912, f"attribute {fields.get('ATTRIBUTE')!r}, expected 536870912")
 
     require(digest(actual["sce_sys/icon0.png"]) == digest(REPO / icon), f"the icon is not {icon}")
-    require(digest(actual["sce_sys/pic1.png"]) == digest(REPO / "assets/pic1.png"), "the start image differs")
+    require(digest(actual["sce_sys/pic1.png"]) == digest(REPO / pic1), f"the start image is not {pic1}")
     for name, source in (("LICENSE.txt", "LICENSE"), ("NOTICE.txt", "NOTICE"), ("SOURCE.txt", "docs/SOURCE.txt")):
         require(name in actual and digest(actual[name]) == digest(REPO / source), f"{name} missing or not {source}")
     engineering = [n for n in actual if n.startswith("assets/hw-validation/")]

@@ -5,10 +5,12 @@
 #include "../app/edition.h"
 #include "../core/format.h"
 #include "../core/url.h"
+#include "../iptv/lan_discovery.h"
 #include "../iptv/m3u.h"
 #include "../iptv/mediabrowser.h"
 #include "../iptv/stremio.h"
 #include "../iptv/stalker.h"
+#include "../network/jobs.h"
 #include "../platform/clock.h"
 #include "../platform/log.h"
 #include "../storage/catalog_cache.h"
@@ -466,14 +468,26 @@ namespace {
                                                   tr(captions[i]));
                 add(fields[i]);
             }
-            const char *labels[] = {"profile.test", "profile.save_connect", "common.cancel"};
-            float x = theme::SAFE_X;
-            for (int i = 0; i < 3; i++) {
-                float w = i == 2 ? 220.0f : 340.0f;
-                float by = 230 + (float) fieldCount * 104 + 44;   // under the last field (2: 482, 3: 586, 4: 690)
-                buttons[i] = new ui::Button(tr(labels[i]), FloatRect(x, by, w, 84), i == 1);
-                add(buttons[i]);
-                x += w + 24;
+            float by = 230 + (float) fieldCount * 104 + 44;   // under the last field (2: 482, 3: 586, 4: 690)
+            if (media) {
+                buttonCount = 4;
+                const char *mediaLabels[] = {"profile.test", "profile.save_connect", "jellyfin.discover.find_button",
+                                             "common.cancel"};
+                for (int i = 0; i < buttonCount; i++) {
+                    buttons[i] = new ui::Button(tr(mediaLabels[i]), FloatRect(0, 0, 220, 84), i == 1);
+                    add(buttons[i]);
+                }
+                screens::layoutButtons(buttons, buttonCount, theme::SAFE_X, by, 1000);
+            } else {
+                buttonCount = 3;
+                const char *labels[] = {"profile.test", "profile.save_connect", "common.cancel"};
+                float x = theme::SAFE_X;
+                for (int i = 0; i < buttonCount; i++) {
+                    float w = i == 2 ? 220.0f : 340.0f;
+                    buttons[i] = new ui::Button(tr(labels[i]), FloatRect(x, by, w, 84), i == 1);
+                    add(buttons[i]);
+                    x += w + 24;
+                }
             }
             status = ui::box(this, FloatRect(1160, 230, 664, 544), theme::surface(), theme::RADIUS);
             statusTitle = ui::label(status, tr("profile.connection"), theme::HEADING, 40, 36, ui::Weight::SemiBold);
@@ -491,6 +505,8 @@ namespace {
 
         ~ProfileEditScreen() override {
             testToken.cancel();
+            discoverToken.cancel();
+            seerrDiscoverToken.cancel();
         }
 
         const char *name() const override { return "profile-edit"; }
@@ -498,14 +514,14 @@ namespace {
         bool animating() const override { return false; }
 
         void tick(double now) override {
-            if (testing && spinner->tick(now)) {
+            if ((testing || discovering) && spinner->tick(now)) {
                 redraw();
             }
         }
 
         // physical keyboard: typing on a focused field opens its editor with what was typed
         bool handleKey(const kbd::Event &k) override {
-            if (k.key != kbd::Key::Char || focus >= fieldCount || testing) {
+            if (k.key != kbd::Key::Char || focus >= fieldCount || testing || discovering) {
                 return false;
             }
             seed = k.text;
@@ -534,12 +550,12 @@ namespace {
                     }
                     break;
                 case PadButton::Right:
-                    if (focus >= firstButton && focus < firstButton + 2) {
+                    if (focus >= firstButton && focus < firstButton + buttonCount - 1) {
                         focus++;
                     }
                     break;
                 case PadButton::Cross:
-                    if (!e.repeat) {
+                    if (!e.repeat && (!(testing || discovering) || focus >= firstButton)) {
                         activate();
                     }
                     return;
@@ -615,6 +631,13 @@ namespace {
                     break;
                 case 5:
                     test(true);
+                    break;
+                case 6:
+                    if (media) {
+                        discoverJellyfin();
+                    } else {
+                        app.pop();
+                    }
                     break;
                 default:
                     app.pop();
@@ -707,8 +730,72 @@ namespace {
             return "";
         }
 
+        void applyDiscoveredJellyfin(const landisc::JellyfinServer &s) {
+            serverInput = s.address;
+            profile.server = s.address;
+            if (url::trim(profile.name).empty() && !s.name.empty()) {
+                profile.name = s.name;
+            }
+            tested = false;
+            setStatus(tr("jellyfin.discover.found_one", {s.name.empty() ? s.address : s.name}), theme::success());
+            refresh();
+            redraw();
+        }
+
+        void discoverJellyfin() {
+            if (testing || discovering) {
+                return;
+            }
+            discovering = true;
+            spinner->setVisibility(Visibility::Visible);
+            statusTitle->setText(tr("profile.connection"));
+            setStatus(tr("jellyfin.discover.searching"), theme::textSecondary());
+            refresh();
+            redraw();
+            auto found = std::make_shared<std::vector<landisc::JellyfinServer>>();
+            discoverToken.cancel();
+            discoverToken = app.jobs().submit(
+                    JobPriority::Normal, "jellyfin discover",   // i18n-exempt: job name
+                    [found](const CancelToken &t) {
+                        *found = landisc::discoverJellyfinUdp(t.shared(), 1800);
+                    },
+                    guarded([this, found]() {
+                        discovering = false;
+                        spinner->setVisibility(Visibility::Hidden);
+                        if (found->empty()) {
+                            setStatus(tr("jellyfin.discover.none"), theme::warning());
+                            app.toast(tr("jellyfin.discover.none"), ToastKind::Info);
+                            refresh();
+                            redraw();
+                            return;
+                        }
+                        if (found->size() == 1) {
+                            applyDiscoveredJellyfin((*found)[0]);
+                            return;
+                        }
+                        std::vector<std::string> labels;
+                        labels.reserve(found->size());
+                        for (const auto &s: *found) {
+                            labels.push_back(s.name.empty()
+                                             ? s.address
+                                             : tr("jellyfin.discover.item", {s.name, s.address}));
+                        }
+                        setStatus(tr("jellyfin.discover.found_many", {std::to_string(found->size())}),
+                                  theme::success());
+                        refresh();
+                        redraw();
+                        app.push(screens::makeChoicePicker(
+                                app, tr("jellyfin.discover.pick_title"), labels, 0,
+                                whileAlive([this, found](int idx) {
+                                    if (idx >= 0 && idx < (int) found->size()) {
+                                        applyDiscoveredJellyfin((*found)[(size_t) idx]);
+                                    }
+                                })));
+                    }));
+        }
+
         void test(bool thenSave) {
-            if (testing) {
+            if (testing || discovering) {
                 return;
             }
             std::string err = validate();
@@ -793,6 +880,91 @@ namespace {
             }
             app.syncDownloadProfiles();
             LOG_I("profiles", "profile %s saved (%s)", id.c_str(), screens::hostOf(p.server).c_str());
+            if (media && !app.seerr().configured()) {
+                App *appPtr = &app;
+                std::string pid = id;
+                std::string savedServer = p.server;
+                auto goConnect = [appPtr, pid](bool openSeerrSettings) {
+                    const Profile *pf = appPtr->profiles().find(pid);
+                    if (!pf) {
+                        return;
+                    }
+                    appPtr->replaceAll(screens::makeConnect(*appPtr, *pf));
+                    if (openSeerrSettings) {
+                        appPtr->push(screens::makeSeerrSettings(*appPtr));
+                    }
+                };
+                auto applySeerrUrl = [appPtr, pid](const std::string &url, bool toastFound) {
+                    appPtr->settings().get().seerrUrl = url;
+                    std::string serr;
+                    if (!appPtr->settings().save(&serr)) {
+                        appPtr->toast(tr("settings.save_failed"), ToastKind::Error);
+                    }
+                    appPtr->seerr().clearSession();
+                    if (toastFound) {
+                        appPtr->toast(tr("seerr.discover.found_one", {url}), ToastKind::Success);
+                    }
+                    appPtr->seerr().connect([appPtr](const SeerrService::ConnectOutcome &o) {
+                        appPtr->toast(o.message, o.ok ? ToastKind::Success : ToastKind::Error);
+                    });
+                    if (const Profile *pf = appPtr->profiles().find(pid)) {
+                        appPtr->replaceAll(screens::makeConnect(*appPtr, *pf));
+                    }
+                };
+                appPtr->push(screens::makeDialog(
+                        *appPtr, tr("seerr.prompt.title"), tr("seerr.prompt.body"),
+                        {tr("seerr.prompt.search"), tr("seerr.prompt.manual"), tr("seerr.prompt.skip")},
+                        whileAlive([this, appPtr, savedServer, goConnect, applySeerrUrl](int choice) {
+                            if (choice == 0) {
+                                discovering = true;
+                                spinner->setVisibility(Visibility::Visible);
+                                setStatus(tr("seerr.discover.searching"), theme::textSecondary());
+                                refresh();
+                                redraw();
+                                appPtr->toast(tr("seerr.discover.searching"), ToastKind::Info);
+                                seerrDiscoverToken.cancel();
+                                seerrDiscoverToken = appPtr->seerr().discoverLan(
+                                        savedServer, true,
+                                        guardedArgs([this, appPtr, goConnect, applySeerrUrl](
+                                                const std::vector<landisc::SeerrServer> &list) {
+                                            discovering = false;
+                                            spinner->setVisibility(Visibility::Hidden);
+                                            refresh();
+                                            if (list.empty()) {
+                                                appPtr->toast(tr("seerr.discover.none"), ToastKind::Info);
+                                                goConnect(true);
+                                                return;
+                                            }
+                                            if (list.size() == 1) {
+                                                applySeerrUrl(list[0].url, true);
+                                                return;
+                                            }
+                                            std::vector<std::string> labels;
+                                            labels.reserve(list.size());
+                                            for (const auto &s: list) {
+                                                labels.push_back(s.version.empty()
+                                                                 ? s.url
+                                                                 : tr("seerr.discover.item_version",
+                                                                      {s.url, s.version}));
+                                            }
+                                            appPtr->push(screens::makeChoicePicker(
+                                                    *appPtr, tr("seerr.discover.pick_title"), labels, 0,
+                                                    [list, goConnect, applySeerrUrl](int idx) {
+                                                        if (idx >= 0 && idx < (int) list.size()) {
+                                                            applySeerrUrl(list[(size_t) idx].url, false);
+                                                        } else {
+                                                            goConnect(false);
+                                                        }
+                                                    }));
+                                        }));
+                            } else if (choice == 1) {
+                                goConnect(true);
+                            } else {
+                                goConnect(false);
+                            }
+                        })));
+                return;
+            }
             app.replaceAll(screens::makeConnect(app, *app.profiles().find(id)));
         }
 
@@ -821,9 +993,10 @@ namespace {
             for (int i = 0; i < fieldCount; i++) {
                 fields[i]->setFocused(focus == i);
             }
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < buttonCount; i++) {
                 buttons[i]->setFocused(focus == fieldCount + i);
-                buttons[i]->setEnabled(!testing || i == 2);
+                const bool isCancel = (i == buttonCount - 1);
+                buttons[i]->setEnabled((!testing && !discovering) || isCancel);
             }
         }
 
@@ -836,17 +1009,21 @@ namespace {
         bool media = false;        // Jellyfin / Emby server
         bool addon = false;        // Stremio add-on
         int fieldCount = 4;
+        int buttonCount = 3;
         bool tested = false;
         std::string testedRole;   // the tested source is a Stremio helper add-on: its role (subtitles / streams)
         bool testing = false;
+        bool discovering = false;
         int focus = 0;
         screens::FieldRow *fields[4] = {};
-        ui::Button *buttons[3];
+        ui::Button *buttons[4] = {};
         RectangleShape *status;
         ui::Label *statusTitle;
         ui::Label *statusBody;
         ui::Spinner *spinner;
         CancelToken testToken;
+        CancelToken discoverToken;
+        CancelToken seerrDiscoverToken;
     };
 }
 

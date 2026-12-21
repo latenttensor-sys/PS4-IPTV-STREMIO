@@ -105,3 +105,15 @@ TEST(seerr_builders_parsers_and_cookie_extraction) {
     CHECK_EQ(pm.results[0].year, 2024);
     CHECK(pm.results[0].mediaInfo.status == MediaStatus::Available);
 }
+
+TEST(seerr_auth_jellyfin_hostname_omission) {
+    Endpoint omitted = authJellyfinEndpoint("u", "p");
+    CHECK(omitted.method == Method::Post);
+    CHECK_EQ(omitted.path, std::string("/api/v1/auth/jellyfin"));
+    CHECK(omitted.body.find("\"username\":\"u\"") != std::string::npos);
+    CHECK(omitted.body.find("\"password\":\"p\"") != std::string::npos);
+    CHECK(omitted.body.find("hostname") == std::string::npos);
+
+    Endpoint explicitHost = authJellyfinEndpoint("u", "p", "http://192.168.1.10:8096");
+    CHECK(explicitHost.body.find("\"hostname\":\"http://192.168.1.10:8096\"") != std::string::npos);
+}

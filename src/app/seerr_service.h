@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../iptv/lan_discovery.h"
 #include "../iptv/models.h"
 #include "../iptv/seerr_api.h"
 #include "../network/jobs.h"
@@ -66,6 +67,10 @@ public:
 
     // Probe /status + /settings/public, then auto-login via POST /api/v1/auth/jellyfin using the linked profile.
     CancelToken connect(std::function<void(const ConnectOutcome &)> callback);
+
+    // Discover Seerr servers on the LAN: probes preferredUrlOrHost:5055 first, then optionally sweeps its /24 subnet.
+    CancelToken discoverLan(const std::string &preferredUrlOrHost, bool scanSubnet,
+                            std::function<void(const std::vector<landisc::SeerrServer> &servers)> callback);
 
     // Execute ANY of the 218 Seerr OpenAPI endpoints (retries auth once on 401 when Jellyfin creds are available).
     CancelToken call(const seerr::Endpoint &endpoint, std::function<void(const ApiResponse &)> callback);

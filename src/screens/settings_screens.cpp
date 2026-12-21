@@ -417,6 +417,13 @@ namespace {
                     return;
                 case PadButton::Down:
                     list->moveSelection(1);
+                    {
+                        SettingItem &after = items()[(size_t) list->selected()];
+                        if (after.kind == Kind::Palette && paletteColumn >= (int) after.swatches.size()) {
+                            paletteColumn = std::max(0, (int) after.swatches.size() - 1);
+                            list->reload();
+                        }
+                    }
                     refreshPanel();
                     return;
                 case PadButton::Left:

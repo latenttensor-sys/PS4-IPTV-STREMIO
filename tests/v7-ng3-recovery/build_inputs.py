@@ -21,7 +21,7 @@ def sha256(path):
 def manifest(ffmpeg, generation="NG3F"):
     roots = [REPO / p for p in (
         "CMakeLists.txt", "LICENSE", "NOTICE", "src", "cmake", "assets/icon0.png", "assets/pic1.png",
-        "assets/icon0-premium.png", "docs/SOURCE.txt",
+        "assets/icon0-premium.png", "assets/pic1-premium.png", "docs/SOURCE.txt",
         "third_party/inter", "third_party/fonts-fallback", "third_party/fonts-subtitles", "third_party/cacert",
         "third_party/qrcodegen",   # NG27-FIX1: the Stremio sign-in QR code
         "third_party/libwebp",     # NG28: WebP posters (libwebp 1.6.0's decoder)

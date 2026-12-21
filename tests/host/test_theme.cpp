@@ -77,6 +77,9 @@ TEST(theme_every_accent_preset_is_readable) {
     CHECK_EQ(std::string(ACCENTS[DEFAULT_ACCENT].key), std::string("white"));
     CHECK_EQ(std::string(ACCENTS[CORAL_ACCENT].key), std::string("coral"));
     CHECK_EQ(std::string(ACCENTS[PREVIOUS_DEFAULT_ACCENT].key), std::string("blue"));
+    CHECK_EQ(GOLD_ACCENT, 10);
+    CHECK_EQ(std::string(ACCENTS[GOLD_ACCENT].key), std::string("gold"));
+    CHECK_EQ(accentIndex("gold"), GOLD_ACCENT);
     for (int i = 0; i < ACCENT_COUNT; i++) {
         const Accent &a = ACCENTS[i];
         // focused row fill: text stays readable, and it differs from the rows around it
