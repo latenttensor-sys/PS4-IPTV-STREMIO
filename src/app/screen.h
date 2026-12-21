@@ -102,6 +102,17 @@ protected:
         };
     }
 
+    // the same for multi-argument callbacks (e.g. SeerrService completions)
+    template<typename F>
+    auto guardedArgs(F f) {
+        std::weak_ptr<bool> w = alive;
+        return [w, f = std::move(f)](auto &&... args) {
+            if (w.lock()) {
+                f(std::forward<decltype(args)>(args)...);
+            }
+        };
+    }
+
     void redraw();
 
     App &app;

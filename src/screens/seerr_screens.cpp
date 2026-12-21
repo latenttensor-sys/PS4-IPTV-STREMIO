@@ -169,9 +169,11 @@ namespace {
             }
             screens::layoutButtons(buttons, 4, x, 580, theme::CONTENT_W);
 
-            hint = screens::hintBar(this, {{A::Confirm, tr("common.select")}, {A::Back, tr("common.back")}});
+            screens::hintBar(this, {{A::Confirm, tr("common.select")}, {A::Back, tr("common.back")}});
             refresh();
         }
+
+        ~SeerrSettingsScreen() override { token.cancel(); }
 
         const char *name() const override { return "seerr-settings"; }
 
@@ -190,9 +192,12 @@ namespace {
                 if (focus == 0) {
                     app.push(screens::makeKeyboard(app, tr("seerr.settings.url_label"),
                                                    app.settings().get().seerrUrl, false,
-                                                   guarded([this](const std::string &v) {
+                                                   whileAlive([this](const std::string &v) {
                                                        app.settings().get().seerrUrl = v;
-                                                       app.settings().save();
+                                                       std::string serr;
+                                                       if (!app.settings().save(&serr)) {
+                                                           app.toast(tr("settings.save_failed"), ToastKind::Error);
+                                                       }
                                                        app.seerr().clearSession();
                                                        refresh();
                                                    })));
@@ -200,7 +205,8 @@ namespace {
                     busy = true;
                     statusLine->setText(tr("seerr.settings.connecting"));
                     redraw();
-                    token = app.seerr().connect(guarded([this](const SeerrService::ConnectOutcome &o) {
+                    token.cancel();
+                    token = app.seerr().connect(guardedArgs([this](const SeerrService::ConnectOutcome &o) {
                         busy = false;
                         app.toast(o.message, o.ok ? ToastKind::Success : ToastKind::Error);
                         refresh();
@@ -229,10 +235,13 @@ namespace {
                 }
             }
             app.push(screens::makeChoicePicker(app, tr("seerr.settings.pick_jf"), labels, cur,
-                                               guarded([this, ids](int idx) {
+                                               whileAlive([this, ids](int idx) {
                                                    if (idx >= 0 && idx < (int) ids.size()) {
                                                        app.settings().get().seerrJellyfinProfileId = ids[(size_t) idx];
-                                                       app.settings().save();
+                                                       std::string serr;
+                                                       if (!app.settings().save(&serr)) {
+                                                           app.toast(tr("settings.save_failed"), ToastKind::Error);
+                                                       }
                                                        app.seerr().clearSession();
                                                        refresh();
                                                    }
@@ -241,7 +250,7 @@ namespace {
 
         void refresh() {
             const std::string u = app.settings().get().seerrUrl;
-            urlText->setText(u.empty() ? "http://192.168.1.224:5055" : u);
+            urlText->setText(u.empty() ? "http://example.com:8080" : u);
             urlText->setColor(u.empty() ? theme::textMuted() : theme::textStrong());
 
             bool multi = false;
@@ -283,7 +292,6 @@ namespace {
         ui::Label *statusLine = nullptr;
         ui::Label *detailLine = nullptr;
         ui::Button *buttons[4] = {};
-        ui::HintBar *hint = nullptr;
         int focus = 0;
         bool busy = false;
         CancelToken token;
@@ -347,11 +355,18 @@ namespace {
             loadPage(1);
         }
 
+        ~SeerrBrowseScreen() override {
+            token.cancel();
+            genreToken.cancel();
+        }
+
         const char *name() const override { return "seerr-browse"; }
 
         bool animating() const override { return loading; }
 
         void onEnter() override { requestImages(); }
+
+        void onResume() override { requestImages(); }
 
         void onPause() override { app.images().want(std::vector<ImageRequest>()); }
 
@@ -372,8 +387,11 @@ namespace {
                 return;
             }
             if (e.button == PadButton::L2 && !e.repeat) {
-                // Switch straight back to Library view (never mixed!)
-                app.pop();
+                if (data.page > 1) {
+                    loadPage(data.page - 1);
+                } else {
+                    app.pop();
+                }
                 return;
             }
             if (e.button == PadButton::R2 && !e.repeat) {
@@ -469,8 +487,9 @@ namespace {
                 return;
             }
             const bool tv = mode == screens::SeerrBrowseMode::Series;
-            genreToken = app.seerr().genres(tv, guarded([this](bool ok, const std::vector<seerr::Genre> &g,
-                                                               const std::string &) {
+            genreToken.cancel();
+            genreToken = app.seerr().genres(tv, guardedArgs([this](bool ok, const std::vector<seerr::Genre> &g,
+                                                                   const std::string &) {
                 if (ok) {
                     genres = g;
                 }
@@ -492,7 +511,7 @@ namespace {
             empty->setVisibility(Visibility::Hidden);
             spinner->setVisibility(Visibility::Visible);
             filter.page = page;
-            auto cb = guarded([this](bool ok, const seerr::PagedMedia &res, const std::string &err) {
+            auto cb = guardedArgs([this](bool ok, const seerr::PagedMedia &res, const std::string &err) {
                 loading = false;
                 spinner->setVisibility(Visibility::Hidden);
                 if (!ok) {
@@ -513,12 +532,16 @@ namespace {
                 requestImages();
                 redraw();
             });
+            const bool hasFilter = !filter.genre.empty() || filter.voteAverageGte > 0.0 || !filter.sortBy.empty();
+            token.cancel();
             if (mode == screens::SeerrBrowseMode::Movies) {
                 token = app.seerr().discoverMovies(filter, cb);
             } else if (mode == screens::SeerrBrowseMode::Series) {
                 token = app.seerr().discoverTv(filter, cb);
+            } else if (hasFilter) {
+                token = app.seerr().discoverMovies(filter, cb);
             } else {
-                token = app.seerr().discoverTrending(page, "all", "week", cb);
+                token = app.seerr().discoverTrending(page, "all", "week", cb);   // i18n-exempt: API enum
             }
         }
 
@@ -534,7 +557,7 @@ namespace {
                     tr("seerr.search.title")
             };
             app.push(screens::makeMenu(app, tr("seerr.filter.title"), opts, -1,
-                                       guarded([this](int choice) {
+                                       whileAlive([this](int choice) {
                                            if (choice == 0) {
                                                filter.sortBy = "popularity.desc";
                                                loadPage(1);
@@ -566,8 +589,8 @@ namespace {
                 names.push_back(g.name);
             }
             app.push(screens::makeChoicePicker(app, tr("seerr.filter.genre"), names, 0,
-                                               guarded([this](int idx) {
-                                                   if (idx < 0) return;
+                                               whileAlive([this](int idx) {
+                                                   if (idx < 0 || idx > (int) genres.size()) return;
                                                    filter.genre = idx == 0 ? "" : std::to_string(genres[(size_t) (idx - 1)].id);
                                                    loadPage(1);
                                                })));
@@ -577,8 +600,8 @@ namespace {
             const std::vector<std::string> names = {tr("seerr.filter.any"), "6.0+", "7.0+", "8.0+"};
             const double vals[] = {0.0, 6.0, 7.0, 8.0};
             app.push(screens::makeChoicePicker(app, tr("seerr.filter.min_rating"), names, 0,
-                                               guarded([this, vals](int idx) {
-                                                   if (idx < 0) return;
+                                               whileAlive([this, vals](int idx) {
+                                                   if (idx < 0 || idx >= 4) return;
                                                    filter.voteAverageGte = vals[idx];
                                                    loadPage(1);
                                                })));
@@ -606,7 +629,7 @@ namespace {
             pageLabel->setText(data.totalPages > 0 ? std::to_string(data.page) + " / " + std::to_string(data.totalPages)
                                                    : "");
             chipSort->setText(filter.sortBy == "vote_average.desc" ? tr("seerr.filter.sort_rating")
-                              : filter.sortBy.find("date") != std::string::npos ? tr("seerr.filter.sort_newest")
+                              : filter.sortBy.find("date") != std::string::npos ? tr("seerr.filter.sort_newest")   // i18n-exempt: API key
                               : mode == screens::SeerrBrowseMode::Discover ? tr("seerr.sort.trending")
                               : tr("seerr.filter.sort_popular"));
         }
@@ -687,6 +710,11 @@ namespace {
             refresh();
         }
 
+        ~SeerrDetailScreen() override {
+            token.cancel();
+            reqToken.cancel();
+        }
+
         const char *name() const override { return "seerr-detail"; }
 
         void tick(double) override {
@@ -731,8 +759,9 @@ namespace {
                 return;
             }
             if (isTv) {
-                token = app.seerr().tvDetails(tmdbId, guarded([this](bool ok, const seerr::TvDetails &d,
-                                                                     const std::string &) {
+                token.cancel();
+                token = app.seerr().tvDetails(tmdbId, guardedArgs([this](bool ok, const seerr::TvDetails &d,
+                                                                         const std::string &) {
                     if (!ok) return;
                     itemTitle = d.item.title.empty() ? itemTitle : d.item.title;
                     year = d.item.year;
@@ -752,8 +781,9 @@ namespace {
                     refresh();
                 }));
             } else {
-                token = app.seerr().movieDetails(tmdbId, guarded([this](bool ok, const seerr::MovieDetails &d,
-                                                                        const std::string &) {
+                token.cancel();
+                token = app.seerr().movieDetails(tmdbId, guardedArgs([this](bool ok, const seerr::MovieDetails &d,
+                                                                            const std::string &) {
                     if (!ok) return;
                     itemTitle = d.item.title.empty() ? itemTitle : d.item.title;
                     year = d.item.year;
@@ -787,11 +817,11 @@ namespace {
             for (const auto &s: seasons) {
                 if (s.seasonNumber <= 0) continue;
                 bool on = selectedSeasons.count(s.seasonNumber) > 0;
-                opts.push_back((on ? "[x] " : "[ ] ") + (s.name.empty() ? "Season " + std::to_string(s.seasonNumber) : s.name));
+                opts.push_back((on ? "[x] " : "[ ] ") + (s.name.empty() ? tr("seerr.detail.season_num", {std::to_string(s.seasonNumber)}) : s.name));
             }
             if (opts.empty()) return;
             app.push(screens::makeMenu(app, tr("seerr.detail.seasons"), opts, -1,
-                                       guarded([this](int idx) {
+                                       whileAlive([this](int idx) {
                                            int k = 0;
                                            for (const auto &s: seasons) {
                                                if (s.seasonNumber <= 0) continue;
@@ -824,8 +854,9 @@ namespace {
                         }
                     }
                 }
-                reqToken = app.seerr().createRequest(req, guarded([this](bool ok, const seerr::MediaRequest &,
-                                                                         const std::string &err) {
+                reqToken.cancel();
+                reqToken = app.seerr().createRequest(req, guardedArgs([this](bool ok, const seerr::MediaRequest &,
+                                                                             const std::string &err) {
                     app.toast(ok ? tr("seerr.detail.requested") : err, ok ? ToastKind::Success : ToastKind::Error);
                     if (ok) {
                         mediaStatus = seerr::MediaStatus::Pending;
@@ -842,12 +873,13 @@ namespace {
                 }
             } else if (act == ActReportIssue) {
                 app.push(screens::makeKeyboard(app, tr("seerr.detail.issue_prompt"), "", false,
-                                               guarded([this](const std::string &msg) {
+                                               guardedArgs([this](const std::string &msg) {
                                                    if (msg.empty() || mediaDbId <= 0) return;
+                                                   reqToken.cancel();
                                                    reqToken = app.seerr().createIssue(
                                                            4, mediaDbId, msg,
-                                                           guarded([this](bool ok, const seerr::Issue &,
-                                                                          const std::string &err) {
+                                                           guardedArgs([this](bool ok, const seerr::Issue &,
+                                                                              const std::string &err) {
                                                                app.toast(ok ? tr("seerr.detail.issue_sent") : err,
                                                                          ok ? ToastKind::Success : ToastKind::Error);
                                                            }));
@@ -866,17 +898,22 @@ namespace {
                 std::snprintf(buf, sizeof(buf), "%.1f", rating);
                 m += (m.empty() ? "" : "  ·  ") + std::string("★ ") + buf;
             }
-            if (isTv && !seasons.empty()) {
-                m += (m.empty() ? "" : "  ·  ") + std::to_string(seasons.size()) + " " + tr("seerr.detail.seasons");
+            int regularSeasons = 0;
+            for (const auto &s: seasons) {
+                if (s.seasonNumber > 0) regularSeasons++;
+            }
+            if (isTv && regularSeasons > 0) {
+                m += (m.empty() ? "" : "  ·  ") + std::to_string(regularSeasons) + " " + tr("seerr.detail.seasons");
             }
             metaLabel->setText(m);
             overviewLabel->setText(overview);
-            seasonHint->setVisibility(isTv && !seasons.empty() ? Visibility::Visible : Visibility::Hidden);
+            const bool partial = app.seerr().publicSettings().partialRequestsEnabled;
+            seasonHint->setVisibility(isTv && partial && regularSeasons > 0 ? Visibility::Visible : Visibility::Hidden);
 
             buttonCount = 0;
             if (mediaStatus != seerr::MediaStatus::Available) {
                 actions[buttonCount] = ActRequest;
-                buttons[buttonCount]->setText(isTv && !selectedSeasons.empty()
+                buttons[buttonCount]->setText(isTv && partial && !selectedSeasons.empty()
                                               ? tr("seerr.detail.request_seasons", {std::to_string(selectedSeasons.size())})
                                               : tr("seerr.detail.request"));
                 buttonCount++;
@@ -895,6 +932,7 @@ namespace {
             buttons[buttonCount]->setText(tr("seerr.requests.title"));
             buttonCount++;
 
+            focus = std::max(0, std::min(buttonCount - 1, focus));
             for (int i = 0; i < 4; i++) {
                 buttons[i]->setVisibility(i < buttonCount ? Visibility::Visible : Visibility::Hidden);
                 buttons[i]->setFocused(i == focus);
@@ -958,6 +996,8 @@ namespace {
                 empty->set(tr("seerr.search.prompt_title"), tr("seerr.search.prompt_body"));
             }
         }
+
+        ~SeerrSearchScreen() override { token.cancel(); }
 
         const char *name() const override { return "seerr-search"; }
 
@@ -1037,7 +1077,7 @@ namespace {
 
         void editQuery() {
             app.push(screens::makeKeyboard(app, tr("seerr.search.title"), query, false,
-                                           guarded([this](const std::string &q) {
+                                           guardedArgs([this](const std::string &q) {
                                                query = q;
                                                runSearch();
                                            })));
@@ -1052,9 +1092,11 @@ namespace {
             refreshQuery();
             if (query.empty()) return;
             empty->setVisibility(Visibility::Hidden);
-            token = app.seerr().search(query, 1, guarded([this](bool ok, const seerr::PagedMedia &res,
-                                                                const std::string &err) {
+            token.cancel();
+            token = app.seerr().search(query, 1, guardedArgs([this](bool ok, const seerr::PagedMedia &res,
+                                                                    const std::string &err) {
                 if (!ok) {
+                    list->setVisibility(Visibility::Hidden);
                     empty->set(tr("seerr.error.title"), err);
                     empty->setVisibility(Visibility::Visible);
                     redraw();
@@ -1067,6 +1109,7 @@ namespace {
                                                       return i.type == seerr::MediaType::Person;
                                                   }),
                                    data.results.end());
+                list->setVisibility(data.results.empty() ? Visibility::Hidden : Visibility::Visible);
                 list->reload();
                 if (data.results.empty()) {
                     empty->set(tr("seerr.empty.title"), tr("seerr.empty.body"));
@@ -1102,6 +1145,8 @@ namespace {
             screens::hintBar(this, {{A::Confirm, tr("seerr.requests.actions")}, {A::Back, tr("common.back")}});
             reload();
         }
+
+        ~SeerrRequestsScreen() override { token.cancel(); }
 
         const char *name() const override { return "seerr-requests"; }
 
@@ -1156,9 +1201,9 @@ namespace {
                     if (r.bg != obj) continue;
                     const auto &req = screen->data.results[(size_t) index];
                     r.bg->setState(focused, selected);
-                    std::string kind = req.type == seerr::MediaType::Tv ? "TV" : "Movie";
-                    r.title->setText("#" + std::to_string(req.id) + "  ·  " + kind + " TMDB "
-                                     + std::to_string(req.media.tmdbId));
+                    std::string kind = req.type == seerr::MediaType::Tv ? tr("home.kind_series") : tr("home.kind_movie");
+                    r.title->setText("#" + std::to_string(req.id) + "  ·  "
+                                     + tr("seerr.requests.tmdb", {kind, std::to_string(req.media.tmdbId)}));
                     r.meta->setText(req.requestedByName + (req.createdAt.empty() ? "" : "  ·  " + req.createdAt.substr(0, 10)));
                     r.pill->setStatus(req.media.status);
                 }
@@ -1176,25 +1221,29 @@ namespace {
                     tr("seerr.requests.delete")
             };
             app.push(screens::makeMenu(app, "#" + std::to_string(req.id), opts, -1,
-                                       guarded([this, req](int c) {
+                                       whileAlive([this, req](int c) {
                                            if (c == 0) {
+                                               std::string kind = req.type == seerr::MediaType::Tv
+                                                                  ? tr("home.kind_series") : tr("home.kind_movie");
                                                app.push(screens::makeSeerrDetail(app, req.media.tmdbId,
                                                                                  req.type == seerr::MediaType::Tv,
-                                                                                 "TMDB " + std::to_string(req.media.tmdbId),
+                                                                                 tr("seerr.requests.tmdb", {kind, std::to_string(req.media.tmdbId)}),
                                                                                  "", (int) req.media.status));
                                            } else if (c == 1 || c == 2) {
+                                               token.cancel();
                                                token = app.seerr().decideRequest(
                                                        req.id, c == 1,
-                                                       guarded([this](bool ok, const seerr::MediaRequest &,
-                                                                      const std::string &err) {
+                                                       guardedArgs([this](bool ok, const seerr::MediaRequest &,
+                                                                          const std::string &err) {
                                                            app.toast(ok ? tr("seerr.requests.updated") : err,
                                                                      ok ? ToastKind::Success : ToastKind::Error);
                                                            reload();
                                                        }));
                                            } else if (c == 3) {
+                                               token.cancel();
                                                token = app.seerr().deleteRequest(
                                                        req.id,
-                                                       guarded([this](bool ok, const std::string &err) {
+                                                       guardedArgs([this](bool ok, const std::string &err) {
                                                            app.toast(ok ? tr("seerr.requests.deleted") : err,
                                                                      ok ? ToastKind::Success : ToastKind::Error);
                                                            reload();
@@ -1205,20 +1254,24 @@ namespace {
 
         void reload() {
             if (!app.seerr().configured()) {
+                list->setVisibility(Visibility::Hidden);
                 empty->set(tr("seerr.unconfigured.title"), tr("seerr.unconfigured.body"));
                 empty->setVisibility(Visibility::Visible);
                 return;
             }
             empty->setVisibility(Visibility::Hidden);
-            token = app.seerr().listRequests(50, 0, "all", guarded([this](bool ok, const seerr::RequestPage &res,
-                                                                          const std::string &err) {
+            token.cancel();
+            token = app.seerr().listRequests(50, 0, "all", guardedArgs([this](bool ok, const seerr::RequestPage &res,
+                                                                              const std::string &err) {   // i18n-exempt: API filter
                 if (!ok) {
+                    list->setVisibility(Visibility::Hidden);
                     empty->set(tr("seerr.error.title"), err);
                     empty->setVisibility(Visibility::Visible);
                     redraw();
                     return;
                 }
                 data = res;
+                list->setVisibility(data.results.empty() ? Visibility::Hidden : Visibility::Visible);
                 list->reload();
                 if (data.results.empty()) {
                     empty->set(tr("seerr.requests.empty"), tr("seerr.empty.body"));

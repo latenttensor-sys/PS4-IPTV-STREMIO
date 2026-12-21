@@ -746,9 +746,11 @@ namespace {
                 // filters on L2 / R2, the navigation on L1 / R1
                 hints->setHints({{A::Type, tr("keyboard.hint_type")}, {A::TextBackspace, tr("common.delete")},
                                  {A::TextSpace, tr("keyboard.hint_space")}, {A::Page, tr("search.filter")},
+                                 {A::Options, tr("seerr.search.title")},
                                  {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             } else {
                 hints->setHints({{A::Confirm, tr("common.open")}, {A::Page, tr("search.filter")},
+                                 {A::Options, tr("seerr.search.title")},
                                  {A::Tabs, tr("nav.sections")}, {A::Back, tr("search.keyboard")}});
             }
         }

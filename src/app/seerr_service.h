@@ -117,6 +117,8 @@ private:
     SettingsStore &settingsStore;
     ProfileStore &profileStore;
     mutable std::mutex mu;
+    std::mutex loginMu;          // serializes concurrent Jellyfin login handshakes
+    uint64_t sessionEpoch = 0;   // bumped on clearSession() so stale workers cannot overwrite state
     SessionState state;
 };
 

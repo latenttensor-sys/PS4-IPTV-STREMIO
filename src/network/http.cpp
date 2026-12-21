@@ -378,13 +378,17 @@ namespace http {
 
     std::string Response::cookieValue(const std::string &name) const {
         const std::string prefix = name + "=";
+        std::string found;
         for (const std::string &line: setCookies) {
             if (line.compare(0, prefix.size(), prefix) == 0) {
                 size_t semi = line.find(';');
-                return line.substr(prefix.size(), semi == std::string::npos ? std::string::npos : semi - prefix.size());
+                std::string val = line.substr(prefix.size(), semi == std::string::npos ? std::string::npos : semi - prefix.size());
+                if (!val.empty()) {
+                    found = std::move(val);
+                }
             }
         }
-        return "";
+        return found;
     }
 
     const std::string &caBundle() {

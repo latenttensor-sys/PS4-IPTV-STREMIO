@@ -2129,6 +2129,8 @@ namespace i18n {
             {"seerr.requests.updated", "Request updated"},
             {"seerr.requests.deleted", "Request deleted"},
             {"seerr.requests.empty", "No requests yet"},
+            {"seerr.detail.season_num", "Season {0}"},
+            {"seerr.requests.tmdb", "{0} TMDB {1}"},
     };
 
     extern const size_t STRINGS_EN_COUNT = sizeof(STRINGS_EN) / sizeof(STRINGS_EN[0]);

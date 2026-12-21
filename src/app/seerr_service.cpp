@@ -147,6 +147,7 @@ const iptv::Profile *SeerrService::linkedJellyfinProfile(bool *multipleOut) cons
 
 void SeerrService::clearSession() {
     std::lock_guard<std::mutex> lock(mu);
+    sessionEpoch++;
     state = SessionState();
 }
 
@@ -158,9 +159,14 @@ CancelToken SeerrService::connect(std::function<void(const ConnectOutcome &)> ca
     const iptv::Profile *jfPtr = linkedJellyfinProfile(&multiple);
     iptv::Profile jf = jfPtr ? *jfPtr : iptv::Profile();
     const bool hasJf = jfPtr != nullptr;
+    uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        epoch = sessionEpoch;
+    }
 
     return jobs.submit(JobPriority::High, "seerr connect",
-                       [this, out, base, err, hasJf, multiple, jf](const CancelToken &token) {
+                       [this, out, base, err, hasJf, multiple, jf, epoch](const CancelToken &token) {
                            if (base.empty()) {
                                out->message = err.empty() ? "Seerr URL is not configured" : err;
                                return;
@@ -197,17 +203,22 @@ CancelToken SeerrService::connect(std::function<void(const ConnectOutcome &)> ca
                                out->message = "Jellyfin profile has no password saved for Seerr login";
                                return;
                            }
-                           // 3) POST /api/v1/auth/jellyfin (auto-creates unimported users with default permissions)
+                           // 3) POST /api/v1/auth/jellyfin (serialized via loginMu)
                            std::string sid;
                            std::string loginErr;
-                           if (!loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token, sid, out->user,
-                                                      loginErr)) {
-                               out->message = loginErr;
-                               return;
-                           }
-                           registerCookieSecret(sid);
                            {
+                               std::lock_guard<std::mutex> llock(loginMu);
+                               if (!loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token, sid, out->user,
+                                                          loginErr)) {
+                                   out->message = loginErr;
+                                   return;
+                               }
+                               registerCookieSecret(sid);
                                std::lock_guard<std::mutex> lock(mu);
+                               if (sessionEpoch != epoch) {
+                                   out->message = "Session changed during connect";
+                                   return;
+                               }
                                state.base = base;
                                state.sessionCookie = sid;
                                state.jfUser = jf.username;
@@ -224,10 +235,12 @@ CancelToken SeerrService::connect(std::function<void(const ConnectOutcome &)> ca
                                  out->status.version.c_str(), out->publicSettings.mediaServerType,
                                  out->publicSettings.cacheImages ? 1 : 0);
                        },
-                       [this, out, callback]() {
+                       [this, out, epoch, callback]() {
                            if (!out->ok && !out->message.empty()) {
                                std::lock_guard<std::mutex> lock(mu);
-                               state.lastErr = out->message;
+                               if (sessionEpoch == epoch) {
+                                   state.lastErr = out->message;
+                               }
                            }
                            if (callback) {
                                callback(*out);
@@ -240,48 +253,61 @@ CancelToken SeerrService::call(const seerr::Endpoint &endpoint, std::function<vo
     std::string err;
     std::string base = resolvedBase(err);
     std::string cookie;
+    uint64_t epoch = 0;
     {
         std::lock_guard<std::mutex> lock(mu);
         cookie = state.sessionCookie;
+        epoch = sessionEpoch;
     }
     const iptv::Profile *jfPtr = linkedJellyfinProfile();
     iptv::Profile jf = jfPtr ? *jfPtr : iptv::Profile();
     const bool canReauth = jfPtr != nullptr && !jf.password.empty();
 
     return jobs.submit(JobPriority::Normal, "seerr api",
-                       [this, out, base, err, endpoint, cookie, canReauth, jf](const CancelToken &token) {
+                       [this, out, base, err, endpoint, cookie, canReauth, jf, epoch](const CancelToken &token) {
                            if (base.empty()) {
                                out->error = err.empty() ? "Seerr URL is not configured" : err;
                                return;
                            }
-                           std::string activeCookie = cookie;
-                           if (endpoint.requiresAuth && activeCookie.empty() && canReauth) {
+                           auto ensureLogin = [&](const std::string &failedCookie, std::string &cookieOut) -> bool {
+                               std::lock_guard<std::mutex> llock(loginMu);
+                               {
+                                   std::lock_guard<std::mutex> lock(mu);
+                                   if (sessionEpoch != epoch) {
+                                       return false;
+                                   }
+                                   // Reuse session if another worker already signed in
+                                   if (!state.sessionCookie.empty() && state.sessionCookie != failedCookie) {
+                                       cookieOut = state.sessionCookie;
+                                       return true;
+                                   }
+                               }
                                seerr::User u;
                                std::string lerr;
-                               if (loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token,
-                                                         activeCookie, u, lerr)) {
-                                   std::lock_guard<std::mutex> lock(mu);
-                                   state.base = base;
-                                   state.sessionCookie = activeCookie;
-                                   state.user = u;
-                                   state.authenticated = true;
+                               if (!loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token,
+                                                          cookieOut, u, lerr)) {
+                                   return false;
                                }
+                               std::lock_guard<std::mutex> lock(mu);
+                               if (sessionEpoch != epoch) {
+                                   return false;
+                               }
+                               state.base = base;
+                               state.sessionCookie = cookieOut;
+                               state.user = u;
+                               state.authenticated = true;
+                               return true;
+                           };
+
+                           std::string activeCookie = cookie;
+                           if (endpoint.requiresAuth && activeCookie.empty() && canReauth) {
+                               ensureLogin("", activeCookie);
                            }
                            http::Response r = sendOnce(base, endpoint, activeCookie, token);
                            // Auto re-auth once if session expired (401)
                            if (endpoint.requiresAuth && r.status == 401 && canReauth) {
                                std::string newCookie;
-                               seerr::User u;
-                               std::string lerr;
-                               if (loginWithJellyfinSync(base, jf.username, jf.password, jf.server, token, newCookie, u,
-                                                         lerr)) {
-                                   {
-                                       std::lock_guard<std::mutex> lock(mu);
-                                       state.base = base;
-                                       state.sessionCookie = newCookie;
-                                       state.user = u;
-                                       state.authenticated = true;
-                                   }
+                               if (ensureLogin(activeCookie, newCookie)) {
                                    r = sendOnce(base, endpoint, newCookie, token);
                                }
                            }
