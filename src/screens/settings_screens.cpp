@@ -1414,6 +1414,24 @@ namespace {
                        + (s.profile.name.empty() ? "" : "\n\n" + tr("settings.sources.active", {s.profile.name}));
             };
             items.push_back(profiles);
+
+            SettingItem seerr;
+            seerr.caption = tr("seerr.title");
+            seerr.info = [this] {
+                return app.seerr().signedIn() ? tr("seerr.settings.connected", {app.seerr().serverStatus().version})
+                                              : app.seerr().configured() ? tr("seerr.settings.not_connected")
+                                                                         : tr("settings.manage");
+            };
+            seerr.run = [this] { app.push(screens::makeSeerrSettings(app)); };
+            seerr.describe = [] { return tr("seerr.settings.desc"); };
+            items.push_back(seerr);
+
+            SettingItem seerrReqs;
+            seerrReqs.caption = tr("seerr.requests.title");
+            seerrReqs.info = [] { return tr("settings.manage"); };
+            seerrReqs.run = [this] { app.push(screens::makeSeerrRequests(app)); };
+            seerrReqs.describe = [] { return tr("seerr.requests.subtitle"); };
+            items.push_back(seerrReqs);
         }
 
         // ------------------------------------------------------------------ Language

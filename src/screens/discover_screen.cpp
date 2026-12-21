@@ -66,7 +66,8 @@ namespace {
             spinner = new ui::Spinner(40);
             spinner->setPosition(theme::SAFE_X, 330);
             add(spinner);
-            screens::hintBar(this, {{A::Confirm, tr("browse.details")}, {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
+            screens::hintBar(this, {{A::Confirm, tr("browse.details")}, {A::Search, tr("seerr.tab.request")},
+                                    {A::Tabs, tr("nav.sections")}, {A::Back, tr("common.back")}});
             if (app.session().profile.hasVod()) {
                 app.vod().openMovies(app.session().profile);
                 app.vod().openSeries(app.session().profile);
@@ -113,6 +114,10 @@ namespace {
         void handleInput(const InputEvent &e) override {
             if (e.button == PadButton::Circle && !e.repeat) {
                 app.pop();
+                return;
+            }
+            if ((e.button == PadButton::Triangle || e.button == PadButton::Options) && !e.repeat) {
+                app.push(screens::makeSeerrBrowse(app, screens::SeerrBrowseMode::Discover));
                 return;
             }
             if (rows.empty()) {

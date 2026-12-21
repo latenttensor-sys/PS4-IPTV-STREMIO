@@ -312,6 +312,11 @@ namespace {
                         }
                     }
                     return;
+                case PadButton::Options:
+                    if (!e.repeat) {
+                        app.push(screens::makeSeerrSearch(app, query));
+                    }
+                    return;
                 case PadButton::Square:
                     keyboard.backspace();
                     edited();

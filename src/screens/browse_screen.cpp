@@ -731,9 +731,10 @@ namespace {
         // ------------------------------------------------------------------ options
         void openOptions() {
             std::vector<std::string> options = {tr("browse.sort_value", {sortModeName(sortMode, Traits::TYPE)}),
-                                                tr("browse.refresh"), tr("browse.catalog_info")};
+                                                tr("browse.refresh"), tr("browse.catalog_info"),
+                                                tr("seerr.tab.request")};
             std::vector<std::string> details = {tr("browse.sort_detail"), tr("browse.refresh_detail"),
-                                                tr("browse.catalog_info_detail")};
+                                                tr("browse.catalog_info_detail"), tr("seerr.settings.desc")};
             app.push(screens::makeMenu(app, tr(Traits::optionsKey()), options, -1,
                                        guardedChoice([this](int c) {
                                            if (c == 0) {
@@ -742,6 +743,11 @@ namespace {
                                                refreshCatalog();
                                            } else if (c == 2) {
                                                showDiagnostics();
+                                           } else if (c == 3) {
+                                               app.push(screens::makeSeerrBrowse(
+                                                       app, Traits::TYPE == ContentType::Series
+                                                            ? screens::SeerrBrowseMode::Series
+                                                            : screens::SeerrBrowseMode::Movies));
                                            }
                                        }), details));
         }

@@ -206,6 +206,29 @@ namespace screens {
 
     // the preferences the source sets ("Audio: Türkçe · Subtitles: On when available"), or "Like Settings"
     std::string sourcePreferencesSummary(App &app, const iptv::Profile &profile);
+
+    // ------------------------------------------------------------------ Seerr (ADR-003)
+    enum class SeerrBrowseMode {
+        Discover,   // Trending + Popular Movies + Popular Series
+        Movies,     // GET /discover/movies (filtered)
+        Series      // GET /discover/tv (filtered)
+    };
+
+    // Settings > Sources > Seerr: asks only for Seerr URL/IP and reuses the saved Jellyfin profile login.
+    Screen *makeSeerrSettings(App &app);
+
+    // Request (Seerr) view paired with Discover, Movies, or Series (keeps Library strictly separated).
+    Screen *makeSeerrBrowse(App &app, SeerrBrowseMode mode);
+
+    // Dedicated Seerr Detail screen (never mixes Play/Download controls onto unowned items).
+    Screen *makeSeerrDetail(App &app, int64_t tmdbId, bool isTv, const std::string &title,
+                            const std::string &posterPath = "", int initialStatus = 1);
+
+    // Dedicated Seerr Search screen (keeps Search > All 100% playable/local).
+    Screen *makeSeerrSearch(App &app, const std::string &initialQuery = "");
+
+    // Seerr Requests list (pending / approved / available / decline / retry / cancel).
+    Screen *makeSeerrRequests(App &app);
 }
 
 #endif // PS4IPTV_APP_SCREENS_H
