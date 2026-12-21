@@ -204,7 +204,7 @@ namespace enhance {
                 fetch<N>(p, x2, y2, rows, dst);
                 return;
             }
-            alignas(16) uint8_t tmp[AREA_BYTES];
+            alignas(16) uint8_t tmp[AREA_BYTES] = {};
             ptrdiff_t ss;
             const uint8_t *s = area(p, (x2 >> 1) - hx, (y2 >> 1) - hy, N + 3 * hx, rows + 3 * hy, tmp, ss);
             constexpr auto load = loadPixels<N>;

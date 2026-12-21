@@ -366,7 +366,13 @@ namespace {
 
         void onEnter() override { requestImages(); }
 
-        void onResume() override { requestImages(); }
+        void onResume() override {
+            requestImages();
+            if (needsRefresh && app.seerr().configured() && !loading) {
+                needsRefresh = false;
+                loadPage(data.page > 0 ? data.page : 1);
+            }
+        }
 
         void onPause() override { app.images().want(std::vector<ImageRequest>()); }
 
@@ -426,6 +432,7 @@ namespace {
                 const int idx = grid->selected();
                 if (idx >= 0 && idx < (int) data.results.size()) {
                     const seerr::MediaItem &it = data.results[(size_t) idx];
+                    needsRefresh = true;
                     app.push(screens::makeSeerrDetail(app, it.id, it.type == seerr::MediaType::Tv,
                                                       it.title, it.posterPath, (int) it.mediaInfo.status));
                 }
@@ -660,6 +667,7 @@ namespace {
         ui::EmptyState *empty = nullptr;
         ui::Spinner *spinner = nullptr;
         bool loading = false;
+        bool needsRefresh = false;
         unsigned imageGen = 0;
         CancelToken token;
         CancelToken genreToken;
@@ -706,6 +714,13 @@ namespace {
             screens::hintBar(this, {{A::Confirm, tr("common.select")},
                                     {A::Tabs, tr("seerr.detail.toggle_seasons")},
                                     {A::Back, tr("common.back")}});
+            if (app.session().profile.hasVod()) {
+                if (isTv) {
+                    app.vod().openSeries(app.session().profile);
+                } else {
+                    app.vod().openMovies(app.session().profile);
+                }
+            }
             loadDetails();
             refresh();
         }
