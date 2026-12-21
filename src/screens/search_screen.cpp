@@ -314,7 +314,7 @@ namespace {
                     return;
                 case PadButton::Options:
                     if (!e.repeat) {
-                        app.push(screens::makeSeerrSearch(app, query));
+                        app.push(screens::makeSeerrSearch(app, keyboard.text()));
                     }
                     return;
                 case PadButton::Square:
